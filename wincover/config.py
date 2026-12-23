@@ -1,0 +1,368 @@
+# -*- coding: utf-8 -*-
+"""설정·로그 위치와 읽기/쓰기.
+
+설정과 로그는 %LOCALAPPDATA%\\WinCover 에 둔다. 설치 폴더(프로그램 파일)는 업데이트 때
+통째로 덮어쓰이므로 거기에 사용자 파일을 두지 않는다.
+"""
+import copy
+import json
+import os
+import shutil
+import sys
+import time
+
+from . import APP_ID
+
+DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA")
+                        or os.path.join(os.path.expanduser("~"), "AppData", "Local"), APP_ID)
+CFG_PATH = os.path.join(DATA_DIR, "settings.json")
+LOG_PATH = os.path.join(DATA_DIR, "wincover.log")
+UPDATE_DIR = os.path.join(DATA_DIR, "update")
+
+LOG_MAX = 512 * 1024
+
+DEFAULTS = {
+    "strength": 40,          # 흐림 세기 0~100
+    "gray": False,
+    "click_through": True,
+    "capture_blur": True,       # 캡처·화면 공유에도 흐림 유지(대상 창을 직접 받아 그림)
+    "cover_titlebar": True,     # 창 맨 위 제목 줄도 가림
+    "cover_mode": "blur",       # blur(흐림) / mosaic(모자이크) / solid(단색) / near(가까이서만 보이기)
+    "color": "#505a64",         # 단색 가림막 색
+    "opacity": 100,             # 가림막 불투명도 5~100
+    "image": "",                # 이미지 가림막 파일
+    "image_fit": "cover",       # cover(꽉 채움) / contain(다 보이게) / stretch / tile
+    "text_font": "",            # 가림막 글 글꼴 이름(빈칸 = 맑은 고딕)
+    "text_size": 0,             # 가림막 글 크기(96 DPI 기준 px, 0 = 자동)
+    "text_color": "#ffffff",    # 가림막 글 색
+    "text_shadow": True,        # 글 그림자
+    "text_underline": False,    # 글 밑줄
+    "text_align": "center",     # left / center / right
+    "cover_text": "",           # 단색·이미지 가림막 가운데 글(기본 없음)
+    "spot_mouse": False,        # 마우스·글자 입력 위치 주변은 덜 가리기
+    "spot_radius": 70,          # 그 범위(96 DPI 기준 픽셀)
+    "spot_strength": 55,        # 그 자리를 얼마나 덜 가릴지(10~100, 100 = 원본 그대로)
+    "spot_shape": "circle",     # circle(원) / band(가로 띠)
+    "panels": [],               # 가릴 대상 목록의 영역·창·모니터 전체. 다시 켜면 이어서 가린다
+    "windows": [],              # (제목은 개인 정보일 수 있어 적지 않는다. 그사이 닫힌 창은 빠진다)
+    "monitors": [],
+    "title_keywords": [],       # 창 제목에 이 글이 있으면 자동으로 가림(대소문자 무시)
+    "share_border": False,      # 가리개가 켜져 있으면 화면 가장자리에 테두리(캡처엔 안 찍힘)
+    "panic_hotkey": "",         # 모니터 전체를 바로 가리는 단축키(기본 없음)
+    "window_hotkey": "",        # 지금 쓰는(맨 앞) 창을 가리는 단축키(기본 없음)
+    "decoy_exe": "",            # 위장 화면으로 보여 줄 다른 프로그램(실행 파일 이름)
+    "decoy_title": "",          # 그 프로그램의 창 중 제목에 이 글이 든 창
+    "decoy_image": "",          # 기본 위장 화면 그림(있으면 프로그램보다 먼저)
+    "dim": 0,                   # 어둡게 0~100(옆·뒤에서 덜 보이게)
+    "idle_cover_sec": 0,        # 이만큼 입력이 없으면 단색으로 가림(0 = 안 씀)
+    "idle_after_lock": True,    # 잠금(Win+L)했다 풀어도 계속 가림([가림 풀기]로 직접 풂)
+    "presets": {},
+    "two_tone": False,          # 두 색 저대비(색을 빼고 비슷한 밝기 두 색으로)
+    "reveal_key": "",           # 누르고 있는 동안만 보이기 키(없음)
+    "reveal_typing": False,     # 글자 치는 동안 그 창만 보이기
+    "reveal_typing_sec": 1.2,   # 치기를 멈추고 다시 가리기까지(초)
+    "fade": True,               # 가리고 풀 때 서서히(갑자기 바뀌면 곁눈에 잘 띄어서)
+    "title_mask": "off",        # 가린 창 제목: off / clear(지우기) / custom(바꾸기)
+    "title_text": "",
+    "lab": {},                  # 테스트 창의 실험 기능
+    "confirm_remove": True,     # 목록에서 뺄 때·가림판을 없앨 때 확인 창을 띄움
+    "hide_own_windows": False,  # 창가리기 창들을 캡처·화면 공유에 안 보이게(SetWindowDisplayAffinity)
+    "monitor_cover_warned": False,  # 모니터 전체 가리기 안내를 이미 보여 줌
+    "capture_only_all": False,  # 창을 공유 화면에서만 가리기(내 화면엔 그대로). 켜면 capture_blur 보다 앞선다
+    "pick_own_windows": False,  # '창가리기' 프로그램 창도 가릴 대상으로 고를 수 있게
+    "use_gpu": True,            # GPU로 그리기(못 쓰는 PC는 자동으로 CPU)
+    "first_run_done": False,    # 처음 켤 때 간단 설정을 마쳤거나 건너뛰었는가
+    "usage": "",                # 처음 고른 사용 목적: share(화면 공유·캡처) / near(옆사람) / both / ""
+    "remote_view": False,       # 원격 접속 화면에도 이 PC와 똑같이 보이게(도우미 표시를 캡처에서 빼지 않음)
+    "share_auto": False,        # 방송·회의가 시작되면 가릴 대상을 모두 켜고, 끝나면 그때 켠 것을 끄기
+    "share_apps": [],           # 비어 있으면 기본 목록(meeting.DEFAULT)
+    "notify_cover": False,      # 알림이 뜨는 화면 귀퉁이 가리기
+    "notify_only_sharing": True,  # share_auto 가 켜져 있으면 공유 중에만 알림 자리 가리기
+    "reveal_when_active": False,  # 가린 창을 쓰고 있는 동안에는 잠깐 풀기
+    "hotkey": "Ctrl+Alt+B",     # 전체 켜기/끄기 단축키("" = 안 씀)
+    "auto_apps": [],            # 이 앱의 창은 뜨면 자동으로 가림(실행 파일 이름, 소문자)
+    "update_no_popup": False,   # 켤 때 업데이트 알림 띄우지 않기
+    "update_auto": False,       # 자동으로 업데이트하기
+    "update_skip": 0,           # [다음에]를 누른 판(그 판은 다시 묻지 않음)
+    "tray_hint_shown": False,
+}
+
+# 화면에서 고를 수 있는 범위. 파일을 손으로 고쳤거나 다른 PC에서 가져온 값도 여기에 맞춘다.
+LIMITS = {"strength": (0, 100), "opacity": (5, 100), "dim": (0, 90), "text_size": (0, 200),
+          "spot_radius": (30, 200), "spot_strength": (10, 100), "idle_cover_sec": (0, 3600),
+          "reveal_typing_sec": (0.3, 10.0)}
+CHOICES = {"cover_mode": ("blur", "mosaic", "solid", "image", "near", "decoy"),
+           "image_fit": ("cover", "contain", "stretch", "tile"), "text_align": ("left", "center", "right"),
+           "title_mask": ("off", "clear", "custom"), "spot_shape": ("circle", "band"),
+           "usage": ("", "share", "near", "both")}
+LOCAL_KEYS = ("first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors")   # 이 PC에서만 뜻이 있는 값
+PANELS_MAX = 100
+IMPORT_MAX = 8 * 1024 * 1024
+
+# 예전 1~6 단계 -> 세기(옛 판 설정을 이어받기 위함)
+_OLD_LEVELS = {1: 8, 2: 24, 3: 40, 4: 55, 5: 72, 6: 90}
+
+
+# 프리셋에 담는 설정(가릴 대상 목록은 따로 "targets" 로 담는다. "panels" 는 옛 프리셋의 영역)
+PRESET_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "image_fit",
+               "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline", "text_align", "decoy_exe", "decoy_title", "decoy_image", "dim", "two_tone", "spot_mouse", "spot_radius", "spot_strength", "spot_shape", "capture_blur",
+               "cover_titlebar", "click_through", "reveal_when_active", "auto_apps",
+               "title_keywords", "share_border", "notify_cover", "notify_only_sharing",
+               "share_auto", "share_apps", "idle_cover_sec", "idle_after_lock", "reveal_typing", "reveal_typing_sec", "fade",
+               "title_mask", "title_text", "lab", "panels")
+
+
+def make_preset(cfg):
+    return {k: cfg[k] for k in PRESET_KEYS if k in cfg}
+
+
+def _ensure_dir():
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+    except OSError:
+        pass
+
+
+def log(msg):
+    _ensure_dir()
+    try:
+        if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > LOG_MAX:
+            os.replace(LOG_PATH, LOG_PATH + ".1")
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except OSError:
+        pass
+
+
+def _migrate_old_dir():
+    """이름을 바꾸기 전 폴더(%LOCALAPPDATA%\\WinBlur)의 설정을 한 번 옮겨 온다."""
+    old = os.path.join(os.path.dirname(DATA_DIR), "WinBlur", "settings.json")
+    if os.path.isfile(old) and not os.path.exists(CFG_PATH):
+        _ensure_dir()
+        try:
+            shutil.copyfile(old, CFG_PATH)
+        except OSError:
+            pass
+
+
+def _legacy_cfg_path():
+    """첫 판(window_blur.pyw)이 스크립트 옆에 두던 설정 파일."""
+    base = os.path.dirname(os.path.abspath(sys.argv[0] if sys.argv and sys.argv[0] else __file__))
+    for d in (base, os.path.dirname(base)):
+        p = os.path.join(d, "window_blur.json")
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+damaged = False         # 설정 파일을 읽지 못해 기본값으로 시작했는가(화면에서 알린다)
+
+
+def _keep_damaged():
+    """읽지 못한 설정 파일은 덮어쓰기 전에 따로 남긴다(프리셋을 손으로라도 건질 수 있게)."""
+    global damaged
+    damaged = True
+    log("settings file is damaged, kept as settings.json.bad")
+    try:
+        shutil.copyfile(CFG_PATH, CFG_PATH + ".bad")
+    except OSError:
+        pass
+
+
+def _style_ok(st):
+    """가림막 하나에 따로 정한 모양."""
+    return fit_all(st) or None if isinstance(st, dict) else None
+
+
+def _row_ok(p):
+    """목록에 있던 것 하나의 공통 부분."""
+    p = dict(p, style=_style_ok(p.get("style")), at=_num(p.get("at")) or 0)
+    for k in ("locked", "fixed", "enabled", "named", "was", "out"):
+        if k in p:
+            p[k] = p[k] is True
+    if not isinstance(p.get("label"), str):
+        p["label"] = None
+    return p
+
+
+def _panel_ok(p):
+    """영역 하나. 자리를 알 수 없으면 None."""
+    if not (isinstance(p, dict) and isinstance(p.get("rect"), list) and len(p["rect"]) == 4):
+        return None
+    rect = [_num(v) for v in p["rect"]]
+    if any(v is None or abs(v) > 100000 for v in rect) or min(rect[2:]) <= 0:
+        return None
+    return dict(_row_ok(p), rect=rect)
+
+
+def _monitor_ok(p):
+    """모니터 전체 하나."""
+    p = _panel_ok(p)
+    return p and dict(p, **{k: str(p.get(k) or "") for k in ("monitor_id", "monitor_dev")})
+
+
+def _window_ok(p):
+    """창 하나. 같은 창인지 알아볼 값(who)이 없으면 None."""
+    if not (isinstance(p, dict) and _num(p.get("id")) and isinstance(p.get("who"), list) and len(p["who"]) == 3):
+        return None
+    return _row_ok(p)
+
+
+_ROWS = {"panels": _panel_ok, "windows": _window_ok, "monitors": _monitor_ok}
+
+
+def _preset_ok(p):
+    """프리셋에서 종류가 맞지 않는 값만 뺀다(하나가 잘못돼도 목록을 그리다 멈추지 않게)."""
+    out = {k: v for k, v in p.items() if k not in DEFAULTS and k != "targets"}
+    out.update(fit_all(p, [k for k in DEFAULTS if k != "presets"]))
+    if isinstance(p.get("targets"), list):
+        out["targets"] = [dict(t, style=_style_ok(t.get("style"))) for t in p["targets"] if isinstance(t, dict)]
+    return out
+
+
+def fit(key, v):
+    """설정 값 하나를 종류와 범위에 맞춘다. 쓸 수 없는 값이면 _BAD."""
+    v = _coerce(v, DEFAULTS[key])
+    if v is _BAD or key in CHOICES and v not in CHOICES[key]:
+        return _BAD
+    if key in LIMITS:
+        lo, hi = LIMITS[key]
+        return max(lo, min(hi, v))
+    if key in ("auto_apps", "share_apps"):
+        return sorted({str(a).lower() for a in v if a})
+    if key == "title_keywords":
+        return [str(k).strip() for k in v if str(k).strip()]
+    if key in _ROWS:
+        return [p for p in map(_ROWS[key], v[:PANELS_MAX]) if p]
+    if key == "presets":            # {이름: {키: 값}} 만
+        return {str(n): _preset_ok(p) for n, p in v.items() if isinstance(p, dict)}
+    if key == "lab":                # 테스트 창 설정: 값은 글·숫자·참/거짓·빈 값만
+        return {str(k): x for k, x in v.items() if x is None or isinstance(x, (bool, int, float, str))}
+    return v
+
+
+def fit_all(raw, keys=DEFAULTS):
+    """raw 에서 쓸 수 있는 값만 골라 새 dict 로."""
+    out = {}
+    for k in keys:
+        if k in raw:
+            v = fit(k, raw[k])
+            if v is not _BAD:
+                out[k] = v
+    return out
+
+
+def load():
+    _migrate_old_dir()
+    cfg = copy.deepcopy(DEFAULTS)
+    raw = None
+    try:
+        with open(CFG_PATH, encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            _keep_damaged()
+    except (OSError, ValueError) as e:
+        if isinstance(e, ValueError):
+            _keep_damaged()
+        legacy = _legacy_cfg_path()
+        if legacy:
+            try:
+                with open(legacy, encoding="utf-8") as f:
+                    raw = json.load(f)
+            except (OSError, ValueError):
+                raw = None
+    if isinstance(raw, dict):
+        # 옛 키: blur(1~6) -> strength
+        if "strength" not in raw and raw.get("blur") in _OLD_LEVELS:
+            raw["strength"] = _OLD_LEVELS[raw["blur"]]
+        cfg.update(fit_all(raw))
+    return cfg
+
+
+_BAD = object()
+
+
+def _num(v):
+    """정수로 받아들일 수 있는 숫자면 int, 아니면 None(참/거짓은 제외)."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and v == v and abs(v) < 1e9:
+        return int(round(v))
+    return None
+
+
+def _coerce(v, default):
+    """설정 값 하나를 기본값의 종류에 맞춘다. 맞지 않으면 _BAD. 정수·실수는 서로 받아 준다."""
+    if isinstance(default, bool):
+        return v if isinstance(v, bool) else _BAD
+    if isinstance(default, int):
+        n = _num(v)
+        return _BAD if n is None else n
+    if isinstance(default, float):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
+            return _BAD
+        return float(v)
+    return v if isinstance(v, type(default)) else _BAD
+
+
+def save(cfg):
+    _ensure_dir()
+    tmp = CFG_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({k: cfg[k] for k in DEFAULTS if k in cfg}, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, CFG_PATH)
+    except OSError:
+        pass
+
+
+# ------------------------------------------------- 파일로 내보내기·가져오기
+def export_settings(cfg, path):
+    """설정(프리셋 포함)을 파일 하나로. 쓰지 못하면 OSError."""
+    data = {"app": APP_ID, "settings": {k: cfg[k] for k in DEFAULTS if k in cfg and k not in LOCAL_KEYS}}
+    text = json.dumps(data, ensure_ascii=False, indent=1)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _drop_network_images(v):
+    """남에게 받은 파일일 수 있다. 네트워크 위치(\\\\서버)의 그림은 여는 것만으로 이 PC의 로그인 정보가 그쪽에 전해질 수 있어 뺀다."""
+    if isinstance(v, dict):
+        for k in v:
+            if k in ("image", "decoy_image") and str(v[k]).replace("/", "\\").startswith("\\\\"):
+                v[k] = ""
+            else:
+                _drop_network_images(v[k])
+    elif isinstance(v, list):
+        for x in v:
+            _drop_network_images(x)
+
+
+def import_settings(path):
+    """내보낸 파일(또는 settings.json)에서 쓸 수 있는 값만 담은 dict.
+    못 읽으면 OSError, 창가리기 설정이 아니면 ValueError."""
+    if os.path.getsize(path) > IMPORT_MAX:
+        raise ValueError("too big")
+    with open(path, encoding="utf-8-sig") as f:
+        text = f.read()
+    try:
+        raw = json.loads(text)
+        if isinstance(raw, dict) and raw.get("app") == APP_ID:
+            raw = raw.get("settings")
+        if not isinstance(raw, dict) or sum(k in DEFAULTS for k in raw) < 5:
+            raise ValueError("not our settings")
+        out = fit_all(raw, [k for k in DEFAULTS if k not in LOCAL_KEYS])
+        _drop_network_images(out)
+    except RecursionError:          # 일부러 깊게 겹쳐 만든 파일
+        raise ValueError("too deep")
+    return out
+
+
+def copy_if_missing(src, dst):
+    try:
+        if src and os.path.isfile(src) and not os.path.exists(dst):
+            shutil.copyfile(src, dst)
+    except OSError:
+        pass

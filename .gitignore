@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+build/
+dist/
+native/out/
+# words that must never ship (used by build_release.ps1)
+private_words.txt

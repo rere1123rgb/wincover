@@ -1,0 +1,1162 @@
+# -*- coding: utf-8 -*-
+"""창가리기 화면 부품: 모양 편집기, 가리개별 모양 창, 프로그램 고르기 창.
+
+gui.py 에서 쓰며, gui.py 를 다시 불러오지 않는다(순환 방지). core 는 덕 타이핑으로 쓴다:
+core.cfg, core.changed, core.target(id), core.set_target_style(id, dict|None),
+core.share_apps(), core.set_share_apps(list), core.share_apps_is_default().
+"""
+import re
+import os
+import sys
+import json
+
+from PIL import Image, ImageDraw, ImageFilter
+from PySide6.QtCore import QFileInfo, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontInfo, QFontMetrics, QIcon, QImage, QImageReader, QPainter,
+                           QPen, QPixmap, QTransform)
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
+                               QFileDialog, QFileIconProvider, QFontComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
+                               QScrollArea, QSizePolicy, QSlider, QSpinBox, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
+
+from . import engine as eng
+from . import theme
+from .controls import (TAB_FOCUS, Box, ElidedLabel, HelpDot, Row, Switch, button, label, set_checked, set_quietly)
+from .theme import px
+
+MODES = (("blur", "흐림"), ("mosaic", "모자이크"), ("solid", "단색"), ("image", "이미지"),
+         ("near", "가까이서만 보이기"), ("decoy", "위장 화면"))
+MODE_SHORT = {"near": "가까이서만"}
+# 이름과 그림만으로 알 수 있는 효과는 설명하지 않는다
+MODE_DESC = {"near": "가까이서는 글자가 읽히고, 멀어지면 회색으로 보여요.",
+             "decoy": "다른 화면이 떠 있는 것처럼 보여요."}
+FITS = (("cover", "꽉 채우기"), ("contain", "전체 보이기"), ("stretch", "늘이기"),
+        ("tile", "바둑판식"))
+STYLE_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "image_fit",
+              "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline",
+              "text_align",
+              "decoy_exe", "dim", "two_tone", "decoy_title", "decoy_image")
+STYLE_DEFAULT_EMPTY = ("decoy_exe", "decoy_title", "decoy_image", "text_font")   # 설정에 없으면 ''(안 고름)
+IMG_FILTER = "이미지 (*.png *.jpg *.jpeg *.bmp *.gif);;모든 파일 (*.*)"
+
+
+def normalize_exe(text):
+    """'C:\\a\\Zoom.EXE' / 'zoom' -> 'zoom.exe'. 비면 ''."""
+    t = str(text).strip().strip('"').strip()
+    t = t.replace("/", "\\").rsplit("\\", 1)[-1].strip().lower()
+    if not t:
+        return ""
+    if "." not in t:
+        t += ".exe"
+    return t
+
+
+def style_override(glob, ov, key, value):
+    """가리개별 모양 dict 에 (key, value)를 반영하고, 전체 설정과 같아진 키는 뺀다. 비면 None."""
+    ov = dict(ov or {})
+    if key in glob and glob[key] == value:
+        ov.pop(key, None)
+    else:
+        ov[key] = value
+    return ov or None
+
+
+def any_hwnd():
+    """우리 화면의 아무 창이나 하나. 엔진이 화면이 멈췄는지 볼 때 쓴다."""
+    return next((int(w.winId()) for w in QApplication.topLevelWidgets() if w.internalWinId()), None)
+
+
+def asset_path(rel):
+    """assets 아래 파일의 절대 경로. 묶음 실행(frozen)이면 sys._MEIPASS 먼저, 아니면 프로젝트 루트."""
+    rel = rel.replace("/", os.sep)
+    bases = []
+    mp = getattr(sys, "_MEIPASS", None)
+    if mp:
+        bases.append(mp)
+    bases.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for b in bases:
+        p = os.path.join(b, rel)
+        if os.path.exists(p):
+            return os.path.abspath(p)
+    return os.path.abspath(os.path.join(bases[-1], rel))
+
+
+def decoy_files():
+    """[(이름, 그림 경로)] assets/decoys/*.png. 이름은 decoys.json({"excel.png": "엑셀 표"})에서, 없으면 파일 이름."""
+    d = asset_path("assets/decoys")
+    if not os.path.isdir(d):
+        return []
+    names = {}
+    try:
+        with open(os.path.join(d, "decoys.json"), encoding="utf-8-sig") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            names = {str(k): str(v) for k, v in raw.items()}
+    except (OSError, ValueError):
+        pass
+    out = []
+    for fn in sorted(os.listdir(d)):
+        if fn.lower().endswith(".png"):
+            out.append((names.get(fn) or os.path.splitext(fn)[0], os.path.join(d, fn)))
+    return out
+
+
+def default_decoy():
+    """위장 화면을 아직 고르지 않았을 때 쓸 것(엑셀). 없으면 ''."""
+    files = [p for _n, p in decoy_files()]
+    return next((p for p in files if os.path.basename(p) == "excel.png"), files[0] if files else "")
+
+
+_FRIENDLY = {}   # exe 이름 -> 보기 좋은 이름 (실행 중인 창에서 읽은 것만)
+
+
+def _file_description(path):
+    """exe 파일의 '파일 설명'(예: Zoom Workplace). 못 읽으면 ''."""
+    if not path or sys.platform != "win32":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        ver = ctypes.WinDLL("version", use_last_error=True)
+        ver.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+        ver.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+        ver.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                            ctypes.c_void_p]
+        ver.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR,
+                                       ctypes.POINTER(ctypes.c_void_p),
+                                       ctypes.POINTER(wintypes.UINT)]
+        n = ver.GetFileVersionInfoSizeW(path, None)
+        if not n:
+            return ""
+        buf = ctypes.create_string_buffer(n)
+        if not ver.GetFileVersionInfoW(path, 0, n, buf):
+            return ""
+        ptr, ln = ctypes.c_void_p(), wintypes.UINT()
+        langs = []
+        if ver.VerQueryValueW(buf, "\\VarFileInfo\\Translation", ctypes.byref(ptr), ctypes.byref(ln)) and ln.value >= 4:
+            arr = ctypes.cast(ptr, ctypes.POINTER(wintypes.WORD))
+            langs.append("%04x%04x" % (arr[0], arr[1]))
+        langs += ["040904b0", "041204b0", "040904e4"]
+        for lc in langs:
+            if ver.VerQueryValueW(buf, "\\StringFileInfo\\%s\\FileDescription" % lc,
+                                  ctypes.byref(ptr), ctypes.byref(ln)) and ln.value:
+                t = ctypes.wstring_at(ptr.value, ln.value).strip("\x00 ").strip()
+                if t:
+                    return t
+    except Exception:
+        pass
+    return ""
+
+
+def friendly_name(exe):
+    """목록에 보일 이름: 파일에 적힌 이름(예: Zoom Workplace). 모르면 exe 이름에서 만든다."""
+    return _FRIENDLY.get(exe) or _pretty_exe(exe)
+
+
+def running_programs():
+    """[(exe 이름, exe 전체 경로, [창 제목...])] 지금 떠 있는 창을 프로그램별로 묶어서(우리 것은 뺀다)."""
+    groups, order = {}, []
+    try:
+        for h, _label in eng.list_windows():
+            try:
+                if eng.window_pid(h) == eng.MY_PID:
+                    continue
+                path, exe = eng.window_exe(h)
+                title = eng.window_text(h).strip()
+            except Exception:
+                continue
+            if not exe:
+                continue
+            if exe not in groups:
+                groups[exe] = (path, [])
+                order.append(exe)
+            if title:
+                groups[exe][1].append(title)
+    except Exception:
+        pass
+    out = [(e, groups[e][0], groups[e][1]) for e in order]
+    for e, path, _t in out:
+        if e not in _FRIENDLY:
+            _FRIENDLY[e] = _file_description(path)
+    out.sort(key=lambda a: a[0])
+    return out
+
+
+def _pretty_exe(exe):
+    n = exe[:-4] if exe.endswith(".exe") else exe
+    return n[:1].upper() + n[1:]
+
+
+def decoy_summary(v, decoys=None):
+    """고른 위장 화면을 사람이 읽는 글로."""
+    img, exe, title = v.get("decoy_image") or "", v.get("decoy_exe") or "", v.get("decoy_title") or ""
+    if img:
+        moved = not os.path.isfile(img)                 # 프로그램 폴더를 옮긴 뒤: 파일 이름으로 찾는다
+        for name, p in (decoy_files() if decoys is None else decoys):
+            if os.path.normcase(p) == os.path.normcase(img) or moved and os.path.basename(p) == os.path.basename(img):
+                return name
+        return os.path.splitext(os.path.basename(img))[0]
+    if exe:
+        return "%s - %s" % (_pretty_exe(exe), title) if title else _pretty_exe(exe)
+    return "선택 안 함"
+
+
+class ProgramPickerDialog(QDialog):
+    """지금 켜져 있는 프로그램을 '프로그램 > 창' 두 단계 트리로 보여 주고 고르게 하는 창.
+    multi_select=True 면 여러 개를 고를 수 있고, 확인하면 chosen_exes = [exe 이름...] 이 채워진다.
+    (프로그램이든 그 아래 창이든, 고르면 그 프로그램의 exe 이름이 된다.)
+    위장 화면 고르기(DecoyPickerDialog)가 이 창을 이어받아 같은 트리를 쓴다."""
+
+    NOTE = "Ctrl·Shift 키를 누른 채 여러 개를 선택할 수 있어요."
+
+    def __init__(self, parent=None, multi_select=True, programs=None, title="실행 중인 프로그램",
+                 note=None, ok_text="추가", exclude=(), typed=False):
+        """typed = 꺼져 있는 프로그램도 파일 이름을 적어 넣을 수 있다."""
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self._multi = multi_select
+        self._progs_fn = (lambda: programs) if programs is not None else running_programs
+        self._exclude = {str(e).lower() for e in exclude}
+        self.chosen = None
+        self.chosen_exes = []
+        em = self.fontMetrics().height()
+        self._em = em
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(px(16), px(16), px(16), px(14))
+        lay.setSpacing(px(10))
+        self.now = QLabel()
+        self.now.setWordWrap(True)
+        self.now.setVisible(False)
+        lay.addWidget(self.now)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setIconSize(QSize(int(em * 2.2), int(em * 1.5)) if not multi_select
+                              else QSize(int(em * 1.5), int(em * 1.5)))
+        self.tree.setIndentation(int(em * 1.2))
+        self.tree.setUniformRowHeights(False)
+        if multi_select:
+            self.tree.setSelectionMode(QTreeWidget.ExtendedSelection)
+        self.tree.itemDoubleClicked.connect(lambda *_: self._ok())
+        self.tree.itemSelectionChanged.connect(self._upd)
+        self.tree.currentItemChanged.connect(lambda *_: self._upd())
+        lay.addWidget(self.tree, 1)
+        self.note = QLabel(note if note is not None else self.NOTE)
+        self.note.setObjectName("note")
+        self.note.setWordWrap(True)
+        lay.addWidget(self.note)
+        self.typed = None
+        if typed:
+            line = QHBoxLayout()
+            line.setSpacing(px(8))
+            line.addWidget(QLabel("파일 이름으로 추가"))
+            self.typed = QLineEdit()
+            self.typed.setPlaceholderText("예: zoom.exe")
+            self.typed.setAccessibleName("파일 이름으로 추가")
+            self.typed.textChanged.connect(lambda _t: self._upd())
+            line.addWidget(self.typed, 1)
+            lay.addLayout(line)
+        row = QHBoxLayout()
+        self.btn_refresh = button("새로고침", icon="refresh", on_click=self.reload)
+        self.btn_ok = button(ok_text, "primary", on_click=self._ok)
+        cancel = button("취소", on_click=self.reject)
+        row.addWidget(self.btn_refresh)
+        row.addStretch(1)
+        row.addWidget(self.btn_ok)
+        row.addWidget(cancel)
+        lay.addLayout(row)
+        self.setMinimumSize(px(420), px(400))
+
+    def _bold(self, it):
+        f = it.font(0)
+        f.setBold(True)
+        it.setFont(0, f)
+
+    def _payload(self, exe, title):
+        """트리 항목에 달 값. 서브클래스가 바꿀 수 있다."""
+        return {"exe": exe, "title": title}
+
+    def _add_programs(self, parent_item, is_current=None):
+        """parent_item(없으면 맨 위)에 프로그램 > 창 항목을 채우고, is_current(exe, title)에 맞는 항목을 돌려준다."""
+        em = self._em
+        prov = QFileIconProvider()
+        progs = [p for p in self._progs_fn() if p[0].lower() not in self._exclude]
+        sel = None
+
+        def put(it):
+            if parent_item is None:
+                self.tree.addTopLevelItem(it)
+            else:
+                parent_item.addChild(it)
+        if not progs:
+            e = QTreeWidgetItem(["(열려 있는 창이 없어요)"])
+            e.setFlags(Qt.NoItemFlags)
+            put(e)
+        for exe, path, titles in progs:
+            n = len(titles)
+            friendly = _FRIENDLY.get(exe) or _pretty_exe(exe)
+            it = QTreeWidgetItem([friendly + (" (창 %d개)" % n if n else "")])
+            it.setToolTip(0, exe)
+            if path:
+                it.setIcon(0, prov.icon(QFileInfo(path)))
+            it.setData(0, Qt.UserRole, self._payload(exe, ""))
+            put(it)
+            if is_current and is_current(exe, ""):
+                sel = it
+            for t in titles:
+                el = self.fontMetrics().elidedText(t, Qt.ElideRight, em * 20)
+                c = QTreeWidgetItem([el])
+                c.setToolTip(0, t)
+                c.setData(0, Qt.UserRole, self._payload(exe, t))
+                it.addChild(c)
+                if is_current and is_current(exe, t):
+                    sel = c
+        return sel
+
+    def reload(self):
+        self.tree.clear()
+        self._add_programs(None)
+        self._upd()
+
+    def showEvent(self, e):
+        if self.tree.topLevelItemCount() == 0:
+            self.reload()
+        super().showEvent(e)
+
+    def _selected_payloads(self):
+        out = []
+        for it in (self.tree.selectedItems() if self._multi else [self.tree.currentItem()]):
+            d = it.data(0, Qt.UserRole) if it else None
+            if d:
+                out.append(d)
+        return out
+
+    def _typed_exe(self):
+        return normalize_exe(self.typed.text()) if self.typed is not None else ""
+
+    def _upd(self):
+        self.btn_ok.setEnabled(bool(self._selected_payloads() or self._typed_exe()))
+
+    def _ok(self):
+        ds = self._selected_payloads()
+        exe = self._typed_exe()
+        if exe:
+            ds.append(self._payload(exe, ""))
+        if not ds:
+            return
+        self._accept_payloads(ds)
+
+    def _accept_payloads(self, ds):
+        seen = []
+        for d in ds:
+            if d["exe"] not in seen:
+                seen.append(d["exe"])
+        self.chosen_exes = seen
+        self.chosen = dict(ds[0])
+        self.accept()
+
+
+class DecoyPickerDialog(ProgramPickerDialog):
+    """위장 화면 고르기: 기본 위장 화면 / 지금 켜져 있는 프로그램(프로그램 > 창) 두 단계 트리.
+    chosen = {"decoy_image","decoy_exe","decoy_title"} (확인을 누르면 채워진다)."""
+
+    NOTE = "실행 중인 프로그램을 선택하면, 그 프로그램을 계속 켜 두어야 해요."
+
+    def __init__(self, cur, parent=None, decoys=None, programs=None):
+        super().__init__(parent, multi_select=False, programs=programs,
+                         title="위장 화면 선택", ok_text="선택")
+        self._cur = dict(cur)
+        self._decoys_fn = (lambda: decoys) if decoys is not None else decoy_files
+        self.now.setVisible(True)
+        self.reload()
+
+    def _payload(self, exe, title):
+        return {"decoy_image": "", "decoy_exe": exe, "decoy_title": title}
+
+    def reload(self):
+        self.tree.clear()
+        cur = self._cur
+        sel = None
+        g1 = QTreeWidgetItem(["기본 위장 화면"])
+        g2 = QTreeWidgetItem(["실행 중인 프로그램"])
+        for g in (g1, g2):
+            self._bold(g)
+            g.setFlags(Qt.ItemIsEnabled)
+        self.tree.addTopLevelItem(g1)
+        self.tree.addTopLevelItem(g2)
+        decoys = self._decoys_fn()
+        if not decoys:
+            e = QTreeWidgetItem(["(준비된 이미지가 없어요)"])
+            e.setFlags(Qt.NoItemFlags)
+            g1.addChild(e)
+        for name, path in decoys:
+            it = QTreeWidgetItem([name])
+            pm = QPixmap(path)
+            if not pm.isNull():
+                it.setIcon(0, QIcon(pm.scaled(self.tree.iconSize() * 2, Qt.KeepAspectRatio,
+                                              Qt.SmoothTransformation)))
+            it.setData(0, Qt.UserRole, {"decoy_image": path, "decoy_exe": "", "decoy_title": ""})
+            it.setToolTip(0, path)
+            g1.addChild(it)
+            if cur.get("decoy_image") and os.path.normcase(cur["decoy_image"]) == os.path.normcase(path):
+                sel = it
+
+        def is_cur(exe, title):
+            return (not cur.get("decoy_image") and cur.get("decoy_exe") == exe
+                    and (cur.get("decoy_title") or "") == title)
+        s2 = self._add_programs(g2, is_cur)
+        sel = s2 or sel
+        g1.setExpanded(True)
+        g2.setExpanded(True)
+        if sel is not None:
+            self.tree.setCurrentItem(sel)
+            if sel.parent() is not None and sel.parent().parent() is not None:
+                sel.parent().setExpanded(True)
+        self._upd()
+
+    def _upd(self):
+        super()._upd()
+        if hasattr(self, "_cur"):
+            self.now.setText("현재: " + decoy_summary(self._cur, self._decoys_fn()))
+
+    def _accept_payloads(self, ds):
+        self.chosen = dict(ds[0])
+        self.chosen_exes = [ds[0]["decoy_exe"]] if ds[0].get("decoy_exe") else []
+        self.accept()
+
+
+class SliderValue(QLineEdit):
+    """슬라이더 옆 숫자. 보기엔 그냥 숫자지만 눌러서 직접 고칠 수 있다.
+    bind(slider, scale): 표시값 = 슬라이더 값 / scale (예: 거리 보정 1.00 = 100/100)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._slider = None
+        self._scale = 1
+        self.setObjectName("num")
+        self.setAlignment(Qt.AlignCenter)
+        self.editingFinished.connect(self._commit)
+        self.textChanged.connect(self._fit)
+
+    def bind(self, slider, scale=1):
+        self._slider, self._scale = slider, scale
+        return self
+
+    def _fit(self, _t=""):
+        fm = self.fontMetrics()
+        self.setFixedWidth(max(fm.horizontalAdvance("000"), fm.horizontalAdvance(self.text())) + px(18))
+
+    def setText(self, t):
+        if not self.hasFocus():        # 고치는 중에는 덮어쓰지 않는다
+            super().setText(t)
+
+    def _commit(self):
+        sl = self._slider
+        if sl is None:
+            return
+        m = re.search(r"-?\d+(?:\.\d+)?", self.text())
+        if m:
+            v = round(float(m.group()) * self._scale)
+            v = max(sl.minimum(), min(sl.maximum(), v))
+            if v != sl.value():
+                sl.setValue(v)
+        self.clearFocus()
+        sl.valueChanged.emit(sl.value())     # 표시를 원래 형식으로 되돌린다
+
+
+def form_label(text, width=0, help=""):
+    """입력칸 왼쪽의 이름(너비를 맞춰 줄을 세운다)."""
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(px(2))
+    lay.addWidget(QLabel(text))
+    if help:
+        lay.addWidget(HelpDot(help))
+    lay.addStretch(1)
+    if width:
+        w.setFixedWidth(max(width, w.sizeHint().width()))
+    return w
+
+
+def form_line(title, width, *controls, stretch=False):
+    """이름 + 입력칸들. stretch=True 면 칸을 늘리지 않고 왼쪽에 붙인다."""
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(px(8))
+    lay.addWidget(form_label(title, width))
+    for i, c in enumerate(controls):
+        lay.addWidget(c, 0 if stretch or i else 1)
+    if stretch:
+        lay.addStretch(1)
+    return w
+
+
+class SliderRow(QWidget):
+    """이름 · 슬라이더 · 숫자 한 줄."""
+    moved = Signal(int)
+
+    def __init__(self, title, lo, hi, width=0, help="", step=10):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(px(8))
+        lay.addWidget(form_label(title, width, help))
+        self.slider = QSlider(Qt.Horizontal)
+        self.slider.setRange(lo, hi)
+        self.slider.setPageStep(step)
+        self.slider.setAccessibleName(title)
+        self.val = SliderValue().bind(self.slider)
+        self.val.setAccessibleName(title)
+        self.slider.valueChanged.connect(self._changed)
+        lay.addWidget(self.slider, 1)
+        lay.addWidget(self.val)
+
+    def _changed(self, v):
+        self.val.setText(str(v))
+        self.moved.emit(int(v))
+
+    def value(self):
+        return self.slider.value()
+
+    def set_value(self, v):
+        """신호 없이 넣는다."""
+        if self.slider.value() != int(v):
+            set_quietly(self.slider, self.slider.setValue, int(v))
+        self.val.setText(str(int(v)))
+
+
+# ------------------------------------------------------------------ 효과 고르기: 효과를 입힌 그림 단추
+_W, _H = 228, 150           # 견본 그림 크기(단추보다 크게 그려서 줄인다)
+_base = None
+_covers = {}
+
+
+def _sample_base():
+    """가리기 전 화면 견본: 글 몇 줄과 사진 하나."""
+    global _base
+    if _base is None:
+        im = Image.new("RGB", (_W, _H), (255, 255, 255))
+        d = ImageDraw.Draw(im)
+        d.rectangle([0, 0, _W, 24], fill=(226, 231, 240))
+        for i, col in enumerate(((240, 120, 100), (244, 190, 80), (110, 196, 120))):
+            d.ellipse([12 + i * 17, 7, 22 + i * 17, 17], fill=col)
+        d.ellipse([16, 40, 52, 76], fill=(243, 156, 62))
+        for x, y, w, h, col in ((64, 43, 78, 12, (40, 50, 70)), (64, 63, 58, 9, (140, 150, 168)),
+                                (16, 92, 124, 9, (70, 80, 100)), (16, 109, 104, 9, (70, 80, 100)),
+                                (16, 126, 116, 9, (70, 80, 100))):
+            d.rounded_rectangle([x, y, x + w, y + h], h // 2, fill=col)
+        d.rounded_rectangle([156, 40, 212, 136], 7, fill=(64, 156, 214))
+        d.ellipse([190, 50, 203, 63], fill=(255, 224, 120))
+        d.polygon([(156, 118), (178, 84), (196, 110), (204, 100), (212, 112), (212, 130), (156, 130)],
+                  fill=(62, 142, 90))
+        _base = im
+    return _base.copy()
+
+
+def _cover_picture(path):
+    """그림 파일을 견본 크기에 꽉 채운 것. 못 읽으면 None."""
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        return None
+    if key not in _covers:
+        im = None
+        rd = QImageReader(path)
+        rd.setAutoTransform(True)
+        sz = rd.size()
+        if sz.isValid():
+            rd.setScaledSize(sz.scaled(_W, _H, Qt.KeepAspectRatioByExpanding))
+        q = rd.read()
+        if not q.isNull():
+            q = q.scaled(_W, _H, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+            q = q.copy((q.width() - _W) // 2, (q.height() - _H) // 2, _W, _H)
+            q = q.convertToFormat(QImage.Format_RGBA8888)
+            im = Image.frombuffer("RGBA", (_W, _H), bytes(q.constBits()), "raw", "RGBA", q.bytesPerLine(), 1)
+            im = im.convert("RGB")
+        while len(_covers) > 7:
+            _covers.pop(next(iter(_covers)))
+        _covers[key] = im
+    return _covers[key]
+
+
+def _reveal(im, x, y, r):
+    """마우스 주변만 원래 내용이 보이는 모습."""
+    m = Image.new("L", (_W * 3, _H * 3), 0)
+    ImageDraw.Draw(m).ellipse([(x - r) * 3, (y - r) * 3, (x + r) * 3, (y + r) * 3], fill=255)
+    im = im.copy()
+    im.paste(_sample_base(), (0, 0), m.resize((_W, _H), Image.LANCZOS))
+    pts = [(0, 0), (0, 34), (8, 27), (14, 40), (21, 37), (15, 24), (26, 24)]
+    ImageDraw.Draw(im).polygon([(x + a - 4, y + b - 8) for a, b in pts], fill=(255, 255, 255), outline=(20, 26, 38))
+    return im
+
+
+def _sample_picture():
+    """아직 이미지를 고르지 않았을 때의 견본: 노을."""
+    im = Image.new("RGB", (_W, _H))
+    d = ImageDraw.Draw(im)
+    for y in range(_H):
+        t = y / _H
+        d.line([0, y, _W, y], fill=(int(88 + 160 * t), int(112 + 60 * t), int(196 - 70 * t)))
+    d.ellipse([138, 40, 186, 88], fill=(255, 226, 150))
+    d.polygon([(0, 120), (52, 72), (96, 112), (140, 84), (_W, 128), (_W, _H), (0, _H)], fill=(52, 66, 112))
+    return im
+
+
+def effect_sample(mode, v):
+    """효과를 입힌 견본 그림(PIL). v = 가림 효과 설정."""
+    k = max(0, min(100, int(v.get("strength") or 0))) / 100.0
+    im = _sample_base()
+    if mode == "blur":
+        im = im.filter(ImageFilter.GaussianBlur(2 + 12 * k))
+    elif mode == "mosaic":
+        n = max(5, int(24 - 17 * k))
+        im = im.resize((n, max(3, round(n * _H / _W))), Image.BOX).resize((_W, _H), Image.NEAREST)
+    elif mode == "near":
+        im = Image.blend(im.convert("L").convert("RGB"), Image.new("RGB", (_W, _H), (222, 226, 232)), 0.62 + 0.24 * k)
+    elif mode == "solid":
+        col = QColor(v.get("color") or "#505a64")
+        im = Image.new("RGB", (_W, _H), (col.red(), col.green(), col.blue()) if col.isValid() else (80, 90, 100))
+    elif mode == "image":
+        im = _cover_picture(v.get("image") or "") or _sample_picture()
+    elif mode == "decoy":
+        path = v.get("decoy_image") or ""
+        if not path:
+            files = decoy_files()
+            path = files[0][1] if files else ""
+        im = _reveal(_cover_picture(path) or Image.new("RGB", (_W, _H), (236, 240, 246)), 148, 82, 46)
+    if mode in ("blur", "mosaic", "decoy") and v.get("gray"):
+        im = im.convert("L").convert("RGB")
+    return im
+
+
+class EffectTile(QAbstractButton):
+    """효과 하나를 그림으로 보여 주는 단추."""
+
+    # 이 효과의 그림에 영향을 주는 값
+    USES = {"blur": ("strength", "gray"), "mosaic": ("strength", "gray"), "near": ("strength",), "solid": ("color",),
+            "image": ("image",), "decoy": ("decoy_image", "gray")}
+
+    def __init__(self, key, text, tip):
+        super().__init__()
+        self.key = key
+        self.setText(text)
+        self.setToolTip(tip)
+        self.setAccessibleName(text)
+        self._sig = None
+        self._pm = None
+        self._scaled = None
+        self._ring = False
+        self._compact = False
+        self.setCheckable(True)
+        self.setAutoExclusive(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    TALL, SHORT = 70, 32            # 그림이 있을 때와 이름만 보일 때의 높이
+
+    def set_compact(self, on):
+        """자리가 모자라면 그림 없이 이름만."""
+        if on != self._compact:
+            self._compact = on
+            self.updateGeometry()
+            self.update()
+
+    def sizeHint(self):
+        return QSize(px(66), px(self.SHORT if self._compact else self.TALL))
+
+    def minimumSizeHint(self):
+        if self._compact:
+            f = QFont(self.font())
+            f.setPixelSize(px(12))
+            f.setBold(True)
+            return QSize(QFontMetrics(f).horizontalAdvance(self.text()) + px(14), px(self.SHORT))
+        return QSize(px(48), px(self.TALL))
+
+    def set_params(self, v):
+        sig = tuple(v.get(k) for k in self.USES[self.key])
+        if sig != self._sig:
+            self._sig = sig
+            im = effect_sample(self.key, v).convert("RGBA")
+            self._pm = QPixmap.fromImage(QImage(im.tobytes(), im.width, im.height, im.width * 4,
+                                                QImage.Format_RGBA8888).copy())
+            self._scaled = None
+            self.update()
+
+    def enterEvent(self, ev):
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev):
+        self.update()
+        super().leaveEvent(ev)
+
+    def focusInEvent(self, ev):
+        self._ring = ev.reason() in TAB_FOCUS
+        super().focusInEvent(ev)
+
+    def focusOutEvent(self, ev):
+        self._ring = False
+        super().focusOutEvent(ev)
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        on, ok = self.isChecked(), self.isEnabled()
+        small = self._compact
+        r = QRectF(2, 3, self.width() - 4, self.height() - 6) if small else \
+            QRectF(3, 3, self.width() - 6, self.height() - px(20) - 6)
+        if not ok:
+            p.setOpacity(0.35)
+        if small:
+            p.setBrush(theme.c("soft" if on else "surface"))
+        elif self._pm is not None:
+            dpr = self.devicePixelRatioF()
+            want = QSize(max(1, round(r.width() * dpr)), max(1, round(r.height() * dpr)))
+            if self._scaled is None or self._scaled.size() != want:
+                pm = self._pm.scaled(want, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                self._scaled = pm.copy((pm.width() - want.width()) // 2, (pm.height() - want.height()) // 2,
+                                       want.width(), want.height())
+            br = QBrush(self._scaled)
+            tr = QTransform()
+            tr.translate(r.left(), r.top())
+            tr.scale(1 / dpr, 1 / dpr)
+            br.setTransform(tr)
+            p.setBrush(br)
+        p.setPen(QPen(theme.c("edge_hover" if self.underMouse() and ok else "edge"), 1))
+        p.drawRoundedRect(r, px(6), px(6))
+        if on or self._ring:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(theme.c("accent"), 2))
+            p.drawRoundedRect(r.adjusted(-1.5, -1.5, 1.5, 1.5), px(7), px(7))
+        f = QFont(self.font())
+        f.setPixelSize(px(12))
+        f.setBold(on)
+        p.setFont(f)
+        p.setPen(theme.c("accent_text" if on else "text"))
+        p.drawText(r if small else QRectF(-4, self.height() - px(20), self.width() + 8, px(20)), Qt.AlignCenter, self.text())
+
+
+def paint_swatch(b, color, text=None):
+    """단추를 그 색으로 칠하고 색 이름(또는 text)을 적는다."""
+    c = QColor(color)
+    if not c.isValid():
+        c = QColor("#505a64")
+    b.setText(c.name().upper() if text is None else text)
+    b.setStyleSheet("QPushButton { background: %s; color: %s; border-color: %s; }"
+                    % (c.name(), "#000" if c.lightness() > 140 else "#fff", theme.hex_("edge_hover")))
+
+
+class EffectBar(QWidget):
+    """효과 그림 단추들 + 고른 효과의 주된 값 한 줄(강도 / 색 / 이미지 / 위장 화면). 메인 창과 효과 창이 함께 쓴다."""
+    edited = Signal(str, object)
+
+    def __init__(self, parent=None, width=0):
+        """width = 아랫줄 이름 칸 너비."""
+        super().__init__(parent)
+        self._v = {}
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(px(8))
+        row = QHBoxLayout()
+        row.setSpacing(px(6))
+        self.tiles = {}
+        for key, text in MODES:
+            t = EffectTile(key, MODE_SHORT.get(key, text), MODE_DESC.get(key, ""))
+            t.clicked.connect(lambda _=False, k=key: self._emit("cover_mode", k))
+            row.addWidget(t, 1)
+            self.tiles[key] = t
+        lay.addLayout(row)
+        self.strength = SliderRow("강도", 0, 100, width)
+        self.strength.moved.connect(lambda v: self._emit("strength", v))
+        lay.addWidget(self.strength)
+        self.btn_color = button("", on_click=self._pick_color, tip="색 바꾸기")
+        self.btn_image = button("선택…", on_click=self._pick_image)
+        self.btn_decoy = button("선택…", on_click=self._pick_decoy)
+        self.lbl_image = ElidedLabel()
+        self.lbl_decoy = ElidedLabel()
+        self.c_box = form_line("색", width, self.btn_color, stretch=True)
+        self.i_box = form_line("이미지", width, self.lbl_image, self.btn_image)
+        self.d_box = form_line("위장 화면", width, self.lbl_decoy, self.btn_decoy)
+        for w in (self.c_box, self.i_box, self.d_box):
+            lay.addWidget(w)
+
+    def set_values(self, v):
+        """설정에 맞춘다(신호 없이)."""
+        self._v = v = dict(v)
+        mode = v.get("cover_mode")
+        for k, t in self.tiles.items():
+            t.set_params(v)
+            if t.isChecked() != (k == mode):
+                set_quietly(t, t.setChecked, k == mode)
+                t.update()
+        self.strength.set_value(v.get("strength") or 0)
+        self.strength.setVisible(mode in ("blur", "mosaic", "near"))
+        self.c_box.setVisible(mode == "solid")
+        self.i_box.setVisible(mode == "image")
+        self.d_box.setVisible(mode == "decoy")
+        paint_swatch(self.btn_color, v.get("color") or "#505a64", "바꾸기")
+        path = v.get("image") or ""
+        self.lbl_image.setFullText(os.path.basename(path) if path else "선택 안 함")
+        if mode == "decoy":
+            self.lbl_decoy.setFullText(decoy_summary(v))
+
+    def set_compact(self, on):
+        for t in self.tiles.values():
+            t.set_compact(on)
+
+    def set_allowed(self, keys):
+        """keys 에 없는 효과는 고를 수 없게 한다(None = 전부 가능)."""
+        for k, t in self.tiles.items():
+            t.setEnabled(keys is None or k in keys)
+
+    def _emit(self, key, value):
+        self.set_values(dict(self._v, **{key: value}))
+        self.edited.emit(key, value)
+        if (key, value) == ("cover_mode", "decoy") and not (self._v.get("decoy_image") or self._v.get("decoy_exe")):
+            self._emit("decoy_image", default_decoy())
+
+    def _pick_color(self):
+        c = QColorDialog.getColor(QColor(self._v.get("color") or "#505a64"), self.window(), "색 선택")
+        if c.isValid():
+            self._emit("color", c.name())
+
+    def _pick_image(self):
+        cur = self._v.get("image") or ""
+        path, _ = QFileDialog.getOpenFileName(self.window(), "이미지 선택", os.path.dirname(cur), IMG_FILTER)
+        if path:
+            self._emit("image", os.path.normpath(path))
+
+    def _pick_decoy(self):
+        dlg = DecoyPickerDialog(self._v, self.window())
+        if dlg.exec() and dlg.chosen:
+            for k in ("decoy_exe", "decoy_title", "decoy_image"):
+                if self._v.get(k) != dlg.chosen[k]:
+                    self._emit(k, dlg.chosen[k])
+
+
+# ------------------------------------------------------------------ 효과 편집기
+class StyleEditor(QWidget):
+    """가림 효과 한 벌(효과·강도·색·이미지·글·흑백…). 사용자가 바꾸면 edited(key, value)."""
+    edited = Signal(str, object)
+    layoutChanged = Signal()       # 필요한 높이가 달라졌다(창이 크기를 다시 맞추게)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._v = {"cover_mode": "blur", "strength": 40, "gray": False, "color": "#505a64",
+                   "opacity": 100, "image": "", "image_fit": "cover", "cover_text": "",
+                   "text_font": "", "text_size": 0, "text_color": "#ffffff", "text_shadow": True,
+                   "text_underline": False, "text_align": "center", "decoy_exe": "", "dim": 0, "two_tone": False,
+                   "decoy_title": "", "decoy_image": ""}
+        self._height_for = None
+        cw = px(66)                                        # 이름 칸 너비
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(px(8))
+        self.hint_modes = label("‘공유 화면만’ 가릴 때는 단색·이미지·위장 화면만 쓸 수 있어요.", "note", wrap=True)
+        self.hint_modes.setVisible(False)
+        lay.addWidget(self.hint_modes)
+        self.bar = EffectBar(width=cw)
+        self.bar.edited.connect(self._emit)
+        lay.addWidget(self.bar)
+
+        self.fit = QComboBox()
+        for key, text in FITS:
+            self.fit.addItem(text, key)
+        self.fit.setAccessibleName("이미지 맞춤")
+        self.fit.activated.connect(lambda i: self._emit("image_fit", self.fit.itemData(i)))
+        self.fit_box = form_line("맞춤", cw, self.fit, stretch=True)
+        self.dim = SliderRow("밝기", 10, 100, cw)          # 저장값 dim = 100 - 밝기
+        self.dim.moved.connect(lambda v: self._emit("dim", 100 - v))
+        self.opacity = SliderRow("투명도", 0, 95, cw, "높이면 가린 내용이 비쳐 보여요.")    # 저장값 opacity = 100 - 투명도
+        self.opacity.moved.connect(lambda v: self._emit("opacity", 100 - v))
+
+        # 글(단색·이미지)
+        self.text = QLineEdit()
+        self.text.setPlaceholderText("화면에 표시할 문구")
+        self.text.setClearButtonEnabled(True)
+        self.text.textEdited.connect(lambda t: self._emit("cover_text", t))
+        self.t_box = form_line("문구", cw, self.text)
+        self.font_cb = QFontComboBox()
+        self.font_cb.setWritingSystem(QFontDatabase.Korean)
+        self.font_cb.setEditable(False)
+        self.font_cb.setAccessibleName("글꼴")
+        self.font_cb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.font_cb.setMinimumContentsLength(8)
+        self.font_cb.activated.connect(self._font_activated)
+        self.size_sp = QSpinBox()
+        self.size_sp.setRange(0, 200)
+        self.size_sp.setSpecialValueText("자동 크기")
+        self.size_sp.setSuffix(" px")
+        self.size_sp.setAccessibleName("글자 크기")
+        self.size_sp.valueChanged.connect(lambda n: self._emit("text_size", int(n)))
+        self.btn_tcolor = button("", on_click=self._pick_text_color)
+        self.tf_box = form_line("", cw, self.font_cb, self.size_sp, self.btn_tcolor)
+        self.cb_shadow = QCheckBox("그림자")
+        self.cb_shadow.toggled.connect(lambda v: self._emit("text_shadow", bool(v)))
+        self.cb_under = QCheckBox("밑줄")
+        self.cb_under.toggled.connect(lambda v: self._emit("text_underline", bool(v)))
+        self.align_cb = QComboBox()
+        for key, txt in (("left", "왼쪽 맞춤"), ("center", "가운데 맞춤"), ("right", "오른쪽 맞춤")):
+            self.align_cb.addItem(txt, key)
+        self.align_cb.setAccessibleName("문구 맞춤")
+        self.align_cb.activated.connect(lambda _i: self._emit("text_align", self.align_cb.currentData()))
+        self.tx_box = form_line("", cw, self.align_cb, self.cb_shadow, self.cb_under, stretch=True)
+
+        # 흑백 · 회색 톤
+        self.gray = QCheckBox("흑백")
+        self.gray.toggled.connect(lambda v: self._emit("gray", bool(v)))
+        self.two_tone = QCheckBox("두 가지 회색만 사용")
+        self.two_tone.toggled.connect(lambda v: self._emit("two_tone", bool(v)))
+        self.g_box = form_line("색상", cw, self.gray, self.two_tone, stretch=True)
+        for w in (self.fit_box, self.dim, self.t_box, self.tf_box, self.tx_box, self.g_box, self.opacity):
+            lay.addWidget(w)
+        self.desc = label("", "note", wrap=True)
+        lay.addWidget(self.desc)
+        lay.addStretch(1)       # 남는 높이는 맨 아래로(항목 사이가 벌어지지 않게)
+        self.set_values(self._v)
+
+    # ---- 바깥에서 값 넣기(신호 없이)
+    def set_values(self, d):
+        for k in STYLE_KEYS:
+            if k in d:
+                self._v[k] = d[k] if d[k] is not None or k not in STYLE_DEFAULT_EMPTY else ""
+        v = self._v
+        self.bar.set_values(v)
+        self.opacity.set_value(max(0, min(95, 100 - int(v["opacity"]))))
+        self.dim.set_value(100 - int(v["dim"]))
+        for cb, on in ((self.gray, v["gray"]), (self.two_tone, v["two_tone"]),
+                       (self.cb_shadow, v.get("text_shadow", True) is not False),
+                       (self.cb_under, v.get("text_underline"))):
+            set_checked(cb, on)
+        for cb, i in ((self.fit, self.fit.findData(v["image_fit"])),
+                      (self.font_cb, self.font_cb.findText(self._font_shown())),
+                      (self.align_cb, self.align_cb.findData(v.get("text_align") or "center"))):
+            if i >= 0 and cb.currentIndex() != i:
+                set_quietly(cb, cb.setCurrentIndex, i)
+        if self.size_sp.value() != self._text_size():
+            set_quietly(self.size_sp, self.size_sp.setValue, self._text_size())
+        if self.text.text() != v["cover_text"]:
+            set_quietly(self.text, self.text.setText, v["cover_text"])
+        self._refresh_view()
+
+    def values(self):
+        return dict(self._v)
+
+    def _text_size(self):
+        try:
+            return max(0, min(200, int(self._v.get("text_size") or 0)))
+        except (TypeError, ValueError):
+            return 0
+
+    def _font_shown(self):
+        return self._v.get("text_font") or "맑은 고딕"
+
+    def _refresh_view(self):
+        """고른 효과에 쓰이는 것만 보인다."""
+        v = self._v
+        mode = v["cover_mode"]
+        plain = mode in ("solid", "image")
+        typed = bool((v.get("cover_text") or "").strip())
+        self.fit_box.setVisible(mode == "image")
+        self.dim.setVisible(mode == "near")
+        self.t_box.setVisible(plain)
+        for w in (self.tf_box, self.tx_box):            # 글을 적은 뒤에만
+            w.setVisible(plain and typed)
+        self.g_box.setVisible(not plain)
+        self.two_tone.setVisible(mode in ("blur", "mosaic", "near"))
+        self.desc.setText(MODE_DESC.get(mode, ""))
+        self.desc.setVisible(mode in MODE_DESC)
+        paint_swatch(self.btn_tcolor, v.get("text_color") or "#ffffff", "글자 색")
+        now = (mode, typed)
+        if now != self._height_for:
+            self._height_for = now
+            self.updateGeometry()
+            self.layoutChanged.emit()
+
+    def set_allowed_modes(self, keys):
+        self.bar.set_allowed(keys)
+        self.hint_modes.setVisible(keys is not None)
+
+    # ---- 사용자가 바꿈
+    def _emit(self, key, value):
+        self._v[key] = value
+        self.set_values({})
+        self.edited.emit(key, value)
+
+    def _font_activated(self, i):
+        fam = self.font_cb.itemText(i)
+        self._emit("text_font", QFontInfo(QFont(fam)).family() or fam)
+
+    def _pick_text_color(self):
+        c = QColorDialog.getColor(QColor(self._v.get("text_color") or "#ffffff"), self.window(), "글자 색")
+        if c.isValid():
+            self._emit("text_color", c.name())
+
+
+# ------------------------------------------------------------------ 효과 창(대상 하나 / 기본 효과)
+class StyleDialog(QDialog):
+    """바꾸는 동안 바로 미리 보이고, [확인]을 눌러야 확정된다. tid=None 이면 모든 대상에 쓰는 기본 효과."""
+
+    def __init__(self, core, tid=None, parent=None):
+        super().__init__(parent)
+        self.core, self.tid = core, tid
+        t = (core.target(tid) or {}) if tid is not None else {}
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self._ov = dict(t.get("style") or {})               # 이 대상만의 효과(작업 사본)
+        self._c_name = eng.strip_exe_suffix(t.get("label") or "")       # 마지막으로 확정된 값
+        self._c_style = dict(t.get("style") or {}) or None
+        self._was = {}                                      # 기본 효과: 여기서 바꾼 값의 {키: (처음 값, 바꾼 값)}
+        self._force = False
+        self.setWindowTitle("가림 효과" if tid is None else "%s 가림 효과" % self._c_name)   # 끝에 " - 창가리기"는 Qt 가 붙인다
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(px(16), px(16), px(16), px(14))
+        lay.setSpacing(px(12))
+        self.editor = StyleEditor()
+        self.editor.edited.connect(self._edited)
+        self.editor.layoutChanged.connect(lambda: QTimer.singleShot(0, self._fit_size))
+        body = Box()
+        self.name = self.sw_own = None
+        if tid is not None:
+            self.name = QLineEdit(self._c_name)
+            self.name.setMaxLength(60)
+            self.name.setMinimumWidth(px(230))
+            self.name.setCursorPosition(0)
+            body.add(Row("이름", self.name))
+            self.sw_own = Switch(small=True)
+            self.sw_own.setChecked(bool(self._ov))
+            self.sw_own.toggled.connect(self._own_toggled)
+            body.add(Row("다른 효과 쓰기", self.sw_own, note="끄면 메인 화면에서 정한 효과를 써요."))
+        self.ed_box = QFrame()
+        el = QVBoxLayout(self.ed_box)
+        el.setContentsMargins(px(16), px(12), px(16), px(12))
+        el.addWidget(self.editor)
+        body.add(self.ed_box)
+        host = QWidget()
+        hl = QVBoxLayout(host)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.addWidget(body)
+        hl.addStretch(1)
+        self.sa = QScrollArea()                             # 내용이 화면보다 길면 스크롤
+        self.sa.setWidgetResizable(True)
+        self.sa.setFrameShape(QFrame.NoFrame)
+        self.sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.sa.setWidget(host)
+        lay.addWidget(self.sa, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.btn_ok = button("확인", "primary", on_click=self.accept)
+        self.btn_cancel = button("취소", on_click=self.reject)
+        self.btn_ok.setDefault(True)
+        row.addWidget(self.btn_ok)
+        row.addWidget(self.btn_cancel)
+        lay.addLayout(row)
+        self.setMinimumWidth(px(460))
+        core.changed.connect(self._sync)
+        self._sync()
+        QTimer.singleShot(0, self._fit_size)
+
+    # ---- 대상 하나
+    def _working_style(self):
+        return dict(self._ov) or None
+
+    def _new_name(self):
+        return self.name.text().strip() or self._c_name if self.name else ""
+
+    def _dirty(self):
+        return self._new_name() != self._c_name or self._working_style() != self._c_style
+
+    def accept(self):
+        """확인: 확정하고, 되돌리기(Ctrl+Z) 기록을 남긴다."""
+        if self.tid is not None and self._dirty():
+            old_style, old_name = self._c_style, self._c_name
+            name = self._new_name()
+            if name != self._c_name:
+                self.core.engine.post("rename", self.tid, name)
+                self._c_name = name
+            self.core.set_target_style(self.tid, self._working_style())
+            self._c_style = self._working_style()
+            push = getattr(self.core, "push_edit_undo", None)
+            if push:
+                push(self.tid, old_style, old_name, self._c_name)
+        self._force = True
+        super().accept()
+
+    def reject(self):
+        """취소·X·Esc: 미리 보인 것을 원래대로 되돌리고 닫는다."""
+        if not self._force:
+            if self.tid is None:
+                for k, (old, new) in self._was.items():
+                    if self.core.cfg.get(k) == new:         # 그 사이 다른 곳에서 바꾼 것은 그대로 둔다
+                        self.core.set_value(k, old)
+            elif self._working_style() != self._c_style:
+                self.core.set_target_style(self.tid, self._c_style)
+        self._force = True
+        super().reject()
+
+    # ---- 크기
+    def _fit_size(self):
+        """창 높이를 내용에 맞추되 화면 작업 영역 안에서만. 넘치면 스크롤."""
+        try:
+            scr = (self.screen() if self.isVisible() else None) or QApplication.primaryScreen()
+            av = scr.availableGeometry()
+            w = min(max(self.width() if self.isVisible() else 0, self.minimumWidth()), av.width())
+            host = self.sa.widget()
+            host.layout().activate()
+            m = self.layout().contentsMargins()
+            need = host.layout().totalHeightForWidth(w - m.left() - m.right())
+            if need <= 0:
+                need = host.sizeHint().height()
+            rest = m.top() + m.bottom() + self.layout().spacing() + self.btn_ok.sizeHint().height()
+            self.resize(w, min(need + rest + 2, int(av.height() * 0.9)))
+            fr = self.frameGeometry()
+            if self.isVisible() and fr.bottom() > av.bottom():
+                self.move(fr.x(), max(av.top(), av.bottom() - fr.height()))
+        except RuntimeError:            # 그 사이 창이 닫힘
+            pass
+
+    # ---- 값
+    def _global(self):
+        return {k: self.core.cfg.get(k, "" if k in STYLE_DEFAULT_EMPTY else None) for k in STYLE_KEYS}
+
+    def _sync(self):
+        vals = self._global()
+        if self.tid is None:
+            self.editor.set_values(vals)
+            return
+        t = self.core.target(self.tid)
+        if t is None:
+            self._force = True
+            self.close()
+            return
+        own = self.sw_own.isChecked()
+        if own:
+            vals.update(self._ov)
+        self.editor.set_values(vals)
+        if self.ed_box.isHidden() == own:
+            self.ed_box.setVisible(own)
+            QTimer.singleShot(0, self._fit_size)
+        self.editor.set_allowed_modes(("solid", "image", "decoy") if t.get("capture_only") else None)
+
+    def _own_toggled(self, on):
+        if on:                          # 켜는 순간에는 기본 효과와 같다. 바꾸는 값만 따로 저장된다
+            self._ov = {"cover_mode": self.core.cfg["cover_mode"]}
+        else:
+            self._ov = {}
+        self.core.set_target_style(self.tid, self._working_style())     # 미리보기
+        self._sync()
+
+    def _edited(self, key, value):
+        if self.tid is None:
+            self._was[key] = (self._was[key][0] if key in self._was else self.core.cfg.get(key), value)
+            self.core.set_value(key, value)
+            return
+        self._ov[key] = value
+        self.core.set_target_style(self.tid, dict(self._ov))            # 미리보기
+
+    def done(self, r):
+        try:
+            self.core.changed.disconnect(self._sync)
+        except (RuntimeError, TypeError):
+            pass
+        super().done(r)
