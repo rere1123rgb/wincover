@@ -41,7 +41,7 @@ class WizardTest(unittest.TestCase):
         self.assertEqual(w.effect(), "solid")
         self.assertEqual(self.shown(w), set(EFFECTS["share"]))
         self.assertFalse(w.tip.isHidden())
-        self.assertTrue(w.boss.isHidden() and w.r_spot.isHidden())
+        self.assertTrue(w.boss.isHidden() and all(r.isHidden() for r in w.rows["near"]))
         w.sw["notify_cover"].setChecked(True)
         w.sw["share_auto"].setChecked(True)
         w.sw["use_gpu"].setChecked(False)
@@ -68,7 +68,14 @@ class WizardTest(unittest.TestCase):
         w.tiles["decoy"].click()
         w._next()
         self.assertEqual(self.cfg["cover_mode"], "decoy")
-        self.assertTrue(os.path.isfile(self.cfg["decoy_image"]))
+        self.assertEqual(self.cfg["decoy_image"], "excel")
+
+    def test_warns_only_when_something_was_set(self):
+        self.assertFalse(self.core.wizard_replaces())
+        self.cfg["theme"] = "dark"                          # 간단 설정이 건드리지 않는 것
+        self.assertFalse(self.core.wizard_replaces())
+        self.cfg["strength"] = 90
+        self.assertTrue(self.core.wizard_replaces())
 
     def test_skip_changes_only_first_run(self):
         before = copy.deepcopy(self.cfg)

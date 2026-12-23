@@ -32,7 +32,7 @@ class FileTest(unittest.TestCase):
         self.addCleanup(p.stop)
         self.cfg = copy.deepcopy(config.DEFAULTS)
         self.cfg.update(
-            panels=[dict(at=1, rect=[1, 2, 30, 40], label="영역 1", locked=True, fixed=False, enabled=True, was=False, style=None)],
+            panels=[dict(at=1, rect=[1, 2, 30, 40], label="영역 1", locked=True, enabled=True, was=False, style=None)],
             windows=[win(7, 0, style={"cover_mode": "solid"}, named=True, label="내 창"), dict(id=8, who=WHO, out=True)],
             monitors=[dict(at=2, rect=[0, 0, 1920, 1080], label="모니터 2", named=False, enabled=False, was=True, style=None,
                            monitor_id="M2", monitor_dev="D2")])

@@ -79,7 +79,7 @@ def main(argv=None):
     if "--wait-pid" in argv:
         _wait_pid(argv)
 
-    from PySide6.QtCore import QTimer
+    from PySide6.QtCore import Qt, QTimer
     from PySide6.QtNetwork import QLocalServer
     from PySide6.QtWidgets import QApplication
 
@@ -89,11 +89,7 @@ def main(argv=None):
     except Exception:
         pass
     app = QApplication([sys.argv[0]] + argv)
-    try:
-        from .gui import make_icon
-        app.setWindowIcon(make_icon(True))
-    except Exception:
-        pass
+    app.setEffectEnabled(Qt.UI_AnimateTooltip, False)       # 도움말이 펼쳐지는 동안 작은 창처럼 번쩍이지 않게
     # Qt 기본 문구(단축키 칸 "Press shortcut", 확인 창 단추 등)를 한국어로
     try:
         from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
@@ -145,23 +141,22 @@ def main(argv=None):
         return 0
 
     from . import engine as eng
-    from . import theme
-    from .gui import Core, MainWindow, Tray
-
-    theme.setup(app)
     cfg = config.load()
     eng.INCLUDE_OWN = bool(cfg.get("pick_own_windows", False))
     engine = eng.Engine(cfg)
-    try:
-        engine.start()
-    except Exception:
-        config.log("engine start failed\n" + traceback.format_exc())
+    engine.launch()             # 화면을 준비하는 동안 함께 준비한다
+    from . import theme
+    from .gui import Core, MainWindow, Tray
+    theme.setup(app)
+    theme.set_scale(cfg["ui_scale"])
+    engine.ready.wait(5)
     config.log("start build=%s" % _version.BUILD)
-    # 폴더를 옮긴 경우 자동 실행·시작 메뉴가 새 위치를 가리키게(뒤에서, 시작을 늦추지 않게)
-    from . import shell
-    threading.Thread(target=shell.heal, daemon=True).start()
 
     core = Core(cfg, engine)
+    # 폴더를 옮긴 경우 자동 실행·시작 메뉴가 새 위치를 가리키게(뒤에서, 시작을 늦추지 않게)
+    from . import disguise, shell
+    disguise.follow_start_menu()
+    threading.Thread(target=shell.heal, daemon=True).start()
 
     core.instance_release = server.close
     core.instance_restore = lambda: server.listen(name)
@@ -195,11 +190,11 @@ def main(argv=None):
     updated = "--updated" in argv
     failed = "--update-failed" in argv
     show = installer.window_was_open() if updated or failed else "--tray" not in argv
-    if updated or failed:       # 창을 보고 있었으면 창에서, 아니면 Windows 알림으로 알린다
+    if updated or failed:       # 창을 보고 있었으면 창에서, 아니면 화면 귀퉁이에서 알린다
         say = core.toast.emit if show else tray.message
         QTimer.singleShot(800, lambda: say("새 버전으로 업데이트했어요" if updated else "업데이트하지 못해 이전 버전으로 되돌렸어요"))
     elif "--restore" in argv:
-        from .inject import is_admin
+        from .win import is_admin
         text = "관리자 권한으로 다시 시작했어요" if is_admin() else "다시 시작했어요"
         QTimer.singleShot(800, lambda: core.toast.emit(text))
     if config.damaged:

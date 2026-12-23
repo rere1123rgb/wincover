@@ -6,21 +6,24 @@
 import os
 import time
 
-from PySide6.QtCore import QEvent, QRectF, QSize, QStandardPaths, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
-                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QSlider,
-                               QSpinBox, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QScrollArea, QSlider, QSpinBox, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout,
+                               QWidget)
 
-from . import APP_NAME, meeting, shell, theme
+from . import APP_NAME, config, disguise, meeting, ownicons, shell, theme
 from . import version as _version
-from .controls import (NavButton, OnScreen, Page, Row, ScopeCard, Switch, ToastBar, button, icon_button, label,
-                       screen_at_cursor, set_checked, set_quietly)
-from .gui import (HOTKEY_LABELS, SCOPES, FlowLayout, HotkeyEdit, ask, ask_text, build_label, confirm_capture_only,
-                  confirm_monitor_cover, icon_pixmap, josa, make_icon, preset_summary, qt_to_hotkey, tell)
-from .inject import is_admin
+from .boss import BossScreen, MonitorMap
+from .controls import (NavButton, OnScreen, Page, Row, ScopeCard, Switch, ToastBar, button, icon_button, label, rich_tip,
+                       run, screen_at_cursor, set_checked, set_quietly)
+from .gui import (HOTKEY_LABELS, SCOPES, WITH_TARGETS, FlowLayout, HotkeyEdit, ask, ask_text, build_label,
+                  confirm_capture_only, confirm_monitor_cover, icon_pixmap, josa, make_icon, preset_lines, preset_summary,
+                  qt_to_hotkey, tell)
 from .theme import px
-from .widgets import ProgramPickerDialog, SliderValue, asset_path, friendly_name
+from .widgets import ProgramPickerDialog, SliderValue, friendly_name
+from .win import is_admin
 
 
 def exe_name(exe):
@@ -31,11 +34,12 @@ def exe_name(exe):
 # ------------------------------------------------------------------ × 로 뺄 수 있는 이름표들
 class Chips(QWidget):
     removed = Signal(object, str)       # 뺄 값들, 보이는 글
+    LONG = 300                          # 이보다 긴 글은 …로 줄인다
 
     def __init__(self):
         super().__init__()
         self._sig = None
-        self.flow = FlowLayout(self, px(6), px(6))
+        self.flow = FlowLayout(self, 6, 6)
         self.flow.setContentsMargins(0, 0, 0, 0)
         self.hide()
 
@@ -53,7 +57,8 @@ class Chips(QWidget):
         for text, value in items:
             same.setdefault(text, []).append(value)
         for text, values in same.items():
-            b = button("%s  ×" % text.replace("&", "&&"), "chip", tip="빼기",
+            short = self.fontMetrics().elidedText(text, Qt.ElideRight, px(self.LONG))
+            b = button("%s  ×" % short.replace("&", "&&"), "chip", tip="빼기" if short == text else rich_tip(text),
                        on_click=lambda vs=tuple(values), t=text: self.removed.emit(vs, t))
             self.flow.addWidget(b)
         self.setVisible(bool(items))
@@ -65,14 +70,14 @@ class HotkeyRow(Row):
     """단축키 하나: 이름 + 입력칸 + 지우기 + 경고. key = cfg 키.
     held(글)를 주면 바로 저장하지 않고 self.held 에만 담아 둔다(간단 설정)."""
 
-    def __init__(self, core, key, note="", held=None):
+    def __init__(self, core, key, note="", held=None, title=""):
         self.core, self.key, self.held = core, key, held
         self._msg = ""
         self.edit = HotkeyEdit()
         self.edit.setFixedWidth(px(150))
         self.edit.setAccessibleName(HOTKEY_LABELS[key])
         self.clear_btn = icon_button("close", "지우기", self._clear)
-        super().__init__(HOTKEY_LABELS[key], self.edit, self.clear_btn, note=note)
+        super().__init__(title or HOTKEY_LABELS[key], self.edit, self.clear_btn, note=note)
         self.edit.editingFinished.connect(self._finished)
         self.warn = self.add_below(label("", "warn", wrap=True))
         self.warn.hide()
@@ -88,7 +93,7 @@ class HotkeyRow(Row):
         text = qt_to_hotkey(self.edit.keySequence())
         self._msg = self.core.hotkey_problem(text, self.key)
         if not self._msg and (self.key != "panic_hotkey" or text in ("", self.value())
-                              or confirm_monitor_cover(self, self.core, "보스 키를 설정할까요?", "설정")):
+                              or confirm_monitor_cover(self, self.core, "보스 키를 설정할까요?", "설정", text)):
             self._put(text)
         self.edit.set_hotkey(self.value())
         self.edit.clearFocus()
@@ -173,7 +178,7 @@ class ShareAppsDialog(QDialog):
 
     def _add(self):
         d = ProgramPickerDialog(self, title="방송·회의 프로그램 추가", exclude=self.core.share_apps(), typed=True)
-        if d.exec() and d.chosen_exes:
+        if run(d) and d.chosen_exes:
             self.core.set_share_apps(self.core.share_apps() + d.chosen_exes)
 
     def done(self, r):
@@ -208,6 +213,8 @@ class PresetDelegate(QStyledItemDelegate):
 
 
 class PresetDialog(QDialog):
+    """왼쪽은 프리셋 목록, 오른쪽은 고른 프리셋에 담긴 것."""
+
     def __init__(self, core, main):
         super().__init__(main)
         self.core, self.main = core, main
@@ -215,31 +222,55 @@ class PresetDialog(QDialog):
         self.setAttribute(Qt.WA_DeleteOnClose)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(px(16), px(16), px(16), px(14))
-        lay.setSpacing(px(10))
+        lay.setSpacing(px(12))
         body = QHBoxLayout()
-        body.setSpacing(px(10))
+        body.setSpacing(px(16))
+        left = QVBoxLayout()
+        left.setSpacing(px(6))
         self.lst = QListWidget()
+        self.lst.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.lst.setDragDropMode(QListWidget.InternalMove)      # 끌어서 순서 바꾸기
         self.lst.setDefaultDropAction(Qt.MoveAction)
         self.lst.setItemDelegate(PresetDelegate(self.lst))
+        self.lst.setAccessibleName("프리셋 목록")
         self.lst.model().rowsMoved.connect(lambda *_: core.reorder_presets(
             [self.lst.item(i).data(Qt.UserRole) for i in range(self.lst.count())]))
         self.lst.itemDoubleClicked.connect(lambda _i: self._apply())
-        self.lst.currentRowChanged.connect(lambda _r: self._buttons())
-        body.addWidget(self.lst, 1)
-        side = QVBoxLayout()
-        side.setSpacing(px(8))
+        self.lst.currentRowChanged.connect(lambda _r: self._show())
+        left.addWidget(self.lst, 1)
+        self.order_note = label("끌어서 순서를 바꿀 수 있어요.", "note")
+        left.addWidget(self.order_note)
+        body.addLayout(left, 5)
+        right = QVBoxLayout()
+        right.setSpacing(px(8))
+        self.title = label("", "h2", wrap=True)
+        right.addWidget(self.title)
+        self.view = QScrollArea()
+        self.view.setWidgetResizable(True)
+        self.view.setFrameShape(QFrame.NoFrame)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right.addWidget(self.view, 1)
         self.btn_apply = button("적용", "primary", on_click=self._apply)
+        self.btn_over = button("지금 설정으로 덮어쓰기…", on_click=self._overwrite)
         self.btn_rename = button("이름 바꾸기…", on_click=self._rename)
         self.btn_del = button("삭제", on_click=self._delete)
-        for b in (self.btn_apply, self.btn_rename, self.btn_del):
-            side.addWidget(b)
-        side.addStretch(1)
-        side.addWidget(button("닫기", on_click=self.close))
-        body.addLayout(side)
+        flow = FlowLayout(None, 8, 8)
+        flow.setContentsMargins(0, 0, 0, 0)
+        for b in (self.btn_apply, self.btn_over, self.btn_rename, self.btn_del):
+            flow.addWidget(b)
+        right.addLayout(flow)
+        body.addLayout(right, 7)
         lay.addLayout(body, 1)
-        lay.addWidget(label("끌어서 순서를 바꿀 수 있어요.", "note"))
-        self.setMinimumSize(px(460), px(320))
+        foot = QHBoxLayout()
+        foot.setSpacing(px(8))
+        foot.addWidget(button("지금 설정을 저장…", icon="add", on_click=self._save))
+        self.btn_back = button("기본 프리셋 다시 추가", on_click=core.restore_presets)
+        foot.addWidget(self.btn_back)
+        foot.addStretch(1)
+        foot.addWidget(button("닫기", on_click=self.close))
+        lay.addLayout(foot)
+        self.resize(px(640), px(460))
+        self.setMinimumSize(px(480), px(320))
         core.presets_changed.connect(self.fill)
         self.fill()
 
@@ -247,8 +278,8 @@ class PresetDialog(QDialog):
         it = self.lst.currentItem()
         return it.data(Qt.UserRole) if it is not None else None
 
-    def fill(self):
-        names, cur = self.core.preset_names(), self.current()
+    def fill(self, pick=None):
+        names, cur, row = self.core.preset_names(), pick or self.current(), self.lst.currentRow()
         self.lst.blockSignals(True)
         self.lst.clear()
         for n in names:
@@ -257,24 +288,62 @@ class PresetDialog(QDialog):
             it.setData(Qt.UserRole + 1, preset_summary(self.core.cfg["presets"][n]))
             self.lst.addItem(it)
         if names:
-            self.lst.setCurrentRow(names.index(cur) if cur in names else 0)
+            self.lst.setCurrentRow(names.index(cur) if cur in names else max(0, min(row, len(names) - 1)))
         self.lst.blockSignals(False)
-        self._buttons()
+        self.order_note.setVisible(len(names) > 1)
+        self.btn_back.setVisible(bool(self.core.lost_presets()))
+        self._show()
 
-    def _buttons(self):
-        for b in (self.btn_apply, self.btn_rename, self.btn_del):
-            b.setEnabled(self.current() is not None)
+    def _show(self):
+        """고른 프리셋에 담긴 것."""
+        n = self.current()
+        self.title.setText(n or "저장한 프리셋이 없어요")
+        for b in (self.btn_apply, self.btn_over, self.btn_rename, self.btn_del):
+            b.setVisible(n is not None)
+        w = QWidget()
+        g = QGridLayout(w)
+        g.setContentsMargins(0, 0, px(8), 0)
+        g.setHorizontalSpacing(px(14))
+        g.setVerticalSpacing(px(7))
+        g.setColumnStretch(1, 1)
+        lines = preset_lines(self.core.cfg["presets"][n]) if n else []
+        for i, (what, v) in enumerate(lines):
+            a, b = label(what, "note", wrap=True), label(v, wrap=True)
+            b.setTextFormat(Qt.PlainText)
+            g.addWidget(a, i, 0, Qt.AlignTop)
+            g.addWidget(b, i, 1, Qt.AlignTop)
+        g.setRowStretch(len(lines), 1)
+        self.view.setWidget(w)
 
     def _apply(self):
         n = self.current()
         if n:
             self.core.apply_preset_confirm(n, self)
 
+    def _save(self):
+        n = self.main.save_preset(self)
+        if n:
+            self.fill(n)
+
+    def _overwrite(self):
+        n, core = self.current(), self.core
+        if not n:
+            return
+        ok, targets = ask(self, "프리셋 덮어쓰기", "‘%s’%s 지금 설정으로 덮어쓸까요?" % (n, josa(n, "을를")),
+                          "\n".join("· " + x for x in core.preset_diff(n, back=True)), "덮어쓰기",
+                          WITH_TARGETS if core.has_targets() else "", checked="targets" in core.cfg["presets"][n])
+        if ok:
+            changed = core.save_preset(n, targets)
+            (core.removed if changed else core.toast).emit("프리셋 ‘%s’%s 덮어썼어요" % (n, josa(n, "을를")))
+
     def _rename(self):
         old = self.current()
         new = ask_text(self, "이름 바꾸기", "프리셋 이름", old) if old else ""
-        if new and new != old and not self.core.rename_preset(old, new):
-            tell(self, "이미 있는 이름이에요.")
+        if new and new != old:
+            if self.core.rename_preset(old, new):
+                self.fill(new)
+            else:
+                tell(self, "이미 있는 이름이에요.")
 
     def _delete(self):
         n = self.current()
@@ -286,9 +355,151 @@ class PresetDialog(QDialog):
         super().done(r)
 
 
+# ------------------------------------------------------------------ 창가리기 창의 이름과 아이콘
+class IconStrip(QWidget):
+    """우리 아이콘 고르기: 그림만 있는 단추들. 마지막은 파일에서 고른 것(있을 때만)."""
+    picked = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.flow = FlowLayout(self, 4, 4)
+        self.flow.setContentsMargins(0, 0, 0, 0)
+        self.group = QButtonGroup(self)
+        self.tiles = {}
+        for key, name in (("app", APP_NAME),) + ownicons.KINDS + (("file", "선택한 파일"),):
+            b = self.tiles[key] = button("", "swatch", tip=name, on_click=lambda k=key: self.picked.emit(k))
+            b.setCheckable(True)
+            self.group.addButton(b)
+            self.flow.addWidget(b)
+        theme.set_icon(self.tiles["none"], "none", "muted", 20)
+
+    def show_state(self, kind, has_file):
+        for key, b in self.tiles.items():
+            if key != "none":
+                b.setIcon(disguise.icon(key))
+            set_checked(b, key == kind)
+        self.tiles["file"].setVisible(has_file)
+        self.rescaled()
+
+    def rescaled(self):
+        for key, b in self.tiles.items():
+            if key != "none":
+                b.setIconSize(QSize(px(24), px(24)))
+
+
+class OwnPreview(QWidget):
+    """밖에서 보이는 우리 모습: 제목 표시줄, 작업 표시줄 단추, 트레이(켜졌을 때와 꺼졌을 때)."""
+    PARTS = ("제목 표시줄", "작업 표시줄", "트레이")
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(px(84))
+
+    def paintEvent(self, ev):
+        name, icon = disguise.look()
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        n, y, h, gap = px(16), px(14), px(38), px(10)
+        bar, tray = px(108), px(126)
+        x, rects = px(14), []
+        for w in (self.width() - 2 * px(14) - bar - tray - 2 * gap, bar, tray):
+            rects.append(QRectF(x + .5, y + .5, w - 1, h - 1))
+            x += w + gap
+        f = QFont(self.font())
+        f.setPixelSize(px(11))
+        for r, text in zip(rects, self.PARTS):
+            p.setPen(theme.c("edge"))
+            p.setBrush(theme.c("sunken"))
+            p.drawRoundedRect(r, px(6), px(6))
+            p.setFont(f)
+            p.setPen(theme.c("muted"))
+            p.drawText(QRectF(r.left(), r.bottom() + px(3), r.width(), px(16)), Qt.AlignCenter, text)
+        mid = y + (h - n) // 2
+
+        def put(ic, at):
+            ic.paint(p, QRect(round(at), mid, n, n))
+        r = rects[0]                                # 제목 표시줄
+        put(icon, r.left() + px(11))
+        p.setPen(QPen(theme.c("muted"), max(1.0, px(10) / 10)))
+        q = px(9)
+        some = range(0 if r.width() > px(170) else 2, 3)        # 최소화, 최대화, 닫기. 좁으면 닫기만
+        for i in some:
+            a = QRectF(round(r.right() - px(20) - (2 - i) * px(25)) + .5, round(r.center().y() - q / 2) + .5, q, q)
+            if i == 0:
+                p.drawLine(QPointF(a.left(), a.center().y()), QPointF(a.right(), a.center().y()))
+            elif i == 1:
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(a)
+            else:
+                p.drawLine(a.topLeft(), a.bottomRight())
+                p.drawLine(a.bottomLeft(), a.topRight())
+        f.setPixelSize(px(12))
+        p.setFont(f)
+        p.setPen(theme.c("text"))
+        t = QRectF(r.left() + px(35), r.top(), r.width() - px(35) - px(1 + 25 * len(some)), r.height())
+        p.drawText(t, Qt.AlignVCenter | Qt.AlignLeft, QFontMetrics(f).elidedText(name, Qt.ElideRight, int(t.width())))
+        r = rects[1]                                # 작업 표시줄: 가운데가 우리 단추
+        p.setPen(Qt.NoPen)
+        for i in (-1, 0, 1):
+            c = r.center().x() + i * px(32)
+            if i:
+                p.setBrush(theme.c("edge"))
+                p.drawRoundedRect(QRectF(round(c - n / 2), mid, n, n), px(4), px(4))
+                continue
+            p.setBrush(theme.c("press"))
+            p.drawRoundedRect(QRectF(c - px(15), r.center().y() - px(15), px(30), px(30)), px(5), px(5))
+            p.setBrush(theme.c("accent"))
+            p.drawRoundedRect(QRectF(c - px(6), r.center().y() + px(11), px(12), px(3)), px(1.5), px(1.5))
+            put(icon, c - n / 2)
+        r = rects[2]                                # 트레이
+        f.setPixelSize(px(11))
+        p.setFont(f)
+        p.setPen(theme.c("muted"))
+        for i, (on, text) in enumerate(((True, "켜짐"), (False, "꺼짐"))):
+            a = r.left() + px(11) + i * px(56)
+            put(disguise.tray_icon(on), a)
+            p.drawText(QRectF(a + n + px(4), r.top(), px(36), r.height()), Qt.AlignVCenter | Qt.AlignLeft, text)
+
+
 # ------------------------------------------------------------------ 설정 창
 class NavPane(QWidget):
-    """왼쪽 메뉴 바탕."""
+    """왼쪽 메뉴. 창이 낮으면 메뉴만 따로 스크롤된다."""
+
+    def __init__(self):
+        super().__init__()
+        inner, out = QWidget(), QVBoxLayout(self)
+        out.setContentsMargins(0, 0, 0, 0)
+        self.lay = QVBoxLayout(inner)
+        self.lay.setSpacing(px(3))
+        self.area = QScrollArea()
+        self.area.setWidgetResizable(True)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.area.setFocusPolicy(Qt.NoFocus)
+        self.area.setWidget(inner)
+        inner.setAutoFillBackground(False)      # setWidget 이 켠다
+        out.addWidget(self.area)
+        self._fit_bar()
+
+    def fit(self, room):
+        """너비를 글에 맞춘다. 그러면 room 보다 넓어질 때는 아이콘만 남긴다."""
+        items = self.findChildren(NavButton)
+        for short in (False, True):
+            for b in items:
+                b.set_short(short)
+            w = max(px(150 if not short else 0), px(10) + max(b.sizeHint().width() for b in items) + px(12))
+            if w <= room:
+                break
+        self.setFixedWidth(w)
+        self._fit_bar()
+
+    def _fit_bar(self):
+        """스크롤 막대는 오른쪽 여백 자리에 들어간다."""
+        low = self.lay.totalSizeHint().height() > self.height()
+        self.lay.setContentsMargins(px(10), px(14), 0 if low else px(11), px(12))
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._fit_bar()
 
     def paintEvent(self, ev):
         p = QPainter(self)
@@ -298,23 +509,20 @@ class NavPane(QWidget):
 
 class SettingsWindow(QWidget, OnScreen):
     PAGES = (("general", "일반", "settings"), ("auto", "자동 가리기", "bolt"), ("peek", "잠깐 보기", "eye"),
-             ("keys", "단축키", "keyboard"), ("advanced", "고급", "wrench"), ("about", "정보", "info"))
-    FILTER = "창가리기 설정 (*.json)"
+             ("boss", "보스 키", "work"), ("keys", "단축키", "keyboard"), ("advanced", "고급", "wrench"), ("about", "정보", "info"))
+    FILTER = "%s (*.json)"
 
     def __init__(self, core, main):
         super().__init__()
         self.core, self.cfg, self.main = core, core.cfg, main
         self.setWindowTitle("설정")
-        self.setWindowIcon(make_icon(True))
         self.sw = {}                    # 켬/끔 설정: cfg 키 -> 스위치
         self.keys = []
+        self.marks = {}                 # 바로 가기로 올 수 있는 상자
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        nav = NavPane()
-        nl = QVBoxLayout(nav)
-        nl.setContentsMargins(px(10), px(14), px(11), px(12))
-        nl.setSpacing(px(3))
+        nav = self._nav = NavPane()
         root.addWidget(nav)
         right = QVBoxLayout()
         right.setContentsMargins(px(20), px(16), px(8), 0)
@@ -329,32 +537,45 @@ class SettingsWindow(QWidget, OnScreen):
         for i, (key, name, icon) in enumerate(self.PAGES):
             b = NavButton(icon, name)
             b.clicked.connect(lambda _=False, k=key: self.show_page(k))
-            nl.addWidget(b)
+            nav.lay.addWidget(b)
             self.nav[key], self._names[key] = b, name
             page = Page()
             self.stack.addWidget(page)
             getattr(self, "_" + key)(page)
-        nl.addStretch(1)
-        nav.setFixedWidth(max(px(150), nav.sizeHint().width()))
+        nav.lay.addStretch(1)
         self.toast = ToastBar(self, core.undo, lambda: self.height() - px(14))
         QShortcut(QKeySequence.Undo, self, activated=core.undo)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.close)
         core.changed.connect(self.refresh)
         core.undo_changed.connect(self._undo_changed)
         self.show_page("general")
-        body = max(self.stack.widget(i).widget().minimumSizeHint().width() for i in range(self.stack.count()))
-        self.setMinimumWidth(min(nav.width() + max(px(400), body + px(44)),
-                                 int(screen_at_cursor().availableGeometry().width() * 0.9)))
-        self.setMinimumHeight(px(340))
+        self._set_least(screen_at_cursor())
         self.fit_to(px(720), px(760), main)
-        self.watch_screens()
 
     # ---- 창
-    def show_page(self, key):
+    def _set_least(self, screen):
+        """왼쪽 메뉴의 너비와 창의 최소 크기를 글에 맞춘다."""
+        nav, av = self._nav, screen.availableGeometry()
+        body = px(44) + max(self.stack.widget(i).widget().minimumSizeHint().width() for i in range(self.stack.count()))
+        nav.fit(av.width() - (self.frameGeometry().width() - self.width()) - body)
+        self.setMinimumSize(min(nav.width() + max(px(468), body), int(av.width() * 0.9)),
+                            min(px(340), int(av.height() * 0.85)))
+
+    def rescaled(self):
+        self._set_least(self.screen())
+        self._draw_logo()
+        if self.toast.isVisible():
+            self.toast.place()
+
+    def show_page(self, key, mark=""):
+        """mark = 그 쪽에서 바로 보여 줄 상자(self.marks)."""
         i = [p[0] for p in self.PAGES].index(key)
         self.stack.setCurrentIndex(i)
         self.nav[key].setChecked(True)
+        self._nav.area.ensureWidgetVisible(self.nav[key])
         self.head.setText(self._names[key])
+        if mark:
+            QTimer.singleShot(0, self, lambda: self.stack.widget(i).go_to(self.marks[mark]))
 
     def event(self, ev):
         if ev.type() == QEvent.WindowActivate:
@@ -382,8 +603,7 @@ class SettingsWindow(QWidget, OnScreen):
         return s
 
     def _general(self, p):
-        core = self.core
-        b = p.box("가릴 화면")
+        b = self.marks["scope"] = p.box("가릴 화면")
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(px(14), px(14), px(14), px(12))
@@ -393,8 +613,6 @@ class SettingsWindow(QWidget, OnScreen):
         self.scopes = {}
         grp = QButtonGroup(self)
         for key, name, _d in SCOPES:
-            if key == "share" and not core.capture_only_available():
-                continue
             c = ScopeCard(name, key != "share", key != "mine")
             c.clicked.connect(lambda _=False, k=key: self._set_scope(k))
             grp.addButton(c)
@@ -417,9 +635,30 @@ class SettingsWindow(QWidget, OnScreen):
         b.add(Row("Windows 시작 시 자동 실행", self.sw_auto))
         self.sw_menu = Switch(small=True)
         self.sw_menu.toggled.connect(self._set_start_menu)
-        b.add(Row("시작 메뉴에 추가", self.sw_menu))
+        self.r_menu = b.add(Row("시작 메뉴에 추가", self.sw_menu))
         b.add(Row("간단 설정", button("열기", on_click=lambda: self.main.open_wizard()),
                   note="언제 가릴지 고르면 알맞게 설정해 드려요."))
+        self._own(p)
+
+    def _own(self, p):
+        core = self.core
+        b = self.marks["own"] = p.box("창가리기 창")
+        self.own_view = b.add(OwnPreview())
+        self.own_name = QComboBox()
+        for key, text in (("off", "그대로"), ("clear", "지우기"), ("custom", "바꾸기")):
+            self.own_name.addItem(text, key)
+        self.own_name.setAccessibleName("이름")
+        self.own_name.activated.connect(lambda i: core.set_value("own_name", self.own_name.itemData(i)))
+        self.r_own = b.add(Row("이름", self.own_name))
+        self.own_text = self.r_own.add_below(QLineEdit())
+        self.own_text.setAccessibleName("바꿀 이름")
+        self.own_text.setMaxLength(60)
+        self.own_text.textEdited.connect(lambda t: core.set_value("own_name_text", t))
+        self.own_icons = b.add(Row("아이콘", button("파일에서…", on_click=self._pick_icon))).add_below(IconStrip())
+        self.own_icons.picked.connect(lambda k: core.set_value("own_icon", k))
+        self.r_hide = b.add(Row("캡처·녹화·화면 공유에서 숨기기", self._switch("hide_own_windows")))
+        b.add(Row("알림 표시", self._switch("notices"), note="내 화면에만 보여요."))
+        b.add(Row("가리기 대상에 포함", self._switch("pick_own_windows")))
 
     def _auto(self, p):
         core = self.core
@@ -472,7 +711,8 @@ class SettingsWindow(QWidget, OnScreen):
         self.peek_note.setContentsMargins(px(4), 0, px(4), px(3))
         b = p.box()
         self.keys.append(b.add(HotkeyRow(self.core, "reveal_key")))
-        b.add(Row("현재 창만 보기", self._switch("reveal_when_active"), note="다른 창으로 옮겨 가면 다시 가려요."))
+        b.add(Row("사용 중에는 보기", self._switch("reveal_when_active"),
+                  note="가린 창을 쓰는 동안 보이고, 다른 창으로 옮겨 가면 다시 가려요."))
         self.r_type = b.add(Row("입력 중에는 보기", self._switch("reveal_typing")))
         self.typing = QDoubleSpinBox()
         self.typing.setRange(0.3, 10.0)
@@ -503,10 +743,32 @@ class SettingsWindow(QWidget, OnScreen):
         self.shape.activated.connect(lambda i: self.core.set_value("spot_shape", self.shape.itemData(i)))
         self.spot_rows.append(b.add(Row("모양", self.shape, sub=True)))
 
+    def _boss(self, p):
+        core = self.core
+        b = p.box()
+        self.keys.append(b.add(HotkeyRow(core, "panic_hotkey", title="단축키")))
+        b.add(Row("지금 해 보기", button("실행", on_click=self._try_boss),
+                  note="단축키를 한 번 더 누르거나, 마우스를 화면 오른쪽 아래로 옮기면 나오는 [가림 풀기]로 닫아요."))
+        self.boss = p.box("보여 줄 화면").add(BossScreen())
+        self.boss.edited.connect(lambda st: core.set_value("boss_style", st))
+        self.boss_box = p.box("모니터")
+        self.boss_map = self.boss_box.add(MonitorMap())
+        self.boss_map.edited.connect(lambda v: core.set_value("boss_monitors", v))
+        hint = label("그림의 모니터를 눌러서 하나씩 바꿀 수 있어요.", "note", wrap=True)
+        hint.setContentsMargins(px(14), 0, px(14), px(12))
+        self.boss_box.add(hint)
+        b = p.box()
+        b.add(Row("소리도 끄기", self._switch("boss_mute")))
+        b.add(Row("가려도 클릭 가능", self._switch("boss_click"), note="끄면 마우스와 키보드 입력이 가린 창으로 가지 않아요."))
+
+    def _try_boss(self):
+        if confirm_monitor_cover(self, self.core, "보스 키를 실행할까요?", "실행", self.core.hotkey_value("panic_hotkey")):
+            self.core.engine.post("panic")
+
     def _keys(self, p):
         b = p.box()
         for key, note in (("hotkey", ""), ("window_hotkey", "한 번 더 누르면 풀려요."),
-                          ("panic_hotkey", "모든 모니터를 바로 가려요. 한 번 더 누르면 풀려요."), ("reveal_key", "")):
+                          ("panic_hotkey", "‘보스 키’에서 정한 화면을 바로 띄워요. 한 번 더 누르면 닫혀요."), ("reveal_key", "")):
             self.keys.append(b.add(HotkeyRow(self.core, key, note)))
 
     def _advanced(self, p):
@@ -519,8 +781,6 @@ class SettingsWindow(QWidget, OnScreen):
             help="구글(Chrome) 원격 데스크톱, RustDesk, Windows 원격 데스크톱은 접속하면 자동으로 적용돼요.\n"
                  "TeamViewer, AnyDesk는 직접 켜야 해요.\n"
                  "켜 두면 가린 곳의 테두리와 ‘잠깐 보기’로 연 내용이 캡처·녹화·화면 공유에도 보여요."))
-        self.r_hide = b.add(Row("캡처·녹화·화면 공유에서 창가리기 창 숨기기", self._switch("hide_own_windows")))
-        b.add(Row("창 추가 목록에 창가리기 창도 표시", self._switch("pick_own_windows")))
         self.title_mode = QComboBox()
         for key, text in (("off", "그대로"), ("clear", "지우기"), ("custom", "바꾸기")):
             self.title_mode.addItem(text, key)
@@ -532,6 +792,9 @@ class SettingsWindow(QWidget, OnScreen):
         self.title_text.setMaxLength(100)
         self.title_text.textEdited.connect(lambda t: core.set_value("title_text", t))
         r.add_below(self.title_text)
+        b.add(Row("작업 표시줄 미리보기 가리기", self._switch("preview_mask"),
+                  note="가린 창은 작업 표시줄과 Alt+Tab의 미리보기에 아이콘만 나와요.",
+                  help="‘공유 화면만’일 때와, ‘잠깐 보기’로 보고 있는 창은 미리보기에 내용이 그대로 나와요."))
         if is_admin():
             b.add(Row("관리자 권한", label("관리자 권한으로 실행 중", "note")))
         else:
@@ -549,9 +812,9 @@ class SettingsWindow(QWidget, OnScreen):
         h = QHBoxLayout(w)
         h.setContentsMargins(px(16), px(16), px(16), px(16))
         h.setSpacing(px(14))
-        pic = QLabel()
-        pic.setPixmap(icon_pixmap(make_icon(True), px(48), self.devicePixelRatioF()))
-        h.addWidget(pic)
+        self.logo, self._icon = QLabel(), make_icon(True)
+        self._draw_logo()
+        h.addWidget(self.logo)
         v = QVBoxLayout()
         v.setSpacing(px(2))
         v.addStretch(1)
@@ -568,9 +831,12 @@ class SettingsWindow(QWidget, OnScreen):
         self.r_popup = b.add(Row("새 버전 알림", self.sw_popup))
         p.box().add(Row("오픈 소스 라이선스", button("보기", on_click=self._licenses)))
 
+    def _draw_logo(self):
+        self.logo.setPixmap(icon_pixmap(self._icon, px(48), self.devicePixelRatioF()))
+
     def _licenses(self):
         try:
-            os.startfile(asset_path("licenses/THIRD_PARTY_NOTICES.txt"))
+            os.startfile(config.asset_path("licenses/THIRD_PARTY_NOTICES.txt"))
         except OSError:
             tell(self, "파일을 열지 못했어요.")
 
@@ -587,6 +853,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.scope_note.setText(next(d for k, _n, d in SCOPES if k == scope))
         if force is True:
             self._windows_state()
+        self._sync_own()
 
         auto = cfg["share_auto"]
         self.r_share.set_note(("지금 방송·회의 중이에요: " + core.sharing_name()) if auto and core.sharing else "")
@@ -615,7 +882,7 @@ class SettingsWindow(QWidget, OnScreen):
                 set_quietly(sl, sl.setValue, cfg[key])
             val.setText(str(cfg[key]))
         self._combo(self.shape, cfg["spot_shape"])
-        text = ("‘공유 화면만’ 가리는 창은 이미 그대로 보여요." if scope == "share" else
+        text = ("‘공유 화면만’ 가릴 때는 나에게 늘 그대로 보여요." if scope == "share" else
                 "나에게만 보여요. 캡처·녹화·화면 공유에서는 계속 가려져요." if core.peek_private() else
                 "" if not core.remote_now() else
                 ("‘원격 접속 호환 모드’가 켜져 있어서" if cfg["remote_view"] else "원격 접속 중에는")
@@ -625,8 +892,15 @@ class SettingsWindow(QWidget, OnScreen):
         for r in self.spot_rows:
             r.setEnabled(cfg["spot_mouse"])
 
-        hidden = cfg["hide_own_windows"] and core.remote_now()
-        self.r_hide.set_note("원격으로 접속한 화면에서도 안 보여요." if hidden else "", warn=True)
+        self.boss.show_style(cfg["boss_style"])
+        mons = core.monitors()
+        self.boss_map.show_state(mons, core.monitor_keys, cfg["boss_monitors"], cfg["boss_style"])
+        for w in (self.boss_box, self.boss_box.title):
+            w.setVisible(len(mons) > 1)
+
+        remote = cfg["hide_own_windows"] and core.remote_now()
+        self.r_hide.set_note(("‘원격 접속 호환 모드’가 켜져 있으면" if cfg["remote_view"] else "원격 접속 중에는") + " 숨기지 않아요."
+                             if remote else "", warn=True)
         self._combo(self.title_mode, cfg["title_mask"])
         self.title_text.setVisible(cfg["title_mask"] == "custom")
         if self.title_text.text() != cfg["title_text"]:
@@ -642,6 +916,18 @@ class SettingsWindow(QWidget, OnScreen):
         i = cb.findData(value)
         if i >= 0 and cb.currentIndex() != i:
             set_quietly(cb, cb.setCurrentIndex, i)
+
+    def _sync_own(self):
+        cfg = self.cfg
+        self.own_view.update()
+        self._combo(self.own_name, cfg["own_name"])
+        self.r_own.set_note("작업 관리자에는 원래 이름으로 보여요." if disguise.hidden() else "")
+        self.own_text.setVisible(cfg["own_name"] == "custom")
+        self.own_text.setPlaceholderText(disguise.suggested() or "이름")
+        if self.own_text.text() != cfg["own_name_text"]:
+            set_quietly(self.own_text, self.own_text.setText, cfg["own_name_text"])
+        self.own_icons.show_state(cfg["own_icon"], bool(cfg["own_icon_file"]))
+        self._menu_note()
 
     def _sync_idle(self):
         sec = int(self.cfg["idle_cover_sec"])
@@ -672,12 +958,23 @@ class SettingsWindow(QWidget, OnScreen):
         if self.sw_idle.isChecked():
             self.core.set_value("idle_cover_sec", self._idle_last)
 
+    def _pick_icon(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "아이콘 선택", QStandardPaths.writableLocation(QStandardPaths.DesktopLocation),
+            "프로그램, 바로 가기, 이미지 (%s)" % ownicons.FILE_TYPES, options=QFileDialog.DontResolveSymlinks)
+        f = disguise.take(path) if path else ""
+        if f:
+            self.core.set_value("own_icon_file", f)
+            self.core.set_value("own_icon", "file")
+        elif path:
+            tell(self, "이 파일에서는 아이콘을 가져올 수 없어요.", icon=QMessageBox.Warning)
+
     def _edit_share_apps(self):
-        ShareAppsDialog(self.core, self).exec()
+        run(ShareAppsDialog(self.core, self))
 
     def _add_auto_app(self):
         d = ProgramPickerDialog(self, title="항상 가릴 프로그램 추가", exclude=self.cfg["auto_apps"], typed=True)
-        if d.exec() and d.chosen_exes:
+        if run(d) and d.chosen_exes:
             self.core.add_auto_apps(d.chosen_exes)
 
     def _add_keyword(self):
@@ -690,6 +987,11 @@ class SettingsWindow(QWidget, OnScreen):
     def _windows_state(self):
         set_checked(self.sw_auto, shell.autostart_enabled())
         set_checked(self.sw_menu, shell.start_menu_registered())
+        self._menu_note()
+
+    def _menu_note(self):
+        name = disguise.label()
+        self.r_menu.set_note("시작 메뉴에 보이는 이름: " + name if self.sw_menu.isChecked() and name != APP_NAME else "")
 
     def _set_autostart(self, on):
         if not shell.set_autostart(on):
@@ -706,9 +1008,14 @@ class SettingsWindow(QWidget, OnScreen):
     def _docs():
         return QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
 
+    @staticmethod
+    def _file_kind():
+        return "설정" if disguise.hidden() else "창가리기 설정"
+
     def _export(self):
-        name = "창가리기 설정 %s.json" % time.strftime("%Y-%m-%d")
-        path, _ = QFileDialog.getSaveFileName(self, "설정 내보내기", os.path.join(self._docs(), name), self.FILTER)
+        what = self._file_kind()
+        name = "%s %s.json" % (what, time.strftime("%Y-%m-%d"))
+        path, _ = QFileDialog.getSaveFileName(self, "설정 내보내기", os.path.join(self._docs(), name), self.FILTER % what)
         if not path:
             return
         if self.core.export_settings(path):
@@ -717,6 +1024,6 @@ class SettingsWindow(QWidget, OnScreen):
             tell(self, "파일을 저장하지 못했어요.", "다른 폴더에 저장해 보세요.", QMessageBox.Warning)
 
     def _import(self):
-        path, _ = QFileDialog.getOpenFileName(self, "설정 가져오기", self._docs(), self.FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, "설정 가져오기", self._docs(), self.FILTER % self._file_kind())
         if path:
             self.core.import_settings(path, self)

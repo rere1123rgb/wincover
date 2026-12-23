@@ -71,6 +71,7 @@ $productName = [regex]::Unescape('\uCC3D\uAC00\uB9AC\uAE30')
 function Publish-Dist {
   $m = [IO.File]::ReadAllText($jsonPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
   $tag = "v$($m.version)"
+  $title = "$productName $($m.date) ($($tag.Substring(9, 2)):$($tag.Substring(11, 2)))"      # as the app shows its version
   if ((Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower() -ne $m.app.sha256) { throw "dist\version.json does not belong to dist\$appName-app.zip" }
   if ($m.app.url -ne "https://github.com/$Repo/releases/download/$tag/$appName-app.zip") { throw "this build was not made for ${Repo}: $($m.app.url)" }
   Write-Output "[publish] GitHub release $tag on $Repo..."
@@ -78,7 +79,7 @@ function Publish-Dist {
   $changes = (@($m.note) + @($m.items | ForEach-Object { "- $_" }) | Where-Object { $_ -and $_ -ne "- " }) -join "`n"
   $body = [IO.File]::ReadAllText((Join-Path $src "release\github.md"), [Text.Encoding]::UTF8).Replace("{changes}", $changes)
   [IO.File]::WriteAllText($notesFile, $body, (New-Object Text.UTF8Encoding($false)))
-  & gh release create $tag $zipPath $jsonPath --repo $Repo --title "$productName $($m.date)" --notes-file $notesFile --draft
+  & gh release create $tag $zipPath $jsonPath --repo $Repo --title $title --notes-file $notesFile --draft
   if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
   & gh release edit $tag --repo $Repo --draft=false --latest
   if ($LASTEXITCODE -ne 0) { throw "gh release publish failed (draft $tag left on GitHub)" }
@@ -274,10 +275,10 @@ try {
       $excludes += "$pkg.$m"
     }
   }
-  # "cffi" pulls in setuptools, jinja2, pywin32 ... from this PC's Python; the app needs none of them.
+  # "cffi" pulls in setuptools, jinja2, pywin32 ... from the installed Python; the app needs none of them.
   $excludes += @("tkinter", "numpy", "PIL.ImageQt", "PIL.ImageTk", "cffi", "setuptools", "pkg_resources",
                  "unittest", "pydoc", "pdb", "readline", "pyreadline3")
-  $pyArgs = @("-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed",
+  $pyArgs = @("-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed", "--optimize", "2",
               "--name", $appName, "--distpath", "dist", "--workpath", $buildDir, "--specpath", $buildDir,
               "--paths", ".")
   foreach ($e in $excludes) { $pyArgs += @("--exclude-module", $e) }
@@ -298,11 +299,11 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=$nums, prodvers=$nums, mask=0x3f, flags
   $pyArgs += @("--version-file", $verFile)
   $ico = Join-Path $src "assets\wincover.ico"
   if (Test-Path $ico) { $pyArgs += @("--icon", $ico) }  # absolute: --specpath moves the base dir
-  # capture-only helpers (wcinject32/64.exe + wcaff32/64.dll) are shipped next to the app as native\
-  $nativeOut = Join-Path $src "native\out"
-  if (-not (Test-Path (Join-Path $nativeOut "wcinject64.exe"))) { throw "native helpers missing: run native\build.bat first" }
-  $pyArgs += @("--add-data", "$nativeOut;native")
-  # built-in decoy screens (assets\decoys) and the icon
+  # GPU drawing module
+  $gpuDll = Join-Path $src "native\out\wcgpu64.dll"
+  if (-not (Test-Path $gpuDll)) { throw "native\out\wcgpu64.dll missing: run native\build.bat first" }
+  $pyArgs += @("--add-data", "$gpuDll;native")
+  # pictures and the icon
   $pyArgs += @("--add-data", "$(Join-Path $src 'assets');assets")
   # licenses of the bundled open-source software (required by the LGPL)
   $pyArgs += @("--add-data", "$(Join-Path $src 'licenses');licenses")

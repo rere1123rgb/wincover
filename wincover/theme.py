@@ -2,14 +2,14 @@
 """창가리기 디자인: 색·글자 크기·단추 모양·아이콘을 한곳에서 정한다. 밝게/어둡게는 Windows 설정을 따른다.
 
 화면을 만드는 파일은 색을 직접 쓰지 않고 c("accent")처럼 이름으로 쓴다. 크기는 px(n): 보통 글자 크기일 때의
-값이며, Windows 글자 크기를 키우면 같이 커진다.
+값이며, Windows 글자 크기나 화면 비율(set_scale)을 키우면 같이 커진다.
 """
 import ctypes
 import re
 
 from PySide6.QtCore import QDir, QEvent, QObject, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontInfo, QGuiApplication, QIcon, QPainter, QPainterPath,
-                           QPalette, QPen, QPixmap)
+                           QPainterPathStroker, QPalette, QPen, QPixmap)
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 LIGHT = {
@@ -42,6 +42,7 @@ QPushButton:hover, QToolButton#sec:hover { background: @hover; border-color: @ed
 QPushButton:pressed, QToolButton#sec:pressed { background: @press; }
 QPushButton:focus, QToolButton#sec:focus { border-color: @accent; }
 QPushButton:disabled { color: @faint; background: @sunken; border-color: @line; }
+QPushButton[short="true"] { padding: 5px 7px; }
 QToolButton#sec { padding-right: 30px; }
 QToolButton#sec::menu-indicator { image: url(wcui:down.svg); subcontrol-origin: padding; subcontrol-position: center right;
     right: 11px; width: 11px; height: 11px; }
@@ -69,26 +70,33 @@ QPushButton#icon:focus { border-color: @soft_edge; }
 QPushButton#icon[ov="true"] { background: @soft; }
 QPushButton#link { border: none; background: transparent; color: @accent_text; padding: 4px 2px; }
 QPushButton#link:hover { text-decoration: underline; }
-QPushButton#chip { min-height: 16px; padding: 3px 10px; border-radius: 12px; background: @soft; border: 1px solid @soft;
+QPushButton#chip { min-height: 16px; padding: 3px 10px; border-radius: @half(16,3,3,1,1)px; background: @soft; border: 1px solid @soft;
     color: @accent_text; font-size: 12px; }
 QPushButton#chip:hover { background: @warn_bg; border-color: @warn_edge; color: @warn; }
 QPushButton#choice { min-height: 0; padding: 0; border: 1px solid @line; border-radius: 11px; }
-QPushButton#pill { min-height: 15px; padding: 2px 9px; border-radius: 10px; border: 1px solid @edge; background: transparent;
-    color: @muted; font-size: 12px; }
-QPushButton#pill:hover { border-color: @accent; color: @accent_text; }
-QPushButton#pill:checked { background: @soft; border-color: @soft; color: @accent_text; }
-QPushButton#pill:checked:hover { border-color: @soft_edge; }
+QPushButton#pill { min-height: 15px; padding: 2px 9px; border-radius: @half(15,2,2,1,1)px; border: 1px solid @line; background: @sunken;
+    color: @faint; font-size: 12px; }
+QPushButton#pill:hover { border-color: @edge_hover; color: @muted; }
+QPushButton#pill:checked { background: @soft; border-color: @soft_edge; color: @accent_text; }
+QPushButton#pill:checked:hover { border-color: @accent; }
 QPushButton#pill:focus { border-color: @accent; }
+QPushButton#swatch { min-width: 34px; min-height: 34px; padding: 0; border: 2px solid transparent; border-radius: 8px;
+    background: transparent; }
+QPushButton#swatch:hover { background: @hover; }
+QPushButton#swatch:focus { border-color: @soft_edge; }
+QPushButton#swatch:checked { background: @soft; border-color: @accent; }
 
-QLineEdit, QComboBox, QAbstractSpinBox { min-height: 20px; padding: 5px 10px; border: 1px solid @edge; border-radius: 7px;
-    background: @surface; color: @text; selection-background-color: @accent; selection-color: @on_accent; }
+QLineEdit, QComboBox, QAbstractSpinBox { min-height: 20px; max-height: 20px; padding: 5px 10px; border: 1px solid @edge;
+    border-radius: 7px; background: @surface; color: @text; selection-background-color: @accent; selection-color: @on_accent; }
 QLineEdit:hover, QComboBox:hover, QAbstractSpinBox:hover { border-color: @edge_hover; }
 QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus, QComboBox:on { border-color: @accent; }
 QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled { color: @faint; background: @sunken; border-color: @line; }
+QAbstractSpinBox { max-height: 23px; }
 QComboBox { padding-right: 26px; }
 QComboBox::drop-down { border: none; width: 26px; }
 QComboBox::down-arrow { image: url(wcui:down.svg); width: 11px; height: 11px; }
-QComboBox QAbstractItemView { background: @surface; color: @text; border: 1px solid @edge; padding: 4px; outline: 0; }
+QComboBox QAbstractItemView { background: @surface; color: @text; border: 1px solid @edge; padding: 4px; outline: 0;
+    font-size: 12px; }
 QComboBox QAbstractItemView::item { min-height: 28px; padding: 0 8px; border-radius: 5px; color: @text; }
 QComboBox QAbstractItemView::item:selected { background: @soft; color: @accent_text; }
 QComboBox QAbstractItemView::item:disabled { color: @faint; }
@@ -104,11 +112,12 @@ QCheckBox, QRadioButton { spacing: 8px; color: @text; }
 QCheckBox::indicator, QRadioButton::indicator { width: 16px; height: 16px; border: 1px solid @edge_hover;
     background: @surface; }
 QCheckBox::indicator { border-radius: 5px; }
-QRadioButton::indicator { border-radius: 9px; }
+QRadioButton::indicator { border-radius: @half(16,1,1)px; }
 QCheckBox::indicator:hover, QRadioButton::indicator:hover { border-color: @accent; }
 QCheckBox::indicator:focus, QRadioButton::indicator:focus { border-color: @accent; }
 QCheckBox::indicator:checked { background: @accent; border-color: @accent; image: url(wcui:check.svg); }
-QRadioButton::indicator:checked { width: 8px; height: 8px; border: 5px solid @accent; background: @on_accent; }
+QRadioButton::indicator:checked { width: 8px; height: 8px; border: 5px solid @accent; border-radius: @half(8,5,5)px;
+    background: @on_accent; }
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { border-color: @line; background: @sunken; }
 QCheckBox::indicator:checked:disabled { background: @off; border-color: @off; }
 QCheckBox:disabled, QRadioButton:disabled, QLabel:disabled { color: @faint; }
@@ -116,24 +125,25 @@ QListView::indicator { width: 16px; height: 16px; border: 1px solid @edge_hover;
 QListView::indicator:checked { background: @accent; border-color: @accent; image: url(wcui:check.svg); }
 
 QSlider:horizontal { min-height: 24px; }
-QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: @edge; }
-QSlider::sub-page:horizontal { background: @accent; border-radius: 2px; }
-QSlider::handle:horizontal { width: 8px; height: 8px; margin: -7px 0; border-radius: 9px; background: @on_accent;
-    border: 5px solid @accent; }
+QSlider::groove:horizontal { height: 4px; border-radius: @half(4)px; background: @edge; }
+QSlider::sub-page:horizontal { background: @accent; border-radius: @half(4)px; }
+QSlider::handle:horizontal { width: 8px; height: 8px; margin: @half(4,-8,-5,-5)px 0; border-radius: @half(8,5,5)px;
+    background: @on_accent; border: 5px solid @accent; }
 QSlider::handle:horizontal:hover { border-color: @accent_hover; }
 QSlider::sub-page:horizontal:disabled { background: @off; }
 QSlider::handle:horizontal:disabled { border-color: @off; background: @surface; }
 
 QScrollArea { border: none; background: transparent; }
+QAbstractScrollArea::corner { background: transparent; border: none; }
 QScrollBar:vertical { width: 12px; background: transparent; margin: 0; }
-QScrollBar::handle:vertical { min-height: 30px; margin: 2px 3px; border-radius: 3px; background: @scroll; }
+QScrollBar::handle:vertical { min-height: 30px; margin: 2px 3px; border-radius: @half(12,-3,-3)px; background: @scroll; }
 QScrollBar:horizontal { height: 12px; background: transparent; margin: 0; }
-QScrollBar::handle:horizontal { min-width: 30px; margin: 3px 2px; border-radius: 3px; background: @scroll; }
+QScrollBar::handle:horizontal { min-width: 30px; margin: 3px 2px; border-radius: @half(12,-3,-3)px; background: @scroll; }
 QScrollBar::handle:hover { background: @scroll_hover; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
-QMenu { background: @surface; color: @text; border: 1px solid @edge; padding: 5px; }
+QMenu { background: @surface; color: @text; border: 1px solid @edge; padding: 5px; icon-size: 16px; font-size: 12px; }
 QMenu::item { padding: 7px 28px 7px 12px; border-radius: 5px; }
 QMenu::icon { padding-left: 10px; }
 QMenu::item:selected { background: @hover; }
@@ -142,12 +152,17 @@ QMenu::separator { height: 1px; background: @line; margin: 5px 8px; }
 QMenu::right-arrow { image: url(wcui:right.svg); width: 11px; height: 11px; right: 8px; }
 
 QListWidget, QTreeWidget { background: @surface; color: @text; border: 1px solid @line; border-radius: 9px; padding: 4px;
-    outline: 0; }
+    outline: 0; font-size: 12px; }
 QListWidget::item, QTreeWidget::item { min-height: 28px; padding: 1px 4px; border-radius: 5px; }
+QListWidget::text, QTreeWidget::text { position: absolute; left: @extra(3)px; }
+QTreeWidget::branch:hover { background: @hover; }
+QTreeWidget::branch:selected { background: @soft; }
+QTreeWidget::branch:has-children:closed { image: url(wcui:right.svg); padding: 0 5px; }
+QTreeWidget::branch:has-children:open { image: url(wcui:down.svg); padding: 0 5px; }
 QListWidget::item:hover, QTreeWidget::item:hover { background: @hover; }
 QListWidget::item:selected, QTreeWidget::item:selected { background: @soft; color: @accent_text; }
-QProgressBar { min-height: 6px; max-height: 6px; border: none; border-radius: 3px; background: @edge; }
-QProgressBar::chunk { border-radius: 3px; background: @accent; }
+QProgressBar { min-height: 6px; max-height: 6px; border: none; border-radius: @half(6)px; background: @edge; }
+QProgressBar::chunk { border-radius: @half(6)px; background: @accent; }
 
 QFrame#box { background: @surface; border: 1px solid @line; border-radius: 11px; }
 QFrame#row { background: @surface; border: 1px solid @line; border-radius: 10px; }
@@ -174,7 +189,7 @@ QLineEdit#num:focus { border-color: @accent; background: @surface; }
 QLineEdit#num:disabled { color: @faint; border-color: transparent; background: transparent; }
 QLabel#name[off="true"] { color: @faint; }
 QLabel#pickhint { background: @tip; color: @tip_text; border-radius: 7px; padding: 7px 11px; }
-QLabel#check { background: rgba(20, 26, 38, 90); border: 2px solid white; border-radius: 12px; }
+QLabel#check { background: rgba(20, 26, 38, 90); border: 2px solid white; border-radius: @half(24)px; }
 QLabel#check[on="true"] { background: @accent; }
 QLabel#thumb { background: @hover; border-radius: 7px; color: @muted; }
 QLabel#title { font-size: 20px; font-weight: 700; }
@@ -188,7 +203,7 @@ QLabel#tag[kind="on"] { background: @soft; color: @accent_text; }
 QLabel#badge { background: #E8833A; color: white; border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
 QLabel#keycap { background: @sunken; color: @muted; border: 1px solid @edge; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
 QMessageBox QLabel#qt_msgbox_label { font-size: 14px; font-weight: 700; }
-QMessageBox QLabel#qt_msgbox_informativelabel { color: @muted; }
+QMessageBox QLabel#qt_msgbox_informativelabel { color: @muted; font-size: 12px; }
 """
 
 GLYPHS = {     # Windows 에 들어 있는 아이콘 글꼴의 글자(윈도우 10·11 공통)
@@ -198,11 +213,13 @@ GLYPHS = {     # Windows 에 들어 있는 아이콘 글꼴의 글자(윈도우 
     "question": 0xE9CE, "info": 0xE946, "warn": 0xE7BA, "power": 0xE7E8, "star": 0xE734, "people": 0xE716,
     "cast": 0xEC15, "crop": 0xE7A8, "window": 0xE737, "click": 0xE8B0, "eye": 0xE890, "update": 0xE895,
     "save": 0xE74E, "edit": 0xE70F, "right": 0xE76C, "home": 0xE80F, "lab": 0xEC7A, "video": 0xE714,
-    "monitors": 0xEBC6, "bell": 0xEA8F,
+    "monitors": 0xEBC6, "bell": 0xEA8F, "work": 0xE821, "none": 0xE733, "remove": 0xE738,
 }
 
 _t = LIGHT
 _k = 1.0
+_scale = 1.0                # 화면 비율(1.0 = 100%)
+_base, _pt = 1.0, 9.75      # 화면 비율 100% 일 때의 _k 와 글자 크기(pt)
 _icon_font = None
 _pix = {}
 _filter = None
@@ -224,12 +241,27 @@ def px(n):
     return max(1, int(round(n * _k)))
 
 
+def factor():
+    """px() 가 곱하는 값."""
+    return _k
+
+
+def scale():
+    """화면 비율(1.0 = 100%)."""
+    return _scale
+
+
+def _qpx(n):
+    return n if abs(n) < 2 else round(n * _k)       # 1px 테두리는 그대로 둔다
+
+
 def style_sheet():
-    s = re.sub(r"@([a-z_0-9]+)", lambda m: _t[m.group(1)], QSS)
-    if abs(_k - 1.0) > 0.01:        # 1px 테두리는 그대로 둔다
-        s = re.sub(r"(-?\d+)px", lambda m: "%dpx" % (int(m.group(1)) if abs(int(m.group(1))) < 2
-                                                     else round(int(m.group(1)) * _k)), s)
-    return s
+    """QSS 를 지금 색과 크기로. @half(8,5,5) = 그 크기들을 더한 것의 절반(원·알약의 반지름: 반보다 1px 이라도 크면
+    Qt 가 모서리를 각지게 그리므로 반올림한 크기로 셈한다). @extra(3) = Qt 가 3px 로 못박은 틈에 더할 크기."""
+    s = re.sub(r"(-?\d+)px", lambda m: "%dpx" % _qpx(int(m.group(1))), QSS)
+    s = re.sub(r"@half\(([-\d,]+)\)", lambda m: str(sum(_qpx(int(n)) for n in m.group(1).split(",")) // 2), s)
+    s = re.sub(r"@extra\((\d+)\)", lambda m: str(max(0, _qpx(int(m.group(1))) - int(m.group(1)))), s)
+    return re.sub(r"@([a-z_0-9]+)", lambda m: _t[m.group(1)], s)
 
 
 def palette():
@@ -261,6 +293,41 @@ def _paint_closed_eye(p, r, pen):
         p.drawLine(QPointF(r.left() + w * x0, r.top() + h * y0), QPointF(r.left() + w * x1, r.top() + h * y1))
 
 
+def _paint_preview(p, r, color):
+    """상대방에게 보이는 화면: 모니터 안의 눈과 그 앞의 사람. 20칸 눈금에 그린다(배율 100%에서 한 칸이 한 화소)."""
+    u = r.width() / 20
+    t = max(1.0, u)
+
+    def at(x, y):
+        return QPointF(r.left() + x * u, r.top() + y * u)
+
+    def edge(v):                        # 선이 두 화소에 걸치지 않게
+        return round(v * u - t / 2) + t / 2
+    person = QPainterPath(at(11.5, 19.6))
+    person.lineTo(at(11.5, 18.2))
+    person.cubicTo(at(11.5, 13.8), at(19.3, 13.8), at(19.3, 18.2))
+    person.lineTo(at(19.3, 19.6))
+    person.addEllipse(at(15.4, 11.4), 2.1 * u, 2.1 * u)
+    pupil = QPainterPath()
+    pupil.addEllipse(at(8, 7.8), 1.8 * u, 1.8 * u)
+    eye = QPainterPath(at(3.2, 7.8))
+    eye.quadTo(at(8, 1.4), at(12.8, 7.8))
+    eye.quadTo(at(8, 14.2), at(3.2, 7.8))
+    for shape in (person, pupil):
+        p.fillPath(shape, color)
+    pen = QPen(color, t)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(eye)
+    around, rest = QPainterPathStroker(QPen(color, 3 * u)).createStroke(person), QPainterPath()
+    around.setFillRule(Qt.WindingFill)
+    rest.addRect(r.adjusted(-2, -2, 2, 2))
+    p.setClipPath(rest.subtracted(around))      # 모니터 테두리는 사람 둘레에서 끊는다
+    p.drawRoundedRect(QRectF(r.left() + edge(.5), r.top() + edge(1.5), r.width() - 2 * edge(.5), edge(14.5) - edge(1.5)),
+                      2 * u, 2 * u)
+
+
 def paint_icon(p, name, rect, color):
     """rect(QRectF) 안에 아이콘을 그린다. 어떤 배율에서도 또렷하다."""
     p.save()
@@ -269,6 +336,8 @@ def paint_icon(p, name, rect, color):
         pen = QPen(color, max(1.0, rect.width() * 0.085))
         pen.setCapStyle(Qt.RoundCap)
         _paint_closed_eye(p, rect, pen)
+    elif name == "preview":
+        _paint_preview(p, rect, color)
     else:
         f = QFont(_icon_family())
         f.setPixelSize(max(1, int(round(rect.height()))))
@@ -324,10 +393,11 @@ def icon(name, color="text", size=16, gap=0):
 
 
 def set_icon(button, name, color="text", size=16, gap=0):
-    """단추에 아이콘을 단다. 밝게/어둡게가 바뀌면 같이 바뀐다. gap = 글자와의 사이."""
-    button.setProperty("wcIcon", [name, color, size, px(gap) if gap else 0])
-    button.setIcon(icon(name, color, size, px(gap) if gap else 0))
-    button.setIconSize(QSize(px(size) + (px(gap) if gap else 0), px(size)))
+    """단추에 아이콘을 단다. 밝게/어둡게나 화면 비율이 바뀌면 같이 바뀐다. gap = 글자와의 사이."""
+    button.setProperty("wcIcon", [name, color, size, gap])
+    gap = px(gap) if gap else 0
+    button.setIcon(icon(name, color, size, gap))
+    button.setIconSize(QSize(px(size) + gap, px(size)))
 
 
 def animations_on():
@@ -364,14 +434,19 @@ _BOX_ICONS = {QMessageBox.Question: ("question", "accent"), QMessageBox.Informat
               QMessageBox.Warning: ("warn", "warn"), QMessageBox.Critical: ("warn", "danger")}
 
 
+def box_icon(box, spec):
+    """확인·알림 창의 아이콘."""
+    box.setProperty("wcBox", list(spec))
+    box.setIconPixmap(pixmap(spec[0], px(30), spec[1], box.devicePixelRatioF()))
+
+
 class _Windows(QObject):
     def eventFilter(self, o, ev):
         t = ev.type()
         if t == QEvent.Show and isinstance(o, QWidget) and o.isWindow():
             polish_window(o)
         elif t == QEvent.Polish and isinstance(o, QMessageBox) and o.icon() in _BOX_ICONS:
-            name, col = _BOX_ICONS[o.icon()]
-            o.setIconPixmap(pixmap(name, px(30), col, o.devicePixelRatioF()))
+            box_icon(o, _BOX_ICONS[o.icon()])
         return False
 
 
@@ -390,20 +465,36 @@ def apply(dark=None):
     for w in app.allWidgets():
         spec = w.property("wcIcon")
         if spec:
-            w.setIcon(icon(*spec))
+            set_icon(w, *spec)
+        if hasattr(w, "recolored"):         # 색이 든 그림을 만들어 둔 위젯
+            w.recolored()
         if w.isWindow() and w.isVisible():
             polish_window(w)
         w.update()
 
 
+def set_scale(percent):
+    """글자와 크기를 이 비율로(100 = 보통). 이미 만들어 둔 창은 scale.Scaler 가 고친다."""
+    global _k, _scale
+    app = QApplication.instance()
+    _scale = percent / 100.0
+    _k = _base * _scale
+    f = QFont(app.font())
+    f.setPointSizeF(_pt * _scale)
+    app.setFont(f)
+    _pix.clear()
+    app.setStyleSheet(style_sheet())
+
+
 def setup(app, dark=None):
-    global _k, _filter
-    from .widgets import asset_path
+    global _base, _pt, _filter
+    from .config import asset_path
     QDir.setSearchPaths("wcui", [asset_path("assets/ui")])
     f = QFont("Malgun Gothic")
     f.setPointSizeF(max(9.0, app.font().pointSizeF()) * 13 / 12)
     app.setFont(f)
-    _k = QFontInfo(f).pixelSize() / 13.0 or 1.0
+    _base, _pt = max(0, QFontInfo(f).pixelSize()) / 13.0 or 1.0, f.pointSizeF()
+    set_scale(100)
     if _filter is None:
         _filter = _Windows()
         app.installEventFilter(_filter)

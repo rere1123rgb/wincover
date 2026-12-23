@@ -8,7 +8,7 @@ import tempfile
 
 _dir = tempfile.mkdtemp(prefix="wincover-test-")
 atexit.register(shutil.rmtree, _dir, True)
-os.environ["LOCALAPPDATA"] = _dir
+os.environ["LOCALAPPDATA"] = os.environ["APPDATA"] = _dir       # APPDATA 에는 시작 메뉴가 있다
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from wincover import config         # noqa: E402

@@ -113,7 +113,7 @@ class _Canvas(QWidget):
         self.img = None
         self.msg = ""
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.setMinimumSize(160, 90)
+        self.setMinimumSize(px(160), px(90))
 
     def set_image(self, img, msg=""):
         self.img, self.msg = img, msg

@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import sandbox  # noqa: E402,F401
 from PySide6.QtWidgets import QApplication        # noqa: E402
 
-from wincover import app as start, config, gui, installer, updater     # noqa: E402
+from wincover import app as start, config, engine, gui, installer, updater     # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -28,6 +28,14 @@ class JosaTest(unittest.TestCase):
             self.assertEqual(gui.josa(word, pair), want, word)
 
 
+class StrengthTest(unittest.TestCase):
+    def test_only_up_close(self):
+        """'가까이서만 보이기': 세기를 올릴수록 옅어지고, 끝에서는 바로 앞에서도 겨우 보인다."""
+        g = [engine.near_gain(s) for s in range(101)]
+        self.assertTrue(all(a > b for a, b in zip(g, g[1:])))
+        self.assertTrue(g[0] > .85 and .44 < g[60] < .46 and g[100] < .035)
+
+
 class SettingsFileTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -37,9 +45,6 @@ class SettingsFileTest(unittest.TestCase):
             p = mock.patch.object(config, name, v)
             p.start()
             self.addCleanup(p.stop)
-        p = mock.patch.object(config, "_legacy_cfg_path", lambda: None)
-        p.start()
-        self.addCleanup(p.stop)
         self.addCleanup(self.dir.cleanup)
 
     def write(self, text):
@@ -63,7 +68,7 @@ class SettingsFileTest(unittest.TestCase):
     def test_damaged_preset_does_not_break_the_list(self):
         bad = {"a": {"auto_apps": 5}, "b": {"panels": 3}, "c": {"title_keywords": 7}, "d": {"cover_mode": ["x"]},
                "e": {"cover_mode": "solid", "strength": 33, "targets": "x", "hotkey": 1}, "f": 9}
-        self.write(json.dumps({"presets": bad}))
+        self.write(json.dumps({"presets": bad, "preset_set": 1}))
         presets = config.load()["presets"]
         self.assertEqual(sorted(presets), ["a", "b", "c", "d", "e"])
         for p in presets.values():
@@ -77,7 +82,7 @@ class SettingsFileTest(unittest.TestCase):
 
 
 class Eng:
-    sharing = False
+    sharing = panic = False
 
     def __init__(self):
         self.posts = []
@@ -123,54 +128,41 @@ class CoreTest(unittest.TestCase):
         for t in (None, "Ctrl+C", "Alt+F4"):
             self.assertTrue(ok(t, "hotkey"), t)
 
-    def test_share_only_without_helper_shows_what_really_happens(self):
-        self.cfg["capture_only_all"] = True
-        with mock.patch.object(gui.inject, "available", lambda: True):
-            self.assertEqual(self.core.scope(), "share")
-        with mock.patch.object(gui.inject, "available", lambda: False):
-            self.assertEqual(self.core.scope(), "both")
-
     def test_scope(self):
         c = self.core
         for scope, blur, only in (("share", True, True), ("mine", False, False), ("both", True, False)):
             c.set_scope(scope)
-            # 공유 화면에서만: 프로그램이 아직 안 빠졌거나 뺄 수 없는 것도 공유 화면에서 가려져야 한다
             self.assertEqual((c.cfg["capture_blur"], c.cfg["capture_only_all"]), (blur, only), scope)
 
     def test_preset_keeps_where_to_cover(self):
         c = self.core
-        with mock.patch.object(c, "capture_only_available", return_value=True):
+        c.set_scope("share")
+        c.save_preset("공유만")
+        self.assertEqual(c.preset_diff("공유만"), [])
+        c.set_scope("mine")
+        c.save_preset("나만")
+        self.assertEqual(c.preset_diff("공유만"), ["가릴 화면: 내 화면만 → 공유 화면만"])
+        with mock.patch.object(gui, "QMessageBox") as box, \
+                mock.patch.object(gui, "confirm_capture_only", return_value=False) as ask:
+            box.return_value.clickedButton.return_value = box.return_value.addButton.return_value
+            self.assertFalse(c.apply_preset_confirm("공유만"))      # 경고에서 취소하면 그대로
+            self.assertEqual(c.scope(), "mine")
+            ask.return_value = True
+            self.assertTrue(c.apply_preset_confirm("공유만"))
+            self.assertEqual((c.scope(), ask.call_count), ("share", 2))
+            self.assertTrue(c.undo())
+            self.assertEqual(c.scope(), "mine")
             c.set_scope("share")
-            c.save_preset("공유만")
-            self.assertEqual(c.preset_diff("공유만"), [])
-            c.set_scope("mine")
-            c.save_preset("나만")
-            self.assertEqual(c.preset_diff("공유만"), ["가릴 화면: 내 화면만 → 공유 화면만"])
-            with mock.patch.object(gui, "QMessageBox") as box, \
-                    mock.patch.object(gui, "confirm_capture_only", return_value=False) as ask:
-                box.return_value.clickedButton.return_value = box.return_value.addButton.return_value
-                self.assertFalse(c.apply_preset_confirm("공유만"))      # 경고에서 취소하면 그대로
-                self.assertEqual(c.scope(), "mine")
-                ask.return_value = True
-                self.assertTrue(c.apply_preset_confirm("공유만"))
-                self.assertEqual((c.scope(), ask.call_count), ("share", 2))
-                self.assertTrue(c.undo())
-                self.assertEqual(c.scope(), "mine")
-                c.set_scope("share")
-                self.assertTrue(c.apply_preset_confirm("나만"))
-                self.assertEqual((c.scope(), ask.call_count), ("mine", 2))
-                c.set_scope("share")
-                c.apply_preset(gui.BUILTIN_PRESETS[0][0])               # 기본 프리셋은 가림 효과만 바꾼다
-                self.assertEqual(c.scope(), "share")
+            self.assertTrue(c.apply_preset_confirm("나만"))
+            self.assertEqual((c.scope(), ask.call_count), ("mine", 2))
 
     def test_old_preset_does_not_end_share_only(self):
         c = self.core
         c.cfg["presets"]["옛것"] = {"capture_blur": False, "strength": 33}
-        with mock.patch.object(c, "capture_only_available", return_value=True):
-            c.set_scope("share")
-            self.assertEqual(c._preset_scope("옛것"), "share")
-            c.set_scope("both")
-            self.assertEqual(c._preset_scope("옛것"), "mine")
+        c.set_scope("share")
+        self.assertEqual(c._preset_scope("옛것"), "share")
+        c.set_scope("both")
+        self.assertEqual(c._preset_scope("옛것"), "mine")
 
     def test_failed_version_is_not_installed_again_by_itself(self):
         self.cfg["update_auto"] = True
@@ -194,6 +186,17 @@ class CoreTest(unittest.TestCase):
         c._on_inst_ready(p)
         self.assertEqual((c.quit.call_count, p.kill.call_count, self.cfg["update_skip"]), (1, 0, 7))
         self.assertTrue(installer.window_was_open())
+
+    def test_update_by_itself_waits_for_the_boss_key(self):
+        c = self.core
+        c.manifest, self.cfg["update_auto"], c.engine.panic = mock.Mock(version=7), True, True
+        with mock.patch.object(c, "start_download") as go:
+            c.try_auto_install()
+            c._on_engine()
+            self.assertEqual((go.call_count, c.auto_pending), (0, True))
+            c.engine.panic = False
+            c._on_engine()
+            self.assertEqual((go.call_count, c.auto_pending), (1, False))
 
     def test_update_by_itself_waits_while_covering(self):
         c, p = self.core, mock.Mock()

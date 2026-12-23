@@ -7,6 +7,7 @@
 import copy
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -20,6 +21,26 @@ LOG_PATH = os.path.join(DATA_DIR, "wincover.log")
 UPDATE_DIR = os.path.join(DATA_DIR, "update")
 
 LOG_MAX = 512 * 1024
+
+
+def _situation(**more):
+    """상황 하나에 맞춘 설정. 다른 상황에서 넘어와도 섞이지 않게, 어느 하나라도 바꾸는 것은 모두 적는다."""
+    return dict({"capture_blur": True, "capture_only_all": False, "opacity": 100, "gray": False, "dim": 0, "two_tone": False,
+                 "spot_mouse": False, "reveal_when_active": False, "reveal_typing": False, "share_auto": False,
+                 "notify_cover": False, "idle_cover_sec": 0, "title_mask": "off"}, **more)
+
+
+# 처음부터 들어 있는 프리셋(고치거나 지울 수 있다). 여기에 없는 설정과 가릴 대상은 그대로 둔다
+START_PRESETS = {
+    "화면 공유·방송": _situation(cover_mode="solid", capture_only_all=True, share_auto=True, notify_cover=True,
+                           notify_only_sharing=True, title_mask="clear"),
+    "옆에 사람이 있을 때": _situation(cover_mode="near", strength=60, gray=True, dim=30, spot_mouse=True, idle_cover_sec=180,
+                              title_mask="clear"),
+    "업무 화면으로 위장": _situation(cover_mode="decoy", decoy_image="excel", decoy_exe="", decoy_title="", decoy_name="",
+                             reveal_when_active=True, title_mask="custom", title_text="매출 현황.xlsx - Excel"),
+    "자리를 자주 비울 때": _situation(cover_mode="blur", strength=55, reveal_when_active=True, idle_cover_sec=60,
+                              idle_after_lock=True),
+}
 
 DEFAULTS = {
     "strength": 40,          # 흐림 세기 0~100
@@ -48,28 +69,41 @@ DEFAULTS = {
     "monitors": [],
     "title_keywords": [],       # 창 제목에 이 글이 있으면 자동으로 가림(대소문자 무시)
     "share_border": False,      # 가리개가 켜져 있으면 화면 가장자리에 테두리(캡처엔 안 찍힘)
-    "panic_hotkey": "",         # 모니터 전체를 바로 가리는 단축키(기본 없음)
+    "panic_hotkey": "",         # 보스 키(기본 없음)
+    "boss_style": {"cover_mode": "decoy", "decoy_image": "update"},     # 보스 키를 누르면 띄울 화면
+    "boss_monitors": {},        # {모니터 고유 이름: "black"(까만 화면) / "off"(가리지 않기)}. 없으면 위의 화면
+    "boss_mute": True,          # 보스 키를 누르면 소리도 끄기
+    "boss_click": False,        # 보스 키 화면을 클릭하면 아래 창이 눌린다
+    "region_size": [1200, 600],  # 크기를 입력해서 추가할 때 마지막으로 쓴 가로·세로
     "window_hotkey": "",        # 지금 쓰는(맨 앞) 창을 가리는 단축키(기본 없음)
     "decoy_exe": "",            # 위장 화면으로 보여 줄 다른 프로그램(실행 파일 이름)
     "decoy_title": "",          # 그 프로그램의 창 중 제목에 이 글이 든 창
-    "decoy_image": "",          # 기본 위장 화면 그림(있으면 프로그램보다 먼저)
+    "decoy_image": "",          # 기본 위장 화면의 이름(decoys.KINDS)이나 그림 파일(있으면 프로그램보다 먼저)
+    "decoy_name": "",           # 기본 위장 화면의 제목 줄에 보일 이름
     "dim": 0,                   # 어둡게 0~100(옆·뒤에서 덜 보이게)
     "idle_cover_sec": 0,        # 이만큼 입력이 없으면 단색으로 가림(0 = 안 씀)
     "idle_after_lock": True,    # 잠금(Win+L)했다 풀어도 계속 가림([가림 풀기]로 직접 풂)
-    "presets": {},
-    "two_tone": False,          # 두 색 저대비(색을 빼고 비슷한 밝기 두 색으로)
+    "presets": START_PRESETS,
+    "preset_set": 1,            # START_PRESETS 를 넣어 준 적이 있는가(지운 것을 다시 넣지 않게)
+    "two_tone": False,          # 저대비(색을 빼고 비슷한 밝기의 어두운 회색으로)
     "reveal_key": "",           # 누르고 있는 동안만 보이기 키(없음)
     "reveal_typing": False,     # 글자 치는 동안 그 창만 보이기
     "reveal_typing_sec": 1.2,   # 치기를 멈추고 다시 가리기까지(초)
     "fade": True,               # 가리고 풀 때 서서히(갑자기 바뀌면 곁눈에 잘 띄어서)
     "title_mask": "off",        # 가린 창 제목: off / clear(지우기) / custom(바꾸기)
     "title_text": "",
-    "lab": {},                  # 테스트 창의 실험 기능
+    "preview_mask": True,       # 가린 창의 내용이 작업 표시줄과 Alt+Tab 미리보기에 안 나오게
+    "lab": {},                  # 실험실에서 조절한 값(labfx.DEFAULTS)
     "confirm_remove": True,     # 목록에서 뺄 때·가림판을 없앨 때 확인 창을 띄움
     "hide_own_windows": False,  # 창가리기 창들을 캡처·화면 공유에 안 보이게(SetWindowDisplayAffinity)
+    "notices": True,            # 창가리기가 한 일을 화면 귀퉁이에 잠깐 알리기(캡처에는 안 찍힘)
     "monitor_cover_warned": False,  # 모니터 전체 가리기 안내를 이미 보여 줌
-    "capture_only_all": False,  # 창을 공유 화면에서만 가리기(내 화면엔 그대로). 켜면 capture_blur 보다 앞선다
+    "capture_only_all": False,  # 공유 화면에서만 가리기(내 화면엔 그대로). 켜면 capture_blur 보다 앞선다
     "pick_own_windows": False,  # '창가리기' 프로그램 창도 가릴 대상으로 고를 수 있게
+    "own_name": "off",          # 제목 표시줄·작업 표시줄·트레이에 보일 우리 이름: off(그대로) / clear(지우기) / custom(바꾸기)
+    "own_name_text": "",
+    "own_icon": "app",          # 우리 아이콘: app(그대로) / ownicons.KINDS / file(고른 파일)
+    "own_icon_file": "",        # 고른 파일의 아이콘을 복사해 둔 것의 이름(DATA_DIR 의 own 폴더)
     "use_gpu": True,            # GPU로 그리기(못 쓰는 PC는 자동으로 CPU)
     "first_run_done": False,    # 처음 켤 때 간단 설정을 마쳤거나 건너뛰었는가
     "usage": "",                # 처음 고른 사용 목적: share(화면 공유·캡처) / near(옆사람) / both / ""
@@ -78,42 +112,60 @@ DEFAULTS = {
     "share_apps": [],           # 비어 있으면 기본 목록(meeting.DEFAULT)
     "notify_cover": False,      # 알림이 뜨는 화면 귀퉁이 가리기
     "notify_only_sharing": True,  # share_auto 가 켜져 있으면 공유 중에만 알림 자리 가리기
-    "reveal_when_active": False,  # 가린 창을 쓰고 있는 동안에는 잠깐 풀기
+    "reveal_when_active": False,  # 사용 중에는 보기: 가린 창을 쓰는 동안 보이기(창마다 따로 정할 수도 있다)
     "hotkey": "Ctrl+Alt+B",     # 전체 켜기/끄기 단축키("" = 안 씀)
     "auto_apps": [],            # 이 앱의 창은 뜨면 자동으로 가림(실행 파일 이름, 소문자)
     "update_no_popup": False,   # 켤 때 업데이트 알림 띄우지 않기
     "update_auto": False,       # 자동으로 업데이트하기
     "update_skip": 0,           # [다음에]를 누른 판(그 판은 다시 묻지 않음)
     "tray_hint_shown": False,
+    "ui_scale": 100,            # 창가리기 창들의 글자·크기 비율(%)
 }
 
 # 화면에서 고를 수 있는 범위. 파일을 손으로 고쳤거나 다른 PC에서 가져온 값도 여기에 맞춘다.
 LIMITS = {"strength": (0, 100), "opacity": (5, 100), "dim": (0, 90), "text_size": (0, 200),
           "spot_radius": (30, 200), "spot_strength": (10, 100), "idle_cover_sec": (0, 3600),
-          "reveal_typing_sec": (0.3, 10.0)}
+          "reveal_typing_sec": (0.3, 10.0), "ui_scale": (50, 300)}
 CHOICES = {"cover_mode": ("blur", "mosaic", "solid", "image", "near", "decoy"),
            "image_fit": ("cover", "contain", "stretch", "tile"), "text_align": ("left", "center", "right"),
            "title_mask": ("off", "clear", "custom"), "spot_shape": ("circle", "band"),
+           "own_name": ("off", "clear", "custom"),
+           "own_icon": ("app", "memo", "doc", "folder", "calc", "calendar", "gear", "window", "none", "file"),
            "usage": ("", "share", "near", "both")}
-LOCAL_KEYS = ("first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors")   # 이 PC에서만 뜻이 있는 값
+LOCAL_KEYS = ("first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors",
+              "boss_monitors", "preset_set", "own_name", "own_name_text", "own_icon", "own_icon_file",
+              "ui_scale")   # 이 PC에서만 뜻이 있는 값
 PANELS_MAX = 100
+REGION_MIN, REGION_MAX = 24, 20000      # 영역 한 변의 길이(픽셀)
 IMPORT_MAX = 8 * 1024 * 1024
-
-# 예전 1~6 단계 -> 세기(옛 판 설정을 이어받기 위함)
-_OLD_LEVELS = {1: 8, 2: 24, 3: 40, 4: 55, 5: 72, 6: 90}
-
 
 # 프리셋에 담는 설정(가릴 대상 목록은 따로 "targets" 로 담는다. "panels" 는 옛 프리셋의 영역)
 PRESET_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "image_fit",
-               "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline", "text_align", "decoy_exe", "decoy_title", "decoy_image", "dim", "two_tone", "spot_mouse", "spot_radius", "spot_strength", "spot_shape", "capture_blur",
+               "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline", "text_align", "decoy_exe", "decoy_title", "decoy_image", "decoy_name", "dim", "two_tone", "spot_mouse", "spot_radius", "spot_strength", "spot_shape", "capture_blur",
                "cover_titlebar", "click_through", "reveal_when_active", "auto_apps",
                "title_keywords", "share_border", "notify_cover", "notify_only_sharing",
                "share_auto", "share_apps", "idle_cover_sec", "idle_after_lock", "reveal_typing", "reveal_typing_sec", "fade",
-               "title_mask", "title_text", "lab", "panels")
+               "title_mask", "title_text", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "panels")
+BOSS_KEYS = ("cover_mode", "color", "image", "decoy_exe", "decoy_title", "decoy_image", "decoy_name")
 
 
 def make_preset(cfg):
     return {k: cfg[k] for k in PRESET_KEYS if k in cfg}
+
+
+def asset_path(rel):
+    """assets 아래 파일의 절대 경로. 묶음 실행(frozen)이면 sys._MEIPASS 먼저, 아니면 프로젝트 루트."""
+    rel = rel.replace("/", os.sep)
+    bases = []
+    mp = getattr(sys, "_MEIPASS", None)
+    if mp:
+        bases.append(mp)
+    bases.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    for b in bases:
+        p = os.path.join(b, rel)
+        if os.path.exists(p):
+            return os.path.abspath(p)
+    return os.path.abspath(os.path.join(bases[-1], rel))
 
 
 def _ensure_dir():
@@ -132,27 +184,6 @@ def log(msg):
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
     except OSError:
         pass
-
-
-def _migrate_old_dir():
-    """이름을 바꾸기 전 폴더(%LOCALAPPDATA%\\WinBlur)의 설정을 한 번 옮겨 온다."""
-    old = os.path.join(os.path.dirname(DATA_DIR), "WinBlur", "settings.json")
-    if os.path.isfile(old) and not os.path.exists(CFG_PATH):
-        _ensure_dir()
-        try:
-            shutil.copyfile(old, CFG_PATH)
-        except OSError:
-            pass
-
-
-def _legacy_cfg_path():
-    """첫 판(window_blur.pyw)이 스크립트 옆에 두던 설정 파일."""
-    base = os.path.dirname(os.path.abspath(sys.argv[0] if sys.argv and sys.argv[0] else __file__))
-    for d in (base, os.path.dirname(base)):
-        p = os.path.join(d, "window_blur.json")
-        if os.path.isfile(p):
-            return p
-    return None
 
 
 damaged = False         # 설정 파일을 읽지 못해 기본값으로 시작했는가(화면에서 알린다)
@@ -177,9 +208,11 @@ def _style_ok(st):
 def _row_ok(p):
     """목록에 있던 것 하나의 공통 부분."""
     p = dict(p, style=_style_ok(p.get("style")), at=_num(p.get("at")) or 0)
-    for k in ("locked", "fixed", "enabled", "named", "was", "out"):
+    for k in ("locked", "enabled", "named", "was", "out"):
         if k in p:
             p[k] = p[k] is True
+    if not isinstance(p.get("in_use"), bool):       # 없으면 설정의 '사용 중에는 보기'를 따른다
+        p.pop("in_use", None)
     if not isinstance(p.get("label"), str):
         p["label"] = None
     return p
@@ -230,13 +263,28 @@ def fit(key, v):
         return max(lo, min(hi, v))
     if key in ("auto_apps", "share_apps"):
         return sorted({str(a).lower() for a in v if a})
+    if key == "decoy_image" and "decoys" in v:     # 옛 설정에는 기본 위장 화면도 그림 파일의 경로로 적혀 있다
+        from . import decoys
+        return decoys.kind_of(v) or v
+    if key == "region_size":
+        n = [_num(x) or 0 for x in v]
+        return n if len(n) == 2 and all(REGION_MIN <= x <= REGION_MAX for x in n) else _BAD
     if key == "title_keywords":
         return [str(k).strip() for k in v if str(k).strip()]
     if key in _ROWS:
         return [p for p in map(_ROWS[key], v[:PANELS_MAX]) if p]
     if key == "presets":            # {이름: {키: 값}} 만
         return {str(n): _preset_ok(p) for n, p in v.items() if isinstance(p, dict)}
-    if key == "lab":                # 테스트 창 설정: 값은 글·숫자·참/거짓·빈 값만
+    if key == "boss_style":
+        st = fit_all(v, BOSS_KEYS)
+        return st if st.get("cover_mode") in ("decoy", "solid", "image") else _BAD
+    if key == "boss_monitors":
+        return {str(k): x for k, x in v.items() if x in ("black", "off")}
+    if key == "own_name_text":
+        return "".join(c for c in v if c.isprintable())[:60]
+    if key == "own_icon_file":      # 경로는 받지 않는다: 우리 폴더에 있는 것만
+        return v if re.fullmatch(r"[0-9a-f]{12}\.ico", v) else ""
+    if key == "lab":                # 값은 글·숫자·참/거짓·빈 값만(모르는 이름은 labfx.values 가 거른다)
         return {str(k): x for k, x in v.items() if x is None or isinstance(x, (bool, int, float, str))}
     return v
 
@@ -253,7 +301,6 @@ def fit_all(raw, keys=DEFAULTS):
 
 
 def load():
-    _migrate_old_dir()
     cfg = copy.deepcopy(DEFAULTS)
     raw = None
     try:
@@ -261,21 +308,14 @@ def load():
             raw = json.load(f)
         if not isinstance(raw, dict):
             _keep_damaged()
-    except (OSError, ValueError) as e:
-        if isinstance(e, ValueError):
-            _keep_damaged()
-        legacy = _legacy_cfg_path()
-        if legacy:
-            try:
-                with open(legacy, encoding="utf-8") as f:
-                    raw = json.load(f)
-            except (OSError, ValueError):
-                raw = None
+    except OSError:
+        pass
+    except ValueError:
+        _keep_damaged()
     if isinstance(raw, dict):
-        # 옛 키: blur(1~6) -> strength
-        if "strength" not in raw and raw.get("blur") in _OLD_LEVELS:
-            raw["strength"] = _OLD_LEVELS[raw["blur"]]
         cfg.update(fit_all(raw))
+        if "preset_set" not in raw:
+            cfg["presets"] = {**{n: p for n, p in copy.deepcopy(START_PRESETS).items() if n not in cfg["presets"]}, **cfg["presets"]}
     return cfg
 
 
@@ -359,10 +399,3 @@ def import_settings(path):
         raise ValueError("too deep")
     return out
 
-
-def copy_if_missing(src, dst):
-    try:
-        if src and os.path.isfile(src) and not os.path.exists(dst):
-            shutil.copyfile(src, dst)
-    except OSError:
-        pass

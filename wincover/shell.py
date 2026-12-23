@@ -1,25 +1,27 @@
 # -*- coding: utf-8 -*-
 """시작 메뉴 바로 가기와 로그온 자동 실행.
 
-- 시작 메뉴: %APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\창가리기.lnk
+- 시작 메뉴: %APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\창가리기.lnk (이름과 아이콘은 disguise 를 따른다)
 - 자동 실행: HKCU\\...\\CurrentVersion\\Run 의 "WinCover" 값(트레이로 조용히 시작)
 둘 다 이 사용자에게만 적용되고 관리자 권한이 필요 없다.
 """
-import base64
+import glob
 import os
-import subprocess
+import re
 import sys
 import winreg
 
 from . import APP_ID, APP_NAME
 from .config import log
+from .win import read_shortcut, write_shortcut
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-SHORTCUT = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu",
-                        "Programs", APP_NAME + ".lnk")
+MENU = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs")
+TASKBAR_IDS = ("WinCover.App", "WinCover.Plain")     # 작업 표시줄에서 묶는 단위: 본래 모습 / 이름이나 아이콘을 바꿨을 때
+_shown = (APP_NAME, "")         # 시작 메뉴에 보일 이름과 아이콘 파일("" = 프로그램의 것)
 
 
-def _target():
+def target():
     """(실행 파일, 인자, 작업 폴더). 개발 중에는 pythonw 로 진입 스크립트를 켠다."""
     if getattr(sys, "frozen", False):
         exe = sys.executable
@@ -32,7 +34,7 @@ def _target():
 
 
 def _run_command():
-    exe, args, _ = _target()
+    exe, args, _ = target()
     return ('"%s" %s --tray' % (exe, args)).replace("  ", " ")
 
 
@@ -64,49 +66,81 @@ def set_autostart(on):
 
 
 # ---------------------------------------------------------------- 시작 메뉴
+def _mine():
+    """시작 메뉴에 만들어 둔 바로 가기들. 이름은 바뀌므로 안에 적힌 ID 로 찾는다(사용자가 직접 만든 것은 건드리지 않는다)."""
+    def ours(path):
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return False
+        return os.path.basename(path) == APP_NAME + ".lnk" or any(i.encode("utf-16-le") in data for i in TASKBAR_IDS)
+    return [p for p in glob.glob(os.path.join(glob.escape(MENU), "*.lnk")) if ours(p)]
+
+
+def _same(a, b):
+    return [os.path.normcase(p) for p in a] == [os.path.normcase(p) for p in b]
+
+
+def _place(mine):
+    """만들 바로 가기의 경로. 다른 프로그램의 바로 가기와 이름이 같으면 번호를 붙인다."""
+    base = name = re.sub(r'[\\/:*?"<>|]', " ", _shown[0]).strip(" .") or "프로그램"
+    i = 2
+    while True:
+        path = os.path.join(MENU, name + ".lnk")
+        if any(_same([path], [p]) for p in mine) or not os.path.exists(path):
+            return path
+        name, i = "%s (%d)" % (base, i), i + 1
+
+
+def _right(path):
+    exe, _args, icon = read_shortcut(path)
+    here = target()[0]
+    return _same((exe, icon), (here, _shown[1] or icon_path(here)))
+
+
+def show_as(name, icon="", now=True):
+    """시작 메뉴에 보일 이름과 아이콘 파일을 정한다. now = 이미 등록해 둔 것도 바로 바꾼다."""
+    global _shown
+    new, _shown = _shown != (name, icon), (name, icon)
+    if new and now and start_menu_registered():
+        register_start_menu()
+
+
 def start_menu_registered():
-    return os.path.isfile(SHORTCUT)
-
-
-def _ps(script):
-    """한글 경로도 안전하게: 스크립트를 UTF-16LE base64 로 넘긴다."""
-    enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
-                       creationflags=0x08000000, capture_output=True, timeout=20)
-    return r.returncode == 0
-
-
-def _q(s):
-    return "'" + s.replace("'", "''") + "'"
+    return bool(_mine())
 
 
 def register_start_menu():
-    exe, args, cwd = _target()
-    os.makedirs(os.path.dirname(SHORTCUT), exist_ok=True)
-    script = (
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut(%s);"
-        "$s.TargetPath = %s; $s.Arguments = %s; $s.WorkingDirectory = %s;"
-        "$s.IconLocation = %s; $s.Description = %s; $s.Save()"
-        % (_q(SHORTCUT), _q(exe), _q(args), _q(cwd), _q(_icon_path(exe) + ",0"), _q(APP_NAME)))
-    ok = False
+    exe, args, folder = target()
+    mine = _mine()
+    path = _place(mine)
     try:
-        ok = _ps(script) and start_menu_registered()
-    except (OSError, subprocess.SubprocessError) as e:
-        log(f"shortcut error: {e!r}")
-    return ok
+        os.makedirs(MENU, exist_ok=True)
+        for p in mine:
+            if p != path and _same([p], [path]):        # 대소문자만 다르면 Windows 는 있던 파일의 이름을 그대로 둔다
+                os.rename(p, path)
+        write_shortcut(path, exe, args, folder, _shown[1] or icon_path(exe), _shown[0], TASKBAR_IDS[_shown != (APP_NAME, "")])
+        for p in mine:
+            if not _same([p], [path]):
+                os.remove(p)
+        return True
+    except OSError as e:
+        log(f"shortcut error: {type(e).__name__} {e.winerror}")
+        return False
 
 
 def unregister_start_menu():
     try:
-        if os.path.isfile(SHORTCUT):
-            os.remove(SHORTCUT)
+        for p in _mine():
+            os.remove(p)
         return True
     except OSError as e:
-        log(f"shortcut remove error: {e!r}")
+        log(f"shortcut remove error: {type(e).__name__} {e.winerror}")
         return False
 
 
-def _icon_path(exe):
+def icon_path(exe):
     if getattr(sys, "frozen", False):
         return exe
     ico = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -124,15 +158,8 @@ def heal():
                 cur, _ = winreg.QueryValueEx(k, APP_ID)
             if cur != _run_command():
                 set_autostart(True)
-        if start_menu_registered():
-            # 바로 가기 대상이 다른 곳이면 다시 만든다(같으면 건드리지 않음).
-            script = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8;"      # 한글 폴더 이름이 깨지면 켤 때마다 다시 만들게 된다
-                      "(New-Object -ComObject WScript.Shell).CreateShortcut(%s).TargetPath" % _q(SHORTCUT))
-            enc = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-            r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
-                                enc], creationflags=0x08000000, capture_output=True, timeout=20)
-            cur = r.stdout.decode("utf-8", "replace").strip()
-            if cur and os.path.normcase(cur) != os.path.normcase(sys.executable):
-                register_start_menu()
+        mine = _mine()          # 가리키는 곳·이름·아이콘이 모두 맞으면 건드리지 않는다
+        if mine and not ([os.path.basename(p) for p in mine] == [os.path.basename(_place(mine))] and _right(mine[0])):
+            register_start_menu()
     except Exception as e:  # 시작을 막지 않는다
         log(f"heal error: {e!r}")

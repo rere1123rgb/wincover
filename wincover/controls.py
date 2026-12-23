@@ -4,16 +4,18 @@
 색·크기는 theme 에서만 가져온다. gui.py·widgets.py 는 불러오지 않는다(순환 방지).
 """
 import html
+import math
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QCursor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
-                               QToolTip, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QScrollArea,
+                               QSizePolicy, QToolTip, QVBoxLayout, QWidget)
 
 from . import theme
 from .theme import px
 
 TAB_FOCUS = (Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason)
+ARROWS = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}
 
 
 def repolish(w, deep=False):
@@ -55,6 +57,21 @@ def label(text="", name="", wrap=False):
     return w
 
 
+def broken(text, fm, most):
+    """most 픽셀보다 긴 줄을 낱말 사이에서 나눈 글. 낱말 하나가 더 길면(파일 경로 등) 글자 사이에서 나눈다."""
+    out = []
+    for line in text.split("\n"):
+        while fm.horizontalAdvance(line) > most:
+            n = len(line) - 1
+            while n > 1 and fm.horizontalAdvance(line[:n].rstrip()) > most:
+                n -= 1
+            at = line.rfind(" ", 1, n + 1)
+            out.append(line[:at if at > 0 else n].rstrip())
+            line = line[at if at > 0 else n:].lstrip()
+        out.append(line)
+    return "\n".join(out)
+
+
 def button(text, name="", icon="", tip="", on_click=None, icon_color="text"):
     b = QPushButton(text)
     b.setObjectName(name)
@@ -76,6 +93,48 @@ def icon_button(icon, tip, on_click=None):
     b = button("", "icon", icon, tip, on_click, "muted")
     b.setFixedSize(px(30), px(30))
     return b
+
+
+class ClearEdit(QLineEdit):
+    """[×]로 비우는 입력칸. icon = 왼쪽에 보일 그림. (Qt 가 넣어 주는 것들은 16px 로 고정이라 화면 비율을 따르지 않는다)"""
+
+    def __init__(self, text="", icon=""):
+        super().__init__(text)
+        self._icon = icon
+        self.btn_clear = icon_button("close", "지우기", self._empty)
+        self.btn_clear.setParent(self)
+        self.btn_clear.setFixedSize(px(20), px(20))
+        self.btn_clear.setFocusPolicy(Qt.NoFocus)
+        theme.set_icon(self.btn_clear, "close", "muted", 10)
+        self.textChanged.connect(self.rescaled)
+        self.rescaled()
+
+    def _empty(self):
+        self.clear()
+        self.textEdited.emit("")
+
+    def rescaled(self):
+        on = bool(self.text()) and self.isEnabled()
+        self.btn_clear.setVisible(on)
+        self.setTextMargins(px(26) if self._icon else 0, 0, px(15) if on else 0, 0)
+        s = px(20)
+        self.btn_clear.setGeometry(self.width() - px(5) - s, (self.height() - s) // 2, s, s)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.rescaled()
+
+    def changeEvent(self, ev):
+        super().changeEvent(ev)
+        if ev.type() == QEvent.EnabledChange:
+            self.rescaled()
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if self._icon:
+            s = px(16)
+            QPainter(self).drawPixmap(px(7), (self.height() - s) // 2,
+                                      theme.pixmap(self._icon, s, "muted", self.devicePixelRatioF()))
 
 
 # ------------------------------------------------------------------ 스위치
@@ -149,6 +208,22 @@ class Switch(QAbstractButton):
             p.drawRoundedRect(QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75), r.height() / 2, r.height() / 2)
 
 
+def run(dlg):
+    """창을 띄워 결과를 받는다. 닫힌 뒤에는 지운다(안 지우면 부모 창에 달린 채 계속 쌓인다)."""
+    r = dlg.exec()
+    dlg.deleteLater()
+    return r
+
+
+def show_if(w, on):
+    """보이거나 숨긴다. 아직 어디에도 안 넣은 것을 보이게 하면 작은 창으로 따로 떴다 사라지므로, 그때는 숨기기만 한다
+    (숨기지 않은 것은 넣은 곳이 보일 때 함께 보인다)."""
+    if not on:
+        w.hide()
+    elif w.parentWidget() is not None:
+        w.show()
+
+
 # ------------------------------------------------------------------ 도움말(?)
 class HelpDot(QAbstractButton):
     """작은 물음표. 마우스를 올리거나 누르면 자세한 설명이 보인다."""
@@ -166,7 +241,7 @@ class HelpDot(QAbstractButton):
     def set_text(self, text):
         self.setToolTip(rich_tip(text) if text else "")
         self.setAccessibleDescription(text)
-        self.setVisible(bool(text))
+        show_if(self, text)
 
     def sizeHint(self):
         return QSize(px(18), px(18))
@@ -215,8 +290,8 @@ class ElidedLabel(QLabel):
             self.update()
 
     def minimumSizeHint(self):
-        fm = self.fontMetrics()
-        return QSize(min(fm.averageCharWidth() * 8, fm.horizontalAdvance(self._full) + 2), fm.height())
+        fm, grow = self.fontMetrics(), self.sizePolicy().horizontalPolicy() == QSizePolicy.Ignored
+        return QSize(min(fm.averageCharWidth() * (8 if grow else 5), fm.horizontalAdvance(self._full) + 2), fm.height())
 
     def sizeHint(self):
         fm = self.fontMetrics()
@@ -260,7 +335,7 @@ class Row(QWidget):
         left.addStretch(1)
         left.addLayout(head)
         self.note = label(note, "note", wrap=True)
-        self.note.setVisible(bool(note))
+        show_if(self.note, note)
         left.addWidget(self.note)
         left.addStretch(1)
         line.addLayout(left, 1)
@@ -273,7 +348,7 @@ class Row(QWidget):
     def set_note(self, text, warn=False):
         if text != self.note.text():
             self.note.setText(text)
-            self.note.setVisible(bool(text))
+            show_if(self.note, text)
         if self.note.objectName() != ("warn" if warn else "note"):
             self.note.setObjectName("warn" if warn else "note")
             repolish(self.note)
@@ -308,10 +383,57 @@ class Box(QFrame):
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(1, 1, 1, 1)
         self.lay.setSpacing(0)
+        self.title = None               # 위에 붙은 제목 글(Page.box)
+        self._glow = None
 
     def add(self, row):
         self.lay.addWidget(row)
         return row
+
+    def flash(self):
+        """바로 가기로 왔을 때 여기라고 알려 준다: 둘레가 두 번 빛난다."""
+        if self._glow is None:
+            self._glow = _Glow(self)
+        self._glow.start()
+
+
+class _Glow(QWidget):
+    """상자 위에 겹치는 빛나는 테두리."""
+
+    def __init__(self, box):
+        super().__init__(box)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._k = 0.0
+        self._an = QVariantAnimation(self)
+        self._an.setDuration(1700)
+        self._an.setStartValue(0.0)
+        self._an.setEndValue(1.0)
+        self._an.valueChanged.connect(self._step)
+        self._an.finished.connect(self.hide)
+
+    def start(self):
+        self.setGeometry(self.parentWidget().rect())
+        self.show()
+        self.raise_()
+        self._an.stop()
+        self._an.start()
+
+    def _step(self, v):
+        self._k = float(v)
+        self.setGeometry(self.parentWidget().rect())
+        self.update()
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        k = min(1.0, (1.0 - self._k) * 6) if not theme.animations_on() else 0.5 - 0.5 * math.cos(self._k * 4 * math.pi)
+        col = theme.c("accent")
+        col.setAlphaF(0.95 * k)
+        p.setPen(QPen(col, px(3)))
+        col.setAlphaF(0.07 * k)
+        p.setBrush(col)
+        m = px(3) / 2
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(m, m, -m, -m), px(10), px(10))
 
 
 class Page(QScrollArea):
@@ -320,7 +442,6 @@ class Page(QScrollArea):
     def __init__(self):
         super().__init__()
         self.setWidgetResizable(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFrameShape(QFrame.NoFrame)
         host = QWidget()
         self.lay = QVBoxLayout(host)
@@ -334,19 +455,27 @@ class Page(QScrollArea):
         return w
 
     def box(self, title=""):
+        b = Box()
         if title:
-            t = label(title, "group")
-            t.setContentsMargins(px(4), px(8) if self.lay.count() > 1 else 0, 0, 0)
-            self.add(t)
-        return self.add(Box())
+            b.title = label(title, "group")
+            b.title.setContentsMargins(px(4), px(8) if self.lay.count() > 1 else 0, 0, 0)
+            self.add(b.title)
+        return self.add(b)
+
+    def go_to(self, box):
+        """그 상자가 맨 위에 오게 하고, 여기라고 알려 준다."""
+        self.widget().layout().activate()
+        self.verticalScrollBar().setValue((box.title or box).y())
+        box.flash()
 
 
 class FitScroll(QScrollArea):
-    """내용 높이만큼 자리를 차지하다가, 창이 낮아서 모자라면 스크롤된다(최소 높이 least)."""
+    """내용 높이만큼 자리를 차지하다가, 창이 낮아서 모자라면 스크롤된다(최소 높이 px(least))."""
 
     def __init__(self, inner, least):
         super().__init__()
         self._least, self._had = least, 0
+        self.whole = False                      # 줄이지 않고 다 편다
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
         self.setFocusPolicy(Qt.NoFocus)
@@ -368,7 +497,8 @@ class FitScroll(QScrollArea):
         return QSize(self.widget().sizeHint().width(), self.full_height())
 
     def minimumSizeHint(self):
-        return QSize(self.widget().minimumSizeHint().width(), min(self._least, self.full_height()))
+        h = self.full_height()
+        return QSize(self.widget().minimumSizeHint().width(), h if self.whole else min(px(self._least), h))
 
     def _check(self):
         h = self.full_height()
@@ -393,13 +523,23 @@ class NavButton(QAbstractButton):
         super().__init__()
         self.setText(text)
         self._icon = icon
-        self._ring = False
+        self._ring = self._short = False
         self.setCheckable(True)
         self.setAutoExclusive(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
+    def set_short(self, on):
+        """아이콘만 남긴다."""
+        if on != self._short:
+            self._short = on
+            self.setToolTip(self.text() if on else "")
+            self.updateGeometry()
+            self.update()
+
     def sizeHint(self):
+        if self._short:
+            return QSize(px(44), px(38))
         f = self.font()
         f.setBold(True)
         return QSize(px(42) + QFontMetrics(f).horizontalAdvance(self.text()) + px(14), px(38))
@@ -442,6 +582,8 @@ class NavButton(QAbstractButton):
         n = px(16)
         theme.paint_icon(p, self._icon, QRectF(px(14), (self.height() - n) / 2, n, n),
                          theme.c("accent_text" if on else "muted"))
+        if self._short:
+            return
         f = self.font()
         f.setBold(on)
         p.setFont(f)
@@ -449,8 +591,32 @@ class NavButton(QAbstractButton):
         p.drawText(QRectF(px(42), 0, self.width() - px(46), self.height()), Qt.AlignVCenter | Qt.AlignLeft, self.text())
 
 
+# ------------------------------------------------------------------ 누르면 창이 열리는 것이 섞인 단추들
+class TileKeys:
+    """나란히 놓인 단추에 섞어 쓰는 것: 방향키로는 옮겨 다니기만 하고 스페이스나 엔터로 누른다.
+    (Qt 는 하나를 고르는 단추면 방향키로 옮기면서 누르기까지 해서, 지나가기만 해도 창이 열린다)"""
+    opens = False                   # 이미 고른 것을 눌러도 창이 열린다
+
+    def keyPressEvent(self, ev):
+        if ev.key() in ARROWS:
+            (dx, dy), at, near = ARROWS[ev.key()], self.geometry().center(), {}
+            for b in self.parentWidget().findChildren(type(self)):
+                d = b.geometry().center() - at
+                ahead, aside = d.x() * dx + d.y() * dy, abs(d.x() * dy + d.y() * dx)
+                if ahead > aside and b.isEnabled() and not b.isHidden():
+                    near[ahead + aside] = b
+            if near:
+                near[min(near)].setFocus(Qt.TabFocusReason)
+            else:
+                ev.ignore()
+        elif ev.key() in (Qt.Key_Return, Qt.Key_Enter) and (self.opens or not self.isChecked()):
+            self.click()
+        else:                       # 이미 고른 것에서 친 엔터는 창의 기본 단추로 간다
+            super().keyPressEvent(ev)
+
+
 # ------------------------------------------------------------------ 적용 화면(내 화면·공유 화면) 고르기
-class ScopeCard(QAbstractButton):
+class ScopeCard(TileKeys, QAbstractButton):
     """작은 화면 두 개로 어느 쪽이 가려지는지 보여 주는 단추. mine·shared = 그 화면에서 가리는가."""
 
     def __init__(self, title, mine, shared):
@@ -467,7 +633,7 @@ class ScopeCard(QAbstractButton):
         return QSize(px(150), px(112))
 
     def minimumSizeHint(self):
-        return QSize(px(118), px(112))
+        return QSize(px(110), px(112))
 
     def enterEvent(self, ev):
         self.update()
@@ -539,6 +705,7 @@ class ToastBar(QFrame):
         self._bottom = bottom
         lay = QHBoxLayout(self)
         lay.setContentsMargins(px(16), px(7), px(8), px(7))
+        lay.setSpacing(px(6))
         self.text = label("", wrap=True)
         self.undo = button("되돌리기", on_click=lambda: (self.hide(), on_undo()))
         lay.addWidget(self.text, 1)
@@ -569,15 +736,16 @@ def screen_at_cursor():
 
 
 class OnScreen:
-    """창에 섞어 쓰는 것: 처음 크기·자리를 작업 영역에 맞추고, 화면이 바뀌어도 밖으로 나가지 않게 한다."""
+    """창에 섞어 쓰는 것: 처음 크기·자리를 작업 영역에 맞춘다(떠 있는 동안 화면이 바뀌는 것은 scale.Scaler 가 본다)."""
 
     def fit_to(self, w, h, near=None):
         """near(보이는 창)의 가운데나 마우스가 있는 화면에, 작업 영역의 90%를 넘지 않게."""
         c = near.frameGeometry().center() if near is not None and near.isVisible() else None
         scr = (QGuiApplication.screenAt(c) if c is not None else None) or screen_at_cursor()
-        av = scr.availableGeometry()
+        av, wish = scr.availableGeometry(), (w / theme.factor(), h / theme.factor())
         w, h = min(w, int(av.width() * 0.92)), min(h, int(av.height() * 0.9))
         self.resize(w, h)
+        self.wanted_size = (*wish, self.size())     # 화면이 작아서 줄였어도 비율을 낮추면 제 크기로(scale._Place)
         c = c or av.center()
         x = max(av.left(), min(c.x() - w // 2, av.right() - w + 1))
         y = max(av.top(), min(c.y() - h // 2, av.bottom() - h + 1))
@@ -594,19 +762,6 @@ class OnScreen:
         y = max(av.top(), min(fg.top(), av.bottom() - fg.height() + 1))
         if (x, y) != (fg.left(), fg.top()):
             self.move(x, y)
-
-    def watch_screens(self):
-        app = QGuiApplication.instance()
-        later = lambda *_: QTimer.singleShot(0, self.ensure_on_screen)      # noqa: E731
-
-        def hook(scr):
-            scr.availableGeometryChanged.connect(later)
-            scr.geometryChanged.connect(later)
-        for s in app.screens():
-            hook(s)
-        app.screenAdded.connect(hook)
-        app.screenRemoved.connect(later)
-        app.primaryScreenChanged.connect(later)
 
     def show_and_raise(self):
         if self.isMinimized():

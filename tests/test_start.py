@@ -1,0 +1,62 @@
+# -*- coding: utf-8 -*-
+"""켤 때 기다리는 시간을 줄이려고 미리 만들어 두거나 함께 하는 것들이 어긋나지 않는지 본다."""
+import copy
+import os
+import threading
+import time
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import sandbox  # noqa: E402,F401
+from PIL import Image, ImageChops                                   # noqa: E402
+from PySide6.QtWidgets import QApplication                          # noqa: E402
+
+from wincover import config, engine, iconart, ownicons              # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+
+
+class IconFileTest(unittest.TestCase):
+    def test_same_as_drawn(self):
+        """iconart 를 고치면 dev/make_icons.py 로 파일도 다시 만들어야 한다."""
+        for name, on in (("wincover.ico", True), ("wincover_off.ico", False)):
+            with Image.open(config.asset_path("assets/" + name)) as ico:
+                self.assertEqual(ico.info["sizes"], {(n, n) for n in (16, 20, 24, 32, 48, 64, 128, 256)})
+                for n, _ in sorted(ico.info["sizes"]):
+                    diff = ImageChops.difference(ico.ico.getimage((n, n)).convert("RGBA"), iconart.draw(n, on))
+                    self.assertIsNone(diff.getbbox(), (name, n))
+
+    def test_without_the_files(self):
+        ownicons.make_icon.cache_clear()
+        self.addCleanup(ownicons.make_icon.cache_clear)
+        with mock.patch.object(ownicons, "asset_path", lambda n: os.path.join(config.DATA_DIR, "없음", n)):
+            self.assertFalse(ownicons.make_icon(True).pixmap(16, 16).isNull())
+
+
+class LaunchTest(unittest.TestCase):
+    def setUp(self):
+        self.go, self.eng = threading.Event(), engine.Engine(copy.deepcopy(config.DEFAULTS))
+        self.addCleanup(self.go.set)
+
+        def run():
+            self.go.wait(5)
+            self.eng.ready.set()
+        self.eng.run = run
+
+    def test_does_not_wait(self):
+        t = time.perf_counter()
+        self.eng.launch()
+        self.assertLess(time.perf_counter() - t, 1)
+        self.assertFalse(self.eng.ready.is_set())
+        self.go.set()
+        self.assertTrue(self.eng.ready.wait(5))
+
+    def test_start_waits_until_ready(self):
+        threading.Timer(.2, self.go.set).start()
+        self.eng.start()
+        self.assertTrue(self.eng.ready.is_set())
+
+
+if __name__ == "__main__":
+    unittest.main()

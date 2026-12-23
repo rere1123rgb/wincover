@@ -8,11 +8,12 @@ from PySide6.QtGui import QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QDialog, QFrame, QHBoxLayout, QScrollArea, QSizePolicy,
                                QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import gui, theme
+from . import decoys, theme
+from .boss import screen_name
 from .controls import TAB_FOCUS, Box, OnScreen, Row, Switch, button, label
 from .settings_window import HotkeyRow
 from .theme import px
-from .widgets import MODE_DESC, MODE_SHORT, MODES, STYLE_KEYS, EffectTile, default_decoy
+from .widgets import MODE_DESC, MODE_SHORT, MODES, STYLE_KEYS, EffectTile
 
 USAGES = (
     ("share", "cast", "화면을 공유하거나 녹화할 때", "상대방 화면이나 영상에 보이지 않아요"),
@@ -21,8 +22,12 @@ USAGES = (
 )
 # 사용 목적별로 고를 수 있는 가림 효과(첫째가 기본)
 EFFECTS = {"share": ("solid", "blur"), "near": ("blur", "near", "decoy"), "both": ("blur", "solid", "near")}
-# 가림 효과를 바꿀 때 함께 맞추는 값(gui.BUILTIN_PRESETS 와 같은 값)
+# 가림 효과를 바꿀 때 함께 맞추는 값
 EFFECT_EXTRA = {"solid": {"opacity": 100}, "blur": {"strength": 55}, "near": {"strength": 60, "gray": True, "dim": 30}}
+
+# 이 창이 바꾸는 설정(이미 바꿔 둔 것이 있으면 열기 전에 알려 준다)
+KEYS = ("cover_mode", "strength", "opacity", "gray", "dim", "share_auto", "notify_cover", "spot_mouse", "idle_cover_sec",
+        "panic_hotkey", "use_gpu", "capture_blur", "capture_only_all", "hide_own_windows")
 
 
 class ChoiceCard(QAbstractButton):
@@ -123,7 +128,6 @@ class Wizard(QDialog, OnScreen):
         self._finished_ok = False
         self._filled = None             # 2쪽을 마지막으로 채운 사용 목적
         self.setWindowTitle("간단 설정")
-        self.setWindowIcon(gui.make_icon(True))
         root = QVBoxLayout(self)
         root.setContentsMargins(px(24), px(22), px(24), px(18))
         root.setSpacing(px(4))
@@ -160,11 +164,13 @@ class Wizard(QDialog, OnScreen):
     # ---- 크기: 내용에 맞추되 작업 영역 안에서만(넘치면 스크롤)
     def _need(self):
         w = self.width() - px(48)
+        for x in (self.title, self.sub):
+            x.ensurePolished()          # 아직 띄우기 전이면 글꼴이 정해지지 않았다
         lay = self.stack.currentWidget().widget().layout()
         lay.activate()
         inside = lay.totalHeightForWidth(w - px(4)) if lay.hasHeightForWidth() else lay.totalSizeHint().height()
         head = sum(x.heightForWidth(w) if x.hasHeightForWidth() else x.sizeHint().height()
-                   for x in (self.title, self.sub)) + self.layout().spacing() * 6
+                   for x in (self.title, self.sub)) + px(4) * 6
         return inside + head + px(60) + self.btn_next.sizeHint().height()
 
     def _fit_page(self):
@@ -177,6 +183,8 @@ class Wizard(QDialog, OnScreen):
                 self.move(self.x(), c.y() - self.frameGeometry().height() // 2)
                 self.ensure_on_screen()
 
+    rescaled = _fit_page
+
     def _page(self):
         host = QWidget()
         lay = QVBoxLayout(host)
@@ -184,7 +192,6 @@ class Wizard(QDialog, OnScreen):
         lay.setSpacing(px(10))
         sa = QScrollArea()
         sa.setWidgetResizable(True)
-        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         sa.setFrameShape(QFrame.NoFrame)
         sa.setWidget(host)
         self.stack.addWidget(sa)
@@ -248,19 +255,19 @@ class Wizard(QDialog, OnScreen):
         # 그 밖의 설정
         box = Box()
         lay.addWidget(box)
-        self.sw = {k: Switch(small=True) for k in ("share_auto", "notify_cover", "spot_mouse", "idle", "use_gpu")}
+        self.sw = {k: Switch(small=True) for k in ("share_auto", "notify_cover", "hide_own_windows", "spot_mouse", "idle", "use_gpu")}
         self.idle_min = QSpinBox()
         self.idle_min.setRange(1, 60)
         self.idle_min.setSuffix("분")
         self.idle_min.setAccessibleName("자리 비움으로 볼 시간")
         self.sw["idle"].toggled.connect(self.idle_min.setEnabled)
-        self.boss = HotkeyRow(self.core, "panic_hotkey", "모든 모니터를 바로 가려요. 한 번 더 누르면 풀려요.",
+        self.boss = HotkeyRow(self.core, "panic_hotkey", "누르면 %s이 떠요. 한 번 더 누르면 닫혀요." % screen_name(self.cfg["boss_style"]),
                               held=self.cfg.get("panic_hotkey", ""))
-        self.r_spot = Row("마우스 주변만 보기", self.sw["spot_mouse"])
         self.rows = {
             "share": [Row("방송·회의 중 자동 가리기", self.sw["share_auto"]),
-                      Row("Windows 알림 가리기", self.sw["notify_cover"], note="알림이 뜨는 화면 오른쪽 아래를 가려요.")],
-            "near": [self.r_spot,
+                      Row("Windows 알림 가리기", self.sw["notify_cover"], note="알림이 뜨는 화면 오른쪽 아래를 가려요."),
+                      Row("창가리기 창 숨기기", self.sw["hide_own_windows"], note="캡처·녹화·화면 공유에 보이지 않아요.")],
+            "near": [Row("마우스 주변만 보기", self.sw["spot_mouse"]),
                      Row("자리 비움 시 가리기", self.idle_min, self.sw["idle"],
                          note="마우스·키보드를 쓰지 않으면 가린 곳을 단색으로 바꿔요."), self.boss]}
         for r in self.rows["share"] + self.rows["near"] + [
@@ -281,6 +288,7 @@ class Wizard(QDialog, OnScreen):
         self.tiles[cur if self.reopen else keys[0]].setChecked(True)
         for k in ("share_auto", "notify_cover", "spot_mouse"):
             self.sw[k].setChecked(self.reopen and bool(cfg[k]))
+        self.sw["hide_own_windows"].setChecked(not self.reopen or bool(cfg["hide_own_windows"]))
         sec = int(cfg.get("idle_cover_sec", 0)) if self.reopen else 0
         self.sw["idle"].setChecked(sec > 0)
         self.idle_min.setValue(max(1, min(60, round(sec / 60))))
@@ -296,7 +304,6 @@ class Wizard(QDialog, OnScreen):
         mode = self.effect()
         self.mode_note.setText(MODE_DESC.get(mode, ""))
         self.mode_note.setVisible(mode in MODE_DESC)
-        self.r_spot.set_note("이걸 켜야 원래 내용을 볼 수 있어요." if mode == "decoy" else "")
         self._fit_page()
 
     # ---- 값 모으기
@@ -309,10 +316,11 @@ class Wizard(QDialog, OnScreen):
         if mode != cfg.get("cover_mode"):               # 효과를 바꿀 때만 그 효과의 알맞은 세기 등을 함께 맞춘다
             ch.update(EFFECT_EXTRA.get(mode, {}))
         if mode == "decoy" and not (cfg.get("decoy_image") or cfg.get("decoy_exe")):
-            ch["decoy_image"] = default_decoy()
+            ch["decoy_image"] = decoys.DEFAULT
         if u in ("share", "both"):
             ch["share_auto"] = self.sw["share_auto"].isChecked()
             ch["notify_cover"] = self.sw["notify_cover"].isChecked()
+            ch["hide_own_windows"] = self.sw["hide_own_windows"].isChecked()
         if u in ("near", "both"):
             ch["spot_mouse"] = self.sw["spot_mouse"].isChecked()
             old = int(cfg.get("idle_cover_sec", 0))

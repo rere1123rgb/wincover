@@ -7,9 +7,14 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import sandbox  # noqa: E402,F401
-from PySide6.QtWidgets import QApplication, QPushButton, QScrollArea   # noqa: E402
+from PySide6.QtCore import QEvent, QObject, Qt                      # noqa: E402
+from PySide6.QtTest import QTest                                    # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QPushButton, QScrollArea, QWidget   # noqa: E402
 
-from wincover import config, gui, settings_window, updater          # noqa: E402
+from wincover import config, gui, settings_window, theme, updater, widgets      # noqa: E402
+from wincover.lab import LabWindow                                  # noqa: E402
+from wincover.widgets import RegionDialog, StyleDialog              # noqa: E402
+from wincover.wizard import Wizard                                  # noqa: E402
 from test_undo import FakeEngine, panel, window                     # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -24,13 +29,56 @@ class WindowsTest(unittest.TestCase):
         self.eng = FakeEngine()
         self.core = gui.Core(self.cfg, self.eng, updater=mock.Mock())
         self.win = gui.MainWindow(self.core)
-        self.addCleanup(self.win.close)
+        self.addCleanup(self.drop_all)
+
+    @staticmethod
+    def drop_all():
+        """창을 남겨 두면 앱 전체를 다시 칠하는 시험이 한참 걸린다."""
+        for w in app.topLevelWidgets():
+            if w.parent() is None:
+                w.close()
+                w.deleteLater()
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
 
     def settings(self, page="general"):
         self.win.show_settings(page)
         s = self.win._settings
         self.addCleanup(s.close)
         return s
+
+    def test_no_part_of_a_window_shows_up_alone(self):
+        """창의 부품이 어디에도 안 들어간 채로 보이면 작은 창이 번쩍인다."""
+        alone = []
+
+        class Watch(QObject):
+            def eventFilter(self, w, ev):
+                if ev.type() == QEvent.Show and isinstance(w, QWidget) and w.isWindow() \
+                        and not isinstance(w, (QDialog, QMenu, gui.MainWindow, settings_window.SettingsWindow, LabWindow)):
+                    alone.append(type(w).__name__)
+                return False
+        watch = Watch()
+        app.installEventFilter(watch)
+        self.addCleanup(app.removeEventFilter, watch)
+        self.win.show()
+        self.eng.rows = {1: window(1, "메모장 - notepad.exe"), 2: panel(2, "영역 1", (0, 0, 300, 200)),
+                         3: dict(panel(3, "모니터 2", (0, 0, 1920, 1080)), full_monitor=True)}
+        self.core.changed.emit()
+        s = self.settings()
+        for key, _name, _icon in s.PAGES:
+            s.show_page(key)
+            app.processEvents()
+        windows = [Wizard(self.core), RegionDialog(self.core), LabWindow(self.core)]
+        for u in ("share", "near", "both"):
+            windows[0].cards[u].click()
+            windows[0]._next()
+            windows[0]._go(0)
+        for t in (None, 1, 2, 3):
+            windows.append(StyleDialog(self.core, t))
+        for w in windows:
+            w.show()
+            app.processEvents()
+            w.close()
+        self.assertEqual(alone, [])
 
     # ---- 메인 창
     def test_rows_follow_targets(self):
@@ -42,8 +90,8 @@ class WindowsTest(unittest.TestCase):
         self.assertTrue(self.win.empty.isHidden())
         rows = self.win._rows
         self.assertEqual(sorted(rows), [1, 2, 3])
-        self.assertIsNone(rows[1].btn_fix)                  # 창에는 [고정]이 없고, 가림판에는 있다
-        self.assertIsNotNone(rows[2].btn_fix)
+        self.assertIsNone(rows[1].btn_adjust)               # 창에는 [위치·크기 조절]이 없고, 영역에는 있다
+        self.assertIsNotNone(rows[2].btn_adjust)
         self.assertIsNone(rows[3].btn_lock)
         rows[2].cb.click()
         self.assertIn(("enable", 2, False), self.eng.posts)
@@ -71,13 +119,153 @@ class WindowsTest(unittest.TestCase):
         self.core.changed.emit()
         self.assertTrue(self.win._rows[3].hint.isHidden())
 
+    def test_row_icons_follow_the_theme(self):
+        """영역·모니터의 아이콘은 칸의 색으로 그려 둔 그림이다. 어둡게로 바뀌면 목록을 다시 읽기 전에도 따라간다."""
+        self.addCleanup(theme.apply, False)
+        theme.apply(False)
+        self.eng.rows = {2: panel(2, "영역 1", (0, 0, 300, 200)),
+                         3: dict(panel(3, "모니터 2", (0, 0, 1920, 1080)), full_monitor=True)}
+        self.core.changed.emit()
+
+        def tiles():
+            return [r.ic.pixmap().toImage().pixelColor(r.ic.width() // 2, 2).name() for r in self.win._rows.values()]
+        for dark in (True, False):
+            theme.apply(dark)
+            self.assertEqual(tiles(), [theme.c("soft").name()] * 2)
+
+    def test_ctrl_z(self):
+        """메인 창과 설정 창에서 Ctrl+Z 로 되돌린다."""
+        self.eng.rows = {3: panel(3, "영역 1", (0, 0, 300, 200))}
+        self.win.show()
+        for w in (self.win, self.settings()):
+            w.activateWindow()
+            app.processEvents()
+            self.core.remove(3)
+            self.assertEqual(self.eng.rows, {})
+            QTest.keyClick(w, Qt.Key_Z, Qt.ControlModifier)
+            self.assertEqual(list(self.eng.rows), [3])
+
+    # ---- 영역의 크기와 위치
+    def test_region_fields_follow_the_region(self):
+        """창을 열어 둔 채 영역을 끌어서 옮길 수 있다. 칸 하나를 고치면 그것만 바뀐다."""
+        def put(*rect):
+            self.eng.rows[-1]["rect"] = rect
+            self.core.changed.emit()
+
+        def shown():
+            return [b.value() for b in d.pos + d.size]
+
+        def sent():
+            return next(list(p[2]) for p in reversed(self.eng.posts) if p[0] == "rect")
+        self.eng.rows = {-1: panel(-1, "영역 1", (300, 200, 400, 250))}
+        d = StyleDialog(self.core, -1)
+        d.show()
+        d.activateWindow()
+        app.processEvents()
+        left, wide = d.pos[0], d.size[0]
+        left.setFocus()
+        left.selectAll()
+        put(900, 500, 400, 250)
+        self.assertEqual((shown(), left.lineEdit().selectedText()), ([900, 500, 400, 250], "900"))
+        wide.setFocus()
+        wide.selectAll()
+        QTest.keyClicks(wide, "45")                         # 치는 중인 칸은 두고 나머지만 따라간다
+        put(910, 510, 420, 260)
+        self.assertEqual((shown()[:2], shown()[3], wide.lineEdit().text()), ([910, 510], 260, "45"))
+        self.eng.busy = True                                # 보낸 값이 아직 영역에 닿지 않는다
+        QTest.keyClicks(wide, "0")
+        QTest.keyClick(wide, Qt.Key_Return)
+        self.assertEqual(sent(), [910, 510, 450, 260])
+        d.size[1].setValue(300)                             # 앞의 것이 영역에 닿기 전에 또 고친다
+        self.assertEqual(sent(), [910, 510, 450, 300])
+        put(910, 510, 450, 300)
+        d._late.stop()
+        put(50, 60, 450, 300)
+        d.size[1].setValue(320)
+        self.assertEqual(sent(), [50, 60, 450, 320])
+        d._late.timeout.emit()                              # 영역이 받아들이지 않은 값은 원래대로
+        self.assertEqual(shown(), [50, 60, 450, 300])
+        d.reject()
+
     def test_effect_and_strength(self):
         self.win.effect.tiles["mosaic"].click()
         self.assertEqual(self.cfg["cover_mode"], "mosaic")
         self.win.effect.tiles["decoy"].click()
-        self.assertTrue(os.path.isfile(self.cfg["decoy_image"]))
+        self.assertEqual(self.cfg["decoy_image"], "excel")
         self.core.set_value("cover_mode", "solid")
         self.assertTrue(self.win.effect.tiles["solid"].isChecked())
+
+    def test_decoy_gallery(self):
+        cur = {"decoy_image": r"D:\old\assets\decoys\chrome.png", "decoy_name": "내 문서"}
+        d = widgets.DecoyPickerDialog(cur, self.win)
+        self.assertEqual((d.gallery.key, d.name.text(), d.name_line.isHidden()), ("browser", "내 문서", False))
+        d.gallery.tiles["update"].click()
+        self.assertTrue(d.name_line.isHidden())             # 업데이트 화면에는 제목 줄이 없다
+        self.assertIn("모니터 전체", d.note.text())
+        d.gallery.tiles["word"].click()
+        d.name.setText("  주간   보고 ")
+        d._ok()
+        self.assertEqual(d.chosen, {"decoy_image": "word", "decoy_exe": "", "decoy_title": "", "decoy_name": "주간 보고"})
+
+    def test_decoy_gallery_program_and_file(self):
+        d = widgets.DecoyPickerDialog({"decoy_image": "excel"}, self.win)
+        with mock.patch.object(widgets.ProgramPickerDialog, "exec", lambda s: False):
+            d.gallery.tiles["program"].click()
+        self.assertEqual(d.gallery.key, "excel")            # 고르다 그만두면 원래 것으로
+        self.assertTrue(d.gallery.tiles["excel"].isChecked())
+
+        def choose(dlg):
+            dlg.chosen = {"exe": "calc.exe", "title": ""}
+            return True
+        with mock.patch.object(widgets.ProgramPickerDialog, "exec", choose):
+            d.gallery.tiles["program"].click()
+        self.assertEqual((d.gallery.key, d.gallery.tiles["program"].text()), ("program", "Calc"))
+        with mock.patch.object(widgets.QFileDialog, "getOpenFileName", lambda *a: (r"C:\x\화면.png", "")):
+            d.gallery.tiles["file"].click()
+        self.assertEqual((d.gallery.key, d.gallery.tiles["file"].text(), d._v["decoy_exe"]), ("file", "화면", ""))
+        self.assertEqual(d.gallery.tiles["program"].text(), d.PROGRAM)
+
+    def test_arrow_keys_only_move(self):
+        """방향키로 지나가기만 해서는 아무것도 바뀌거나 열리지 않는다. 스페이스와 엔터로 누른다."""
+        d = widgets.DecoyPickerDialog({"decoy_image": "excel"}, self.win)
+        d.show()
+        d.activateWindow()
+        app.processEvents()
+        g, opened = d.gallery, []
+        g.tiles["excel"].setFocus()
+        with mock.patch.object(widgets.ProgramPickerDialog, "exec", lambda _s: opened.append("program")), \
+                mock.patch.object(widgets.QFileDialog, "getOpenFileName", lambda *_a: (opened.append("file"), ("", ""))[1]):
+            for key, name in ((Qt.Key_Down, "vscode"), (Qt.Key_Right, "update"), (Qt.Key_Right, "program"),
+                              (Qt.Key_Right, "file"), (Qt.Key_Right, "file"), (Qt.Key_Left, "program"), (Qt.Key_Up, "notepad")):
+                QTest.keyClick(app.focusWidget(), key)
+                self.assertEqual((app.focusWidget(), g.key, opened), (g.tiles[name], "excel", []), name)
+            for name in ("program", "file"):
+                g.tiles[name].setFocus()
+                for key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+                    QTest.keyClick(g.tiles[name], key)
+                self.assertEqual((opened, g.key, d.isVisible()), ([name] * 3, "excel", True))
+                opened.clear()
+        g.tiles["word"].setFocus()
+        QTest.keyClick(g.tiles["word"], Qt.Key_Return)      # 엔터로 고르고, 한 번 더 치면 [선택]
+        self.assertEqual((g.key, d.chosen), ("word", None))
+        QTest.keyClick(g.tiles["word"], Qt.Key_Return)
+        self.assertEqual(d.chosen["decoy_image"], "word")
+
+    def test_arrow_keys_do_not_ask(self):
+        """'공유 화면만'은 눌러야 묻는다."""
+        s = self.settings()
+        s.activateWindow()
+        app.processEvents()
+        s.scopes["both"].setFocus()
+        cards = sorted(s.scopes.values(), key=lambda c: c.x())
+        with mock.patch.object(settings_window, "confirm_capture_only", return_value=False) as ask:
+            for key in [Qt.Key_Left] * 2 + [Qt.Key_Right] * 2:
+                QTest.keyClick(app.focusWidget(), key)
+                self.assertIn(app.focusWidget(), cards)
+            self.assertEqual((app.focusWidget(), self.core.scope(), ask.call_count), (cards[-1], "both", 0))
+            s.scopes["share"].setFocus()
+            QTest.keyClick(s.scopes["share"], Qt.Key_Return)
+            self.assertEqual(ask.call_count, 1)
 
     # ---- 새 버전 알림
     def test_new_version_waits_for_the_first_run_setup(self):
@@ -144,19 +332,18 @@ class WindowsTest(unittest.TestCase):
             self.assertEqual(sw.isChecked(), self.cfg[key], key)
 
     def test_share_only_asks_first(self):
-        with mock.patch.object(gui.inject, "available", lambda: True):
-            s = self.settings()
-            for yes in (False, True):
-                with mock.patch.object(settings_window, "confirm_capture_only", return_value=yes) as ask:
-                    s.scopes["share"].click()
-                ask.assert_called_once()
-                now = "share" if yes else "both"
-                self.assertEqual(self.core.scope(), now)
-                self.assertEqual([k for k, c in s.scopes.items() if c.isChecked()], [now])
-            with mock.patch.object(settings_window, "confirm_capture_only") as ask:
-                s.scopes["mine"].click()
-            ask.assert_not_called()
-            self.assertEqual(self.core.scope(), "mine")
+        s = self.settings()
+        for yes in (False, True):
+            with mock.patch.object(settings_window, "confirm_capture_only", return_value=yes) as ask:
+                s.scopes["share"].click()
+            ask.assert_called_once()
+            now = "share" if yes else "both"
+            self.assertEqual(self.core.scope(), now)
+            self.assertEqual([k for k, c in s.scopes.items() if c.isChecked()], [now])
+        with mock.patch.object(settings_window, "confirm_capture_only") as ask:
+            s.scopes["mine"].click()
+        ask.assert_not_called()
+        self.assertEqual(self.core.scope(), "mine")
 
     def test_idle_time(self):
         s = self.settings("auto")
@@ -180,6 +367,20 @@ class WindowsTest(unittest.TestCase):
         self.assertEqual(self.cfg["title_keywords"], [])
         self.assertIn("‘인터넷뱅킹’을 목록에서 뺐어요", (s.toast.text.text(), self.win.toast.text.text()))
         self.assertTrue(self.core.undo())                   # 목록에서 뺀 것도 되돌릴 수 있다
+        self.assertEqual(self.cfg["title_keywords"], ["인터넷뱅킹"])
+
+    def test_long_keyword_fits_the_page(self):
+        s = self.settings("auto")
+        s.resize(s.minimumSize())
+        page, long = s.stack.currentWidget(), "아주 긴 창 제목 <b>&" * 9
+        for words in ([], [long, "인터넷뱅킹"]):
+            self.core.set_value("title_keywords", words)
+            app.processEvents()
+            self.assertEqual(page.horizontalScrollBar().maximum(), 0)
+        a, b = s.kw_chips.findChildren(QPushButton)
+        self.assertTrue(a.text().endswith("…  ×") and b.text() == "인터넷뱅킹  ×")
+        self.assertEqual((a.toolTip(), b.toolTip()), (settings_window.rich_tip(long), "빼기"))
+        a.click()
         self.assertEqual(self.cfg["title_keywords"], ["인터넷뱅킹"])
 
     def test_chip_for_programs_with_the_same_name(self):
@@ -216,13 +417,12 @@ class WindowsTest(unittest.TestCase):
     # ---- 잠깐 보기: 연 내용이 누구에게 보이는지
     def test_peek_note(self):
         s = self.settings("peek")
-        for scope, compat, found, want in (("both", False, False, "나에게만"), ("mine", False, False, ""), ("share", False, False, "이미 그대로"),
+        for scope, compat, found, want in (("both", False, False, "나에게만"), ("mine", False, False, ""), ("share", False, False, "늘 그대로"),
                                            ("both", True, False, "호환 모드"), ("mine", True, True, "호환 모드"), ("both", False, True, "원격 접속 중에는")):
             self.cfg.update(remote_view=compat)
             self.eng.remote_on = found
-            with mock.patch.object(self.core, "capture_only_available", lambda: True):
-                self.core.set_scope(scope)
-                self.core.changed.emit()
+            self.core.set_scope(scope)
+            self.core.changed.emit()
             self.assertEqual(s.peek_note.isHidden(), not want, (scope, compat, found))
             self.assertIn(want, s.peek_note.text())
 

@@ -74,6 +74,13 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(self.check(discord, now=10), "")
         self.assertEqual(self.check(discord, now=14), "")
 
+    def test_sound_that_just_began(self):
+        """막 나기 시작한 소리는 통화인지 아직 모른다. 프로그램을 껐다 켜면 처음부터 다시 듣는다."""
+        discord, seen, self.sound = ("discord.exe", 7, 4), [], {7}
+        for t, procs in ((0, [discord]), (4, [discord]), (6, []), (8, [discord]), (14, [discord])):
+            seen.append((self.check(*procs, now=t), self.w.unsure))
+        self.assertEqual(seen, [("", True), ("", True), ("", False), ("", True), ("discord.exe", True)])
+
     def test_browser_sound_is_not_a_call(self):
         self.sound = {7}
         self.assertEqual([self.check(("chrome.exe", 7, 4), now=t) for t in (0, 4, 8, 12)], [""] * 4)
@@ -161,6 +168,26 @@ class SharingTest(EngineCase):
         self.e._ready = True
         self.e._scan_share_apps()
         self.assertTrue(b.enabled)
+
+
+    def test_covered_until_the_first_answer(self):
+        """막 켜서 회의 중인지 아직 모르면, 끄라고 해도 가리던 것은 첫 대답을 들을 때까지 가린다."""
+        self.e._ready = True
+        for app in ("", "obs64.exe"):
+            a = self.e.overlays[-1] = eng.Overlay(-1, "영역 1", "panel", (0, 0, 9, 9))
+            a.enabled = True
+            self.e._share_now = None
+            self.e._set_up(a, {"enabled": False})
+            self.e._scan_share_apps()
+            self.assertTrue(a.enabled)
+            self.e._share_now = app
+            self.e._scan_share_apps()
+            self.assertEqual((a.enabled, self.e.sharing, len(self.fired)), (bool(app), bool(app), bool(app)))      # 회의가 없었으면 조용히 끈다
+        self.end()
+        self.assertFalse(a.enabled)
+        a.enabled, self.e._share_now = True, ""
+        self.e._set_up(a, {"enabled": False})           # 회의가 없는 것을 알면 바로 끈다
+        self.assertFalse(a.enabled)
 
 
 class WindowHotkeyTest(EngineCase):

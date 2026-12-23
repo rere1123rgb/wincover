@@ -121,7 +121,7 @@ class ResetTest(CoreCase):
     def test_presets_only_when_asked(self):
         self.answer(check=True)
         self.core.reset_settings()
-        self.assertEqual(self.core.cfg["presets"], {})
+        self.assertEqual(self.core.cfg["presets"], config.START_PRESETS)
         self.core.undo()
         self.assertEqual(list(self.core.cfg["presets"]), ["회의용"])
 
@@ -164,8 +164,7 @@ class ImportTest(CoreCase):
         self.answer()
         with io.open(self.path, "w", encoding="utf-8") as f:
             json.dump(dict(config.DEFAULTS, capture_only_all=True, strength=11), f)
-        with mock.patch.object(self.core, "capture_only_available", lambda: True), \
-                mock.patch.object(gui, "confirm_capture_only", return_value=False) as sure:
+        with mock.patch.object(gui, "confirm_capture_only", return_value=False) as sure:
             self.assertFalse(self.core.import_settings(self.path))
             self.assertEqual((sure.call_count, self.core.cfg["strength"]), (1, 77))
             sure.return_value = True

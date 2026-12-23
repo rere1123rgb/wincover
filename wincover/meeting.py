@@ -9,8 +9,9 @@
 import ctypes
 import ctypes.wintypes as wt
 import time
-import uuid
 import winreg
+
+from .sound import sounding_pids
 
 NAMES = {
     "obs64.exe": "OBS", "obs32.exe": "OBS", "prismlivestudio.exe": "프리즘", "streamlabs obs.exe": "Streamlabs",
@@ -126,74 +127,6 @@ def process_keys(pid):
         _k32.CloseHandle(h)
 
 
-# ------------------------------------------------- 소리를 내고 있는 프로그램(Core Audio)
-class _GUID(ctypes.Structure):
-    _fields_ = [("b", ctypes.c_ubyte * 16)]
-
-
-def _guid(s):
-    return _GUID.from_buffer_copy(uuid.UUID(s).bytes_le)
-
-
-_P, _PP = ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
-_ENUMERATOR = _guid("BCDE0395-E52F-467C-8E3D-C4579291692E")
-_I_ENUMERATOR = _guid("A95664D2-9614-4F35-A746-DE8DB63617E6")
-_I_MANAGER = _guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
-_I_CONTROL2 = _guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
-
-
-def _call(p, index, *args, types=()):
-    table = ctypes.cast(ctypes.cast(p, _PP)[0], _PP)
-    r = ctypes.WINFUNCTYPE(ctypes.c_long, _P, *types)(table[index])(p, *args)
-    if r < 0:
-        raise OSError("audio 0x%08x" % (r & 0xFFFFFFFF))
-
-
-def sounding_pids():
-    """스피커로 소리를 내고 있는 프로세스 번호들. 소리 장치가 없거나 읽지 못하면 빈 집합."""
-    out, held = set(), []
-
-    def ask(p, index, *args, types=()):
-        """인터페이스 하나를 돌려받는 호출. 다 쓰면 아래에서 한꺼번에 놓는다."""
-        q = _P()
-        _call(p, index, *args, ctypes.byref(q), types=tuple(types) + (_PP,))
-        held.append(q)
-        return q
-
-    def number(p, index, kind):
-        v = kind()
-        _call(p, index, ctypes.byref(v), types=(ctypes.POINTER(kind),))
-        return v.value
-
-    try:
-        en = _P()
-        if ctypes.OleDLL("ole32").CoCreateInstance(ctypes.byref(_ENUMERATOR), None, 23,
-                                                   ctypes.byref(_I_ENUMERATOR), ctypes.byref(en)) < 0:
-            return out
-        held.append(en)
-        devices = ask(en, 3, 0, 1, types=(ctypes.c_int, wt.DWORD))              # 켜져 있는 스피커들
-        for i in range(number(devices, 3, wt.UINT)):
-            try:
-                dev = ask(devices, 4, i, types=(wt.UINT,))
-                manager = ask(dev, 3, ctypes.byref(_I_MANAGER), 23, None,
-                              types=(ctypes.POINTER(_GUID), wt.DWORD, _P))
-                sessions = ask(manager, 5)
-                for j in range(number(sessions, 3, ctypes.c_int)):
-                    s = ask(sessions, 4, j, types=(ctypes.c_int,))
-                    if number(s, 3, ctypes.c_int) == 1:                         # 소리가 나가는 중
-                        s2 = ask(s, 0, ctypes.byref(_I_CONTROL2), types=(ctypes.POINTER(_GUID),))
-                        out.add(number(s2, 14, wt.DWORD))
-            except OSError:         # 막 뽑힌 장치 등: 나머지는 계속 본다
-                continue
-    except OSError:
-        pass
-    finally:
-        for p in reversed(held):
-            if p:
-                ctypes.WINFUNCTYPE(ctypes.c_ulong, _P)(ctypes.cast(ctypes.cast(p, _PP)[0], _PP)[2])(p)
-    return out
-
-
 class Watcher:
     """1초쯤마다 check() 를 부른다. 한 스레드에서만 쓰고, 끝나면 close()."""
 
@@ -210,6 +143,11 @@ class Watcher:
             ctypes.WinDLL("ole32").CoUninitialize()
             self._com = False
 
+    @property
+    def unsure(self):
+        """통화일 수도 알림음일 수도 있는 소리가 막 나기 시작했는가(더 이어져야 안다)."""
+        return bool(self._sound)
+
     def check(self, apps, procs, now=None):
         """지금 방송·회의에 쓰이고 있는 프로그램(apps 중 하나)의 실행 파일 이름. 없으면 ''."""
         now = time.monotonic() if now is None else now
@@ -218,12 +156,10 @@ class Watcher:
             if a in running and not is_talk(a):
                 return a
         owner = owners(apps, procs)
-        if not owner:
-            return ""
         for exe, pid, _ in procs:
             if exe in ONLY_IN_MEETING and pid in owner:
                 return owner[pid]
-        users = device_users()
+        users = device_users() if owner else {}
         if users:
             for pid, app in owner.items():
                 keys, born = process_keys(pid)
@@ -231,7 +167,9 @@ class Watcher:
                 if any(users.get(k, -1) >= born for k in keys):
                     return app
         callers = {p: a for p, a in owner.items() if a not in BROWSERS}         # 브라우저 소리는 보통 동영상이다
-        if callers and now - self._heard >= SOUND_EVERY:
+        if not callers:
+            self._sound = {}
+        elif now - self._heard >= SOUND_EVERY:
             self._heard = now
             self._sound = {callers[p]: self._sound.get(callers[p], now) for p in sounding_pids() if p in callers}
         for a, since in sorted(self._sound.items()):

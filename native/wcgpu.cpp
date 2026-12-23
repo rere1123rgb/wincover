@@ -445,7 +445,7 @@ struct Cover : std::enable_shared_from_this<Cover> {
         trace("frame: rendered");
         f.Close();
         // The pool only ever grows. A window coming back from the taskbar first sends a picture of its minimized
-        // size; shrinking the pool for that cut off the next, real one, and a still window never sent another.
+        // size; shrinking the pool for that would cut off the next, real one, and a still window sends no other.
         if (cs.Width > pool_size.Width || cs.Height > pool_size.Height) {
             auto grow = [](int now, int want) { return want > now ? std::min(16384, want + want / 4) : now; };   // room for a window being dragged larger
             pool_size = {grow(pool_size.Width, cs.Width), grow(pool_size.Height, cs.Height)};
@@ -491,7 +491,7 @@ struct Cover : std::enable_shared_from_this<Cover> {
     }
 
     // Stops a pool and session on a throwaway thread. GraphicsCaptureSession::Close() can block for a long time when
-    // the target window is being destroyed (seen when called from a WinEvent callback on EVENT_OBJECT_DESTROY), and
+    // the target window is being destroyed (for example in a WinEvent callback on EVENT_OBJECT_DESTROY), and
     // the caller is the engine's UI thread.
     static void drop(wgc::GraphicsCaptureItem it, wgc::Direct3D11CaptureFramePool pl, wgc::GraphicsCaptureSession ss) {
         g_closing++;

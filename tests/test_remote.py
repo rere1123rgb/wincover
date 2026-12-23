@@ -80,10 +80,12 @@ class InCaptureTest(unittest.TestCase):
 
     def test_share_only_cover_is_in_capture(self):
         e = self.engine(capture_blur=False, capture_only_all=True)
-        self.assertTrue(e._in_capture(self.cover(capture_only=True, aff_applied=True)))
-        # 아직 못 뺐거나 뺄 수 없는 창, 가림판도 공유 화면에서는 가려야 한다
-        for c in (self.cover(capture_only=True), self.cover(), self.cover(kind="panel")):
-            self.assertTrue(e._in_capture(c) and e.window_mode)
+        for c in (self.cover(), self.cover(kind="panel"), self.cover(full_monitor=True)):
+            self.assertTrue(e._in_capture(c) and e.window_mode and e._only_shared(c))
+        # 보스 키와 자리 비움은 내 화면을 가리려고 쓰는 것이다
+        self.assertFalse(e._only_shared(self.cover(full_monitor=True, special="panic")))
+        e.idle = True
+        self.assertFalse(e._only_shared(self.cover()))
 
     def test_gpu_is_not_given_effects_it_cannot_draw(self):
         e = self.engine(cover_mode="solid")
@@ -122,23 +124,25 @@ class InCaptureTest(unittest.TestCase):
         for mode in ("decoy", "solid", "image", "blur", "mosaic", "near"):
             e.cfg["cover_mode"] = mode
             self.assertTrue(e._want_gpu(o, e._st(o)) and e._spot_on(o), mode)
-        for only in (self.cover(capture_only=True), self.cover(aff_applied=True)):
-            self.assertFalse(e._spot_on(only) or e._want_gpu(only, e._st(only)))
-            self.assertEqual(e._spots(only, (-9999, -9999, 99999, 99999)), [])
+        e.cfg["capture_only_all"] = True                            # 나에게는 이미 모두 보인다
+        self.assertFalse(e._spot_on(o))
+        self.assertEqual(e._spots(o, (-9999, -9999, 99999, 99999)), [])
+        e.cfg["capture_only_all"] = False
         e.idle = True
         self.assertFalse(e._spot_on(o) or e._want_gpu(o, e._st(o)))
 
     def test_picture_is_redrawn_only_when_it_changes(self):
         e = self.engine(cover_mode="solid", color="#102030", cover_text="비공개")
-        key, paint = e._flat(e._st(self.cover()), 60, 40)
+        o, at = self.cover(), (0, 0, 60, 40)
+        key, paint = e._flat(o, e._st(o), at)
         d = eng.Dib(60, 40)
         self.addCleanup(d.free)
         paint(d)
         self.assertEqual(bytes(d.buffer())[:3], b"\x30\x20\x10")     # BGR
-        self.assertEqual(e._flat(e._st(self.cover()), 60, 40)[0], key)
+        self.assertEqual(e._flat(o, e._st(o), at)[0], key)
         e.cfg["cover_text"] = "회의 중"
-        self.assertNotEqual(e._flat(e._st(self.cover()), 60, 40)[0], key)
-        self.assertNotEqual(e._flat(e._st(self.cover()), 61, 40)[0], key)
+        self.assertNotEqual(e._flat(o, e._st(o), at)[0], key)
+        self.assertNotEqual(e._flat(o, e._st(o), (0, 0, 61, 40))[0], key)
 
     def test_reason_for_an_unreadable_window(self):
         e = self.engine(cover_mode="decoy", spot_mouse=True)
