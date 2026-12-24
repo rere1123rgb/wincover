@@ -104,7 +104,7 @@ class WindowsTest(Case):
         for w in (m.open_effect(), m.open_presets(), m.open_picker(), m.open_lab(), m.open_preview(), m.open_update(None)):
             out.append(w)
         m.open_style(1)
-        out.append(m._style_dlgs[1])
+        out.append(m._style_dlgs[core.target(1)["uid"]])
         out += [Wizard(core, None, first_run=True), widgets.RegionDialog(core, m), widgets.DecoyPickerDialog({}, m),
                 ShareAppsDialog(core, m), widgets.ProgramPickerDialog(m, title="항상 가릴 프로그램 추가"), CalibDialog(core, m),
                 gui.TargetApplyDialog(core, core.targets(), m), QColorDialog(m)]

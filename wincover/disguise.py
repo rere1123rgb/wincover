@@ -108,10 +108,10 @@ def title(text):
     return text if name() else text + " "           # 표시 이름으로 끝나는 제목에는 아무것도 붙지 않는다
 
 
-def tooltip(n, more=""):
+def tooltip(n, on, more=""):
     """트레이 도움말(n = 가리는 중인 곳의 수). 이름을 감추면 수만 붙인다."""
     if not hidden():
-        return "%s - %s%s" % (APP_NAME, "%d곳 가리는 중" % n if n else "꺼짐", more)
+        return "%s - %s%s" % (APP_NAME, "%d곳 가리는 중" % n if n else "켜짐" if on else "꺼짐", more)
     return " · ".join(x for x in (name(), str(n) if n else "") if x)
 
 

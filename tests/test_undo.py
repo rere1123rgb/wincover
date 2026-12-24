@@ -18,6 +18,7 @@ class FakeEngine:
     panic = busy = False            # busy = 명령을 쌓아 두기만 한다(catch_up 까지)
     _swap, _note, _revert, _let_go = (getattr(eng.Engine, k) for k in ("_swap", "_note", "_revert", "_let_go"))
     _scan_share_apps = _scan_auto_apps = sync_all = lambda self: None
+    closed = {}                     # 닫힌 창도 rows 에 함께 둔다
 
     def __init__(self):
         self.rows = {}
@@ -66,6 +67,12 @@ class FakeEngine:
     def _ruled(self, i):
         return False
 
+    def _find(self, i):
+        return self.rows.get(i)
+
+    def keeps(self, t):
+        return bool((t.get("trace") or {}).get("marks"))
+
     def _remove(self, i, notify=True):
         self.steps.append(("out", i))
         self.rows.pop(i, None)
@@ -78,8 +85,14 @@ class FakeEngine:
 
     def _restore(self, r, at=None):
         win, mon = r["kind"] == "window", gui.is_monitor(r)
-        if win and r.get("who") not in (None, eng.window_who(r["id"])):
-            return None
+        if win and not eng.window_open(r):
+            if not self.keeps(r):
+                return None
+            uid = r.get("uid") or next(UIDS)
+            self.steps.append(("in", uid << 40))
+            self.rows[uid << 40] = dict(dict(capture_ok=True, enabled=True, locked=True, style=None, special=None, rect=None, was=False), **dict(
+                r, id=uid << 40, uid=uid, closed=True, first="", label=r.get("label") or ""))
+            return uid << 40
         i = at or next((k for k, t in self.rows.items() if (k == r["id"] if win else mon and gui.is_monitor(t) and eng.same_monitor(
             r["monitor_id"], r["monitor_dev"], t["monitor_id"], t["monitor_dev"]))), None)
         how = dict(label=r.get("label") or (None if win else "이름 없음"), enabled=r.get("enabled", True), locked=bool(r.get("locked")),
@@ -108,7 +121,8 @@ class FakeEngine:
         return self.state
 
     def any_on(self):
-        return True
+        own = self._own_rows()
+        return any(r["enabled"] for r in [r for r in own if not r.get("closed")] or own)
 
     def title_of(self, hwnd):
         return gui.eng.window_text(hwnd)
@@ -179,13 +193,12 @@ class UndoTest(unittest.TestCase):
         self.core.request_remove(555)
         msgs = []
         self.core.toast.connect(msgs.append)
-        with mock.patch.object(gui.Core, "_window_alive", staticmethod(lambda h: False)):
-            self.assertFalse(self.core.undo())
+        self.assertFalse(self.core.undo())
         self.assertEqual(msgs, ["그 창이 닫혀서 되돌릴 수 없어요"])
         for who, back in ((None, True), ([4, 5, "Notepad"], True), ([4, 6, "Notepad"], False)):    # 닫힌 창의 번호를 다른 창이 다시 썼으면
             self.eng.rows = {555: dict(row, who=who)}
             self.core.request_remove(555)
-            with mock.patch.object(gui.Core, "_window_alive", staticmethod(lambda h: True)), \
+            with mock.patch.object(gui.eng.user32, "IsWindow", lambda h: True), \
                     mock.patch.object(gui.eng, "window_who", lambda h: [4, 5, "Notepad"]):
                 self.assertEqual(self.core.undo(), back)
             self.assertEqual(555 in self.eng.rows, back)
@@ -243,7 +256,7 @@ class UndoTest(unittest.TestCase):
         """대상의 설정 창: 바로 보이고, 취소하면 그대로, 확인하면 한 번에 되돌릴 수 있다."""
         from wincover.widgets import StyleDialog
         before = window(7, "메모장", in_use=None, named=False)
-        p = mock.patch.object(gui.Core, "_window_alive", staticmethod(lambda h: True))
+        p = mock.patch.object(gui.eng, "window_open", lambda t: not t.get("closed"))
         p.start()
         self.addCleanup(p.stop)
         for ok in (False, True):
@@ -365,7 +378,7 @@ class UndoTest(unittest.TestCase):
         c.cfg["presets"] = {"설정만": {"strength": 77}, "둘": {"targets": both}}
         c.cfg.update(first_run_done=True, strength=40)
         with mock.patch.object(gui, "ask", lambda *a, **k: (True, False)), mock.patch.object(config, "save"), \
-                mock.patch.object(gui.Core, "_window_alive", staticmethod(lambda h: True)):
+                mock.patch.object(gui.eng, "window_open", lambda t: not t.get("closed")):
             for act in (lambda: c.apply_preset_confirm("설정만"), lambda: c.apply_wizard({"strength": 77}, "both")):
                 rows.clear()
                 rows.update({-1: panel(-1, "영역 1", (0, 0, 9, 9), enabled=False), 8: window(8, "메신저")})
@@ -398,7 +411,7 @@ class UndoTest(unittest.TestCase):
         self.eng.rows = {7: window(7, "메모장", enabled=False, style={"cover_mode": "near"})}
         self.core.remove(7)
         self.eng.rows[7] = window(7, "메모장")
-        with mock.patch.object(gui.Core, "_window_alive", staticmethod(lambda h: True)):
+        with mock.patch.object(gui.eng, "window_open", lambda t: not t.get("closed")):
             self.core.undo()
         self.assertEqual([(r["enabled"], r["style"]) for r in self.eng.rows.values()], [(True, None)])
 

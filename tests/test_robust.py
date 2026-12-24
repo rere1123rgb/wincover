@@ -219,7 +219,7 @@ class CoreTest(unittest.TestCase):
     def test_update_by_itself_waits_while_covering(self):
         c, p = self.core, mock.Mock()
         c.manifest, c.quit, c._auto_run = mock.Mock(version=7), mock.Mock(), True
-        c.engine.any_on = lambda: True
+        c.engine.snapshot_ex = lambda: [dict(id=7, uid=7, kind="window", label="메모장", enabled=True, special=None)]
         c._on_inst_ready(p)
         self.assertEqual((c.quit.call_count, p.kill.call_count, c.auto_pending, c.update_busy), (0, 1, True, False))
         self.assertEqual(self.cfg["update_skip"], config.DEFAULTS["update_skip"])

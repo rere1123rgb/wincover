@@ -12,7 +12,7 @@ import shutil
 import sys
 import time
 
-from . import APP_ID, iconset
+from . import APP_ID, iconset, recall
 
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA")
                         or os.path.join(os.path.expanduser("~"), "AppData", "Local"), APP_ID)
@@ -66,8 +66,9 @@ DEFAULTS = {
     "spot_strength": 55,        # 그 자리를 얼마나 덜 가릴지(10~100, 100 = 원본 그대로)
     "spot_shape": "circle",     # circle(원) / band(가로 띠)
     "panels": [],               # 가릴 대상 목록의 영역·창·모니터 전체. 다시 켜면 이어서 가린다
-    "windows": [],              # (제목은 개인 정보일 수 있어 적지 않는다. 그사이 닫힌 창은 빠진다)
+    "windows": [],              # (제목은 개인 정보일 수 있어 알아볼 수 없는 표시로만 적는다: recall)
     "monitors": [],
+    "salt": "",                 # 그 표시에 섞는 값. 이 PC에서 처음 켤 때 정한다
     "title_keywords": [],       # 창 제목에 이 글이 있으면 자동으로 가림(대소문자 무시)
     "share_border": False,      # 가리개가 켜져 있으면 화면 가장자리에 테두리(캡처엔 안 찍힘)
     "panic_hotkey": "",         # 보스 키(기본 없음)
@@ -149,7 +150,7 @@ STYLE_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "im
               "decoy_exe", "dim", "two_tone", "decoy_title", "decoy_image", "decoy_name")
 LOCAL_KEYS = ("first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors", "recent_images",
               "boss_monitors", "preset_set", "own_name", "own_name_text", "own_icon", "own_icon_file",
-              "ui_scale")   # 이 PC에서만 뜻이 있는 값
+              "ui_scale", "salt")   # 이 PC에서만 뜻이 있는 값
 PANELS_MAX = 100
 REGION_MIN, REGION_MAX = 24, 20000      # 영역 한 변의 길이(픽셀)
 IMPORT_MAX = 8 * 1024 * 1024
@@ -232,7 +233,7 @@ def _row_ok(p):
     p = dict(p, style=_style_ok(p.get("style")), at=_num(p.get("at")) or 0)
     if "own_title" in p:
         p["own_title"] = _title_ok(p["own_title"])
-    for k in ("locked", "enabled", "named", "was", "out"):
+    for k in ("locked", "enabled", "named", "was", "out", "closed"):
         if k in p:
             p[k] = p[k] is True
     if not isinstance(p.get("in_use"), bool):       # 없으면 설정의 '사용 중에는 보기'를 따른다
@@ -259,10 +260,16 @@ def _monitor_ok(p):
 
 
 def _window_ok(p):
-    """창 하나. 같은 창인지 알아볼 값(who)이 없으면 None."""
-    if not (isinstance(p, dict) and _num(p.get("id")) and isinstance(p.get("who"), list) and len(p["who"]) == 3):
+    """창 하나. 같은 창인지 알아볼 값(열려 있던 것은 who, 닫힌 것은 trace)이 없으면 None."""
+    if not isinstance(p, dict):
         return None
-    p = _row_ok(p)
+    trace, who = recall.fit(p.get("trace")), p.get("who")
+    who = who if isinstance(who, list) and len(who) == 3 else None
+    if not (trace if p.get("closed") is True else who and _num(p.get("id"))):
+        return None
+    p = dict(_row_ok(p), who=who, id=_num(p.get("id")) or 0)
+    if "trace" in p:
+        p["trace"] = trace
     if "auto" in p:             # 없으면 이것을 적지 않던 판의 것(engine 의 restore)
         why = p["auto"]
         ok = isinstance(why, list) and len(why) == 2 and why[0] in ("auto_apps", "title_keywords") and isinstance(why[1], str)
@@ -315,6 +322,8 @@ def fit(key, v):
     if key == "boss_monitors":
         out = {str(k): x if x in ("black", "off") else fit("boss_style", x) for k, x in v.items()}
         return {k: x for k, x in out.items() if x is not _BAD}
+    if key == "salt":
+        return v if re.fullmatch("([0-9a-f]{2}){8,32}", v) else ""
     if key == "own_name_text":
         return "".join(c for c in v if c.isprintable())[:60]
     if key == "own_icon_file":      # 경로는 받지 않는다: 우리 폴더에 있는 것만

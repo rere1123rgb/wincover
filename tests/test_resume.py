@@ -74,7 +74,7 @@ class FileTest(unittest.TestCase):
 class CoreTest(unittest.TestCase):
     def setUp(self):
         self.saved = []
-        for obj, name, fn in ((config, "save", self.saved.append), (gui.Core, "_window_alive", staticmethod(lambda h: h != 404)),
+        for obj, name, fn in ((config, "save", self.saved.append), (eng.user32, "IsWindow", lambda h: h not in (0, 404)),
                               (eng, "window_who", lambda h: WHO)):
             p = mock.patch.object(obj, name, fn)
             p.start()
@@ -89,8 +89,8 @@ class CoreTest(unittest.TestCase):
                         monitors=[dict(at=2, rect=[0, 0, 9, 9], label="모니터 2", monitor_id="M2")])
         self.core.bring_back()
         self.assertEqual([(p[1]["kind"], p[1].get("id") or p[1]["label"]) for p in self.eng.posts if p[0] == "restore"],
-                         [("window", 8), ("window", 10), ("panel", "영역 1"), ("monitor", "모니터 2"), ("window", 7)])
-        self.assertEqual(self.eng.posts[-1], ("ready",))
+                         [("window", 404), ("window", 8), ("window", 10), ("panel", "영역 1"), ("monitor", "모니터 2"), ("window", 7), ("window", 9)])
+        self.assertEqual((self.eng.posts[-1], [r["id"] for r in self.eng.rows.values() if r["kind"] == "window"]), (("ready",), [8, 10, 7]))
 
     def test_old_settings_file(self):
         self.cfg["panels"] = [{"rect": [1, 2, 30, 40], "label": "영역 1", "locked": True}, {"rect": [5, 6, 30, 40], "label": "영역 2"}]

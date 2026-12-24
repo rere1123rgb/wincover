@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QColorD
                                QLineEdit, QScrollArea, QSizePolicy, QSlider, QSpinBox, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from . import config, decoys, theme
+from . import config, decoys, meeting, theme
 from . import engine as eng
 from .config import STYLE_KEYS
 from .controls import (TAB_FOCUS, Box, ClearEdit, ElidedLabel, HelpDot, Row, Switch, TileKeys, button, label, run,
@@ -109,6 +109,14 @@ def _file_description(path):
 def friendly_name(exe):
     """목록에 보일 이름: 파일에 적힌 이름(예: Zoom Workplace). 모르면 exe 이름에서 만든다."""
     return _FRIENDLY.get(exe) or _pretty_exe(exe)
+
+
+def program_name(path):
+    """그 실행 파일의 보기 좋은 이름."""
+    exe = os.path.basename(path).lower()
+    if exe not in _FRIENDLY:
+        _FRIENDLY[exe] = _file_description(path)
+    return meeting.name(exe) or friendly_name(exe)
 
 
 def running_programs():
@@ -1394,7 +1402,7 @@ class StyleDialog(QDialog):
                 body.add(Row("위치", self.pos[0], label(","), self.pos[1], note="화면 왼쪽 위에서부터 (픽셀)"))
             for key, title, note, put in self._options(t):
                 sw = Switch(small=True)
-                sw.toggled.connect(lambda on, f=put: f(tid, on))
+                sw.toggled.connect(lambda on, f=put: f(self.tid, on))
                 self.rows[key] = body.add(Row(title, sw, note=note))
             if t.get("kind") == "window":
                 self.title_cb, self.title_ed = title_choice([("", "")] + list(TITLE_MODES))
@@ -1539,11 +1547,12 @@ class StyleDialog(QDialog):
         if self.tid is None:
             self.editor.set_values(vals)
             return
-        t = self.core.target(self.tid)
+        t = self.core.target(self.tid, self._row.get("uid"))
         if t is None:
             self._force = True
             self.close()
             return
+        self.tid = t["id"]              # 창이 닫히거나 다시 열리면 바뀐다
         for key, r in self.rows.items():
             set_checked(r.switch, self.core.in_use(t) if key == "in_use" else t.get(key))
             if t["kind"] == "window":       # '공유 화면만'이면 나에게는 늘 그대로라 고를 것이 없다

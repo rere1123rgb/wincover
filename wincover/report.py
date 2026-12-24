@@ -66,7 +66,7 @@ def settings(cfg):
     out = []
     for key, first in config.DEFAULTS.items():
         v = cfg.get(key, first)
-        if v == first:
+        if v == first or key == "salt":
             continue
         plain = isinstance(v, (bool, int, float)) or key in config.CHOICES or key.endswith("key")
         out.append("%s=%s" % (key, v if plain else "%d개" % len(v) if isinstance(v, (list, dict)) else "…"))
@@ -79,7 +79,7 @@ def text(cfg, screens, covers, gpu):
     kinds = {}
     for c in covers:
         if not (c["special"] or c["lab"]):
-            n = kinds.setdefault("창" if c["kind"] == "window" else "모니터" if c["full_monitor"] else "영역", [0, 0])
+            n = kinds.setdefault("닫힌 창" if c.get("closed") else "창" if c["kind"] == "window" else "모니터" if c["full_monitor"] else "영역", [0, 0])
             n[0] += 1
             n[1] += bool(c["enabled"])
     lines = ["창가리기 %s%s" % (_version.BUILD or "개발용", " (관리자 권한)" if win.is_admin() else ""),

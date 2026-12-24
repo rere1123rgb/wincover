@@ -124,7 +124,7 @@ class CoreTest(CoreCase):
         with mock.patch.object(gui.eng, "window_exe", lambda h: ("", "a.exe")), \
                 mock.patch.object(gui.eng, "window_text", lambda h: " " if h == 7 else titles[h]), \
                 mock.patch.object(gui.eng, "list_windows", lambda: [(8, ""), (9, "")]), \
-                mock.patch.object(gui.Core, "_window_alive", staticmethod(lambda h: True)):
+                mock.patch.object(gui.eng, "window_open", lambda t: not t.get("closed")):
             self.core.save_preset("내 것")
             t, = self.cfg["presets"]["내 것"]["targets"]
             self.assertEqual(t["title"], "급여 명세서")
@@ -154,7 +154,7 @@ class CoreTest(CoreCase):
         self.eng.rows = {7: window(7, "통장", enabled=False), 8: window(8, "메모장", enabled=False)}
         on = lambda: [r["enabled"] for r in self.eng.rows.values()]                                 # noqa: E731
         with mock.patch.object(gui.eng, "window_exe", lambda h: ("", "bank.exe" if h == 7 else "notepad.exe")), \
-                mock.patch.object(gui.eng, "window_text", lambda h: ""), mock.patch.object(gui.Core, "_window_alive", staticmethod(lambda h: True)):
+                mock.patch.object(gui.eng, "window_text", lambda h: ""), mock.patch.object(gui.eng, "window_open", lambda t: not t.get("closed")):
             self.assertTrue(self.core.apply_preset_confirm("은행"))
             self.assertEqual(on(), [True, False])
             self.assertTrue(self.core.undo())
