@@ -225,8 +225,44 @@ def show_if(w, on):
 
 
 # ------------------------------------------------------------------ 도움말(?)
+class HelpPop(QFrame):
+    """물음표를 눌렀을 때의 설명. 마우스를 치워도 남아 있고, 아무 데나 누르거나 Esc 를 누르면 닫힌다."""
+
+    def __init__(self, dot):
+        super().__init__(dot, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setObjectName("helpPop")
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.text = QLabel(dot.toolTip(), self)
+        self.text.setWordWrap(True)
+        self.text.ensurePolished()
+        fm = self.text.fontMetrics()
+        longest = max(fm.horizontalAdvance(t) for t in dot.accessibleDescription().split("\n"))
+        self.text.setFixedWidth(min(longest + px(4), px(340)))
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(px(12), px(9), px(12), px(9))
+        lay.addWidget(self.text)
+        self.adjustSize()
+        at = dot.mapToGlobal(QPoint(0, dot.height() + px(4)))
+        av = (QGuiApplication.screenAt(at) or dot.screen()).availableGeometry()
+        x = max(av.left(), min(at.x() - px(12), av.right() - self.width() + 1))
+        y = at.y() if at.y() + self.height() <= av.bottom() else at.y() - dot.height() - px(8) - self.height()
+        self.move(x, max(av.top(), y))
+
+    def mousePressEvent(self, ev):
+        dot = self.parentWidget()       # 물음표를 다시 눌러 닫을 때는 또 열리지 않게, 다른 것을 누르면 그것은 눌리게
+        self.setAttribute(Qt.WA_NoMouseReplay, dot.rect().contains(dot.mapFromGlobal(ev.globalPosition().toPoint())))
+        super().mousePressEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self.rect().contains(ev.position().toPoint()):
+            self.close()
+
+    def keyPressEvent(self, ev):
+        self.close()
+
+
 class HelpDot(QAbstractButton):
-    """작은 물음표. 마우스를 올리거나 누르면 자세한 설명이 보인다."""
+    """작은 물음표. 마우스를 올리면 설명이 보이고, 누르면 설명이 닫을 때까지 떠 있다."""
 
     def __init__(self, text):
         super().__init__()
@@ -249,7 +285,13 @@ class HelpDot(QAbstractButton):
     minimumSizeHint = sizeHint
 
     def _show(self):
-        QToolTip.showText(self.mapToGlobal(QPoint(0, self.height())), self.toolTip(), self, self.rect(), 60000)
+        QToolTip.hideText()
+        HelpPop(self).show()
+
+    def event(self, ev):
+        if ev.type() == QEvent.ToolTip and self.findChild(HelpPop):
+            return True                 # 눌러서 떠 있는 동안에는 겹쳐 뜨지 않게
+        return super().event(ev)
 
     def enterEvent(self, ev):
         self.update()
@@ -331,6 +373,10 @@ class Row(QWidget):
         head.addWidget(self.title)
         self.help = HelpDot(help)
         head.addWidget(self.help)
+        self.tag = label("", "tag")
+        self.tag.setProperty("kind", "on")
+        self.tag.hide()
+        head.addWidget(self.tag)
         head.addStretch(1)
         left.addStretch(1)
         left.addLayout(head)
@@ -352,6 +398,11 @@ class Row(QWidget):
         if self.note.objectName() != ("warn" if warn else "note"):
             self.note.setObjectName("warn" if warn else "note")
             repolish(self.note)
+
+    def set_tag(self, text):
+        """이름 옆의 작은 표시. 빈 글이면 없앤다."""
+        self.tag.setText(text)
+        self.tag.setVisible(bool(text))
 
     def add_below(self, w):
         """이 줄 아래쪽에 넓게 들어갈 것(목록·입력칸)."""
@@ -696,38 +747,68 @@ class ScopeCard(TileKeys, QAbstractButton):
 
 # ------------------------------------------------------------------ 아래쪽 알림 막대
 class ToastBar(QFrame):
-    """창 아래쪽에 잠깐 떴다 사라지는 알림(+ [되돌리기]). 배치에 끼지 않아 화면이 밀리지 않는다."""
+    """창 안에 잠깐 떴다 사라지는 작은 알림(+ [되돌리기]). 누를 것이 없는 자리에 뜨고, [되돌리기] 말고는 클릭이 아래로 통과한다."""
+    MS = 3000
 
-    def __init__(self, parent, on_undo, bottom):
-        """bottom() = 막대 아래 끝이 놓일 높이."""
+    def __init__(self, parent, on_undo, area, align=Qt.AlignHCenter | Qt.AlignBottom):
+        """area() = 알림이 놓일 자리(창 안에서의 사각형)."""
         super().__init__(parent)
         self.setObjectName("toast")
-        self._bottom = bottom
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(px(16), px(7), px(8), px(7))
-        lay.setSpacing(px(6))
-        self.text = label("", wrap=True)
-        self.undo = button("되돌리기", on_click=lambda: (self.hide(), on_undo()))
-        lay.addWidget(self.text, 1)
-        lay.addWidget(self.undo)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._area, self._align, self._can = area, align, False
+        self.text = QLabel(self)
+        self.undo = button("되돌리기", "toastUndo", on_click=lambda: (self.hide(), on_undo()))
+        self.undo.setParent(parent)             # 이 알림 안에 두면 단추도 클릭을 받지 못한다
+        self.undo.hide()
         self.hide()
-        self._t = QTimer(self, singleShot=True, interval=6000)
-        self._t.timeout.connect(self.hide)
+        self._t = QTimer(self, singleShot=True, interval=self.MS)
+        self._t.timeout.connect(self._over)
+
+    def _over(self):
+        if self._can and self.undo.underMouse():        # 누르려는 참이다
+            self._t.start()
+        else:
+            self.hide()
 
     def show_text(self, text, undo=False):
         self.text.setText(text)
-        self.undo.setVisible(undo)
+        self._can = undo
         self.show()
+        self.undo.setVisible(undo)
         self.place()
         self._t.start()
 
+    def hideEvent(self, ev):
+        self.undo.hide()
+        super().hideEvent(ev)
+
+    def showEvent(self, ev):
+        self.undo.setVisible(self._can)
+        super().showEvent(ev)
+
     def place(self):
-        m = px(16)
-        w = self.parentWidget().width() - m * 2
-        self.layout().activate()
-        h = max(self.sizeHint().height(), self.heightForWidth(w), px(38))
-        self.setGeometry(m, self._bottom() - h, w, h)
+        area, whole = self._area(), self.parentWidget().rect()
+        self.text.ensurePolished()
+        self.undo.ensurePolished()
+        fm, left, gap = self.text.fontMetrics(), px(13), px(4)
+        side = self.undo.sizeHint().width() + gap if self._can else left
+        most = max(px(150), min(area.width(), whole.width() - px(16)) - px(12))
+        said = self.text.property("said") if self.text.text() == self.text.property("cut") else self.text.text()
+        cut = broken(said, fm, most - left - side)
+        self.text.setText(cut)
+        self.text.setProperty("said", said)
+        self.text.setProperty("cut", cut)
+        n = self.text.sizeHint()
+        w, h = left + n.width() + side, max(n.height() + px(12), px(30))
+        x = area.right() + 1 - w if self._align & Qt.AlignRight else area.center().x() - w // 2
+        y = area.bottom() + 1 - h - px(5) if self._align & Qt.AlignBottom else area.center().y() - h // 2
+        x, y = max(px(4), min(x, whole.width() - w - px(4))), max(px(4), min(y, whole.height() - h - px(4)))
+        self.setGeometry(x, y, w, h)
+        self.text.setGeometry(left, 0, n.width(), h)
+        b = self.undo.sizeHint()
+        self.undo.setGeometry(x + w - b.width() - gap // 2, y + (h - b.height()) // 2, b.width(), b.height())
         self.raise_()
+        self.undo.raise_()
 
 
 # ------------------------------------------------------------------ 창을 화면 안에

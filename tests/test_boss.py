@@ -149,6 +149,11 @@ class PageTest(unittest.TestCase):
         self.core = gui.Core(self.cfg, self.eng, updater=mock.Mock())
         self.win = gui.MainWindow(self.core)
         self.addCleanup(self.win.close)
+        for on in (False, True):                    # [업데이트]가 생겨도 이름과 도움말이 남는다
+            with mock.patch.object(type(self.core), "update_available", lambda _c: on):
+                self.win.show()
+                self.win.refresh()
+                self.assertEqual((self.win.btn_upd.isVisible(), self.win.btn_boss.text(), self.win.help_boss.isVisible()), (on, "보스 키", True))
         self.win.btn_boss.click()
         self.page = self.win._settings
         self.addCleanup(self.page.close)

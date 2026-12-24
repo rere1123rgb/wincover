@@ -69,7 +69,7 @@ PRESET_LABELS = {
     "reveal_typing": "입력 중에는 보기", "reveal_typing_sec": "입력을 멈춘 뒤 다시 가리기까지",
     "fade": "페이드 효과", "title_mask": "작업 표시줄 제목", "preview_mask": "작업 표시줄 미리보기 가리기",
     "title_text": "바꿀 제목", "boss_style": "보스 키 화면", "boss_monitors": "보스 키: 모니터별 화면",
-    "boss_mute": "보스 키: 소리도 끄기", "boss_click": "보스 키: 가려도 클릭 가능",
+    "cover_mute": "가릴 때 소리도 끄기", "boss_mute": "보스 키: 소리도 끄기", "boss_click": "보스 키: 가려도 클릭 가능",
     "boss_button": "보스 키: 가림 풀기 버튼",
 }
 VALUE_NAMES = {     # 화면에 보이는 말로
@@ -248,12 +248,19 @@ class HideOwnFilter(QObject):
 
 
 # ------------------------------------------------------------------ 핵심(상태·동작)
+# 설정 파일이 아니라 Windows 에 있는 켬/끔: (이름, 켜져 있는가, 끄기, 켜기)
+SHELL_SWITCHES = (("autostart", lambda: shell.autostart_enabled(), lambda: shell.set_autostart(False), lambda: shell.set_autostart(True)),
+                  ("start_menu", lambda: shell.start_menu_registered(), lambda: shell.unregister_start_menu(),
+                   lambda: shell.register_start_menu()))
+
+
 class Core(QObject):
     changed = Signal()                  # 화면에 보이는 상태가 바뀜
     picking = Signal(bool)              # 클릭해서 고르기 시작/끝
     pick_label = Signal(str)            # 고르는 동안 커서 밑 창 이름
     notify = Signal(str)                # 알림 글
     notify_undo = Signal(str)           # 되돌릴 수 있는 일의 알림 글
+    notify_once = Signal(str)           # 꼭 한 번은 알려야 하는 글('창가리기 알림'을 꺼 두었어도)
     checked = Signal(object, str)       # (CheckResult, 'manual'|'startup'|'timer')
     popup_update = Signal(object)       # 켤 때 알림 창을 띄우라는 신호
     dl_progress = Signal(int, int)
@@ -572,8 +579,9 @@ class Core(QObject):
                 msg += " (닫힌 창 %d개는 되돌리지 못했어요)" % lost
             self._cfg_back(e.get("cfg", {}))
             self.engine.post("undo", e)
-            if e.get("autostart"):
-                shell.set_autostart(True)
+            for key, _on, _off, back in SHELL_SWITCHES:
+                if e.get(key):
+                    back()
             if e.get("cfg"):
                 self._settings_changed()
         self.toast.emit(msg)
@@ -584,11 +592,11 @@ class Core(QObject):
     def _settings_changed(self):
         """설정이 한꺼번에 바뀐 뒤 엔진과 우리 창에 모두 알린다."""
         eng.INCLUDE_OWN = bool(self.cfg["pick_own_windows"])
-        self.apply_hide_own()
-        self.apply_disguise()
         for op in ("restyle", "redraw", "hotkey"):
             self.engine.post(op)
         self._flush()
+        self.apply_hide_own()
+        self.apply_disguise()
         self.presets_changed.emit()
         self.changed.emit()
 
@@ -604,6 +612,8 @@ class Core(QObject):
         """new 의 값으로 바꾼다. 되돌리기 한 번으로 모두 돌아온다. clear = 가릴 대상 목록도 비운다."""
         with self._undoable(text):
             self.cfg.update(copy.deepcopy(new))
+            for k in self._hk_saved:            # 입력칸에 있는 동안 비워 둔 단축키: 나올 때 옛 값이 되살아나지 않게
+                self._hk_saved[k], self.cfg[k] = self.cfg[k], ""
             if clear or "panels" in new:
                 self.engine.post("swap", [dict(p, kind="panel") for p in copy.deepcopy(new.get("panels", []))], not clear)
             self._settings_changed()
@@ -614,16 +624,19 @@ class Core(QObject):
         info = "가림 효과, 자동 가리기, 단축키 등 모든 설정이 처음 상태로 돌아가요."
         if n:
             info += "\n목록에 있는 %d개도 빠지고 가림이 모두 풀려요." % n
+        also = [("창가리기 창의 이름과 아이콘도 처음 상태로", True, disguise.KEYS), ("프리셋도 처음 상태로", False, ("presets",))]
+        also = [x for x in also if any(self.cfg[k] != config.DEFAULTS[k] for k in x[2])]        # 바꾼 적이 있는 것만 묻는다
         ok, wipe = ask(parent, "설정 초기화", "모든 설정을 초기화할까요?",
                        info + "\n프로그램을 종료하기 전까지는 되돌릴 수 있어요.", "초기화",
-                       "프리셋도 처음 상태로" if self.cfg["presets"] != config.START_PRESETS else "", QMessageBox.Warning, danger=True)
+                       [x[:2] for x in also], QMessageBox.Warning, danger=True)
         if not ok:
             return False
-        keep = {"first_run_done"} | (set() if wipe else {"presets"})
+        keep = {"first_run_done"}.union(*(keys for (_t, _on, keys), on in zip(also, wipe) if not on))
         self._replace_settings({k: v for k, v in config.DEFAULTS.items() if k not in keep}, "설정 초기화", clear=True)
-        if shell.autostart_enabled():
-            shell.set_autostart(False)
-            self.undo_stack[-1]["autostart"] = True
+        for key, on, off, _back in SHELL_SWITCHES:
+            if on():
+                off()
+                self.undo_stack[-1][key] = True
         self.removed.emit("설정을 초기화했어요")
         return True
 
@@ -856,6 +869,7 @@ class Core(QObject):
             else:
                 self.cfg[key] = [a for a in self.cfg[key] if a not in values]
                 self._flush()
+                self.engine.post("rule_gone", key, list(values))        # 그 때문에 가린 창도 함께 푼다
                 self.changed.emit()
         self.removed.emit("‘%s’%s 목록에서 뺐어요" % (name, josa(name, "을를")))
 
@@ -1514,8 +1528,33 @@ class Core(QObject):
         QApplication.quit()
 
 
+class _Checks(QCheckBox):
+    """체크 상자 여러 개를 담은 것. QMessageBox 가 체크 상자를 하나만 받아서 그 하나인 척한다."""
+
+    def __init__(self, boxes):
+        super().__init__()
+        self.setFocusPolicy(Qt.NoFocus)
+        col = QVBoxLayout(self)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(px(8))
+        for b in boxes:
+            col.addWidget(b)
+
+    def sizeHint(self):
+        return self.layout().sizeHint()
+
+    minimumSizeHint = sizeHint
+
+    def hitButton(self, _pos):
+        return False
+
+    def paintEvent(self, _ev):
+        pass
+
+
 def ask(parent, title, text, info, yes, check="", icon=QMessageBox.Question, danger=False, careful=False, checked=False):
     """[yes]와 [취소]를 묻는다. (yes 를 눌렀는가, 체크 상자를 켰는가)를 돌려준다.
+    check 가 [(글, 켜 둘지)] 이면 체크 상자 여러 개이고, 그 차례대로 켰는가의 목록을 돌려준다.
     danger = 빨간 단추(지우기·초기화). danger 나 careful 이면 엔터를 쳐도 취소."""
     box = QMessageBox(parent)
     box.setIcon(icon)
@@ -1527,14 +1566,19 @@ def ask(parent, title, text, info, yes, check="", icon=QMessageBox.Question, dan
     cancel = box.addButton("취소", QMessageBox.RejectRole)
     box.setDefaultButton(cancel if danger or careful else ok)
     box.setEscapeButton(cancel)
-    cb = QCheckBox(check) if check else None
-    if cb:
-        cb.setChecked(checked)
-        box.setCheckBox(cb)
+    many = not isinstance(check, str)
+    cbs = []
+    for t, on in check if many else [(check, checked)] if check else ():
+        cbs.append(QCheckBox(t))
+        cbs[-1].setChecked(on)
+    held = _Checks(cbs) if len(cbs) > 1 else cbs[0] if cbs else None        # 창이 떠 있는 동안 붙들고 있어야 한다
+    if held:
+        box.setCheckBox(held)
     _widen(box)
     box.setWindowFlag(Qt.WindowStaysOnTopHint, True)        # 가림막 위에도 보이게
     box.exec()
-    return box.clickedButton() is ok, bool(cb and cb.isChecked())
+    on = [cb.isChecked() for cb in cbs]
+    return box.clickedButton() is ok, on if many else any(on)
 
 
 def _widen(box):
@@ -2551,6 +2595,25 @@ def _pill(text, tip):
     return b
 
 
+class LinkTag(QLabel):
+    """누르면 on_click 을 부르는 표시. 옆에 같은 일을 하는 단추가 있어 키보드로는 가지 않는다."""
+
+    def __init__(self, on_click):
+        super().__init__()
+        self.setObjectName("tag")
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setAttribute(Qt.WA_Hover)
+        self.setCursor(Qt.PointingHandCursor)
+        self._go = on_click
+
+    def mousePressEvent(self, ev):
+        ev.accept()
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.LeftButton and self.rect().contains(ev.position().toPoint()):
+            self._go()
+
+
 class NameLine(QWidget):
     """이름과 그 옆의 표시 둘(자동, 개별 설정). 좁으면 이름을 줄이고, 그래도 모자라면 개별 설정 표시를 짧은 말로 바꾼다.
     자리를 직접 정한다: 배치에 맡기면 글이 바뀔 때마다 너비를 다시 셈해서 끝없이 되풀이될 수 있다."""
@@ -2642,9 +2705,9 @@ class TargetRow(QFrame):
         self.name.setToolTip(full)
         self.tag_auto = label("자동", "tag")
         self.tag_auto.setProperty("kind", "on")
-        self.tag_own = label("", "tag")
+        self.tag_own = LinkTag(lambda: owner.open_style(self.tid))
         self.tag_own.setProperty("kind", "own")
-        self.tag_own.setToolTip("메인 화면에서 가림 효과를 바꿔도 이 항목은 바뀌지 않아요")
+        self.tag_own.setToolTip("메인 화면에서 가림 효과를 바꿔도 이 항목은 바뀌지 않아요. 누르면 설정이 열려요")
         self.line = NameLine(self.name, self.tag_auto, self.tag_own)
         mid.addWidget(self.line)
 
@@ -2806,7 +2869,7 @@ class MainWindow(QWidget, OnScreen):
         self._build_effect(root)
         self._build_footer(root)
 
-        self.toast = ToastBar(self, core.undo, lambda: self.foot.geometry().top() - px(8))
+        self.toast = ToastBar(self, core.undo, self._toast_area)
         core.confirm_parent = self
         core.removed.connect(self._on_removed)
         core.toast.connect(self._on_toast)
@@ -2827,6 +2890,11 @@ class MainWindow(QWidget, OnScreen):
         self.refresh()
         self._set_least(screen_at_cursor())
         self.fit_to(px(560), px(680))
+
+    def _toast_area(self):
+        """알림을 띄울 자리: 목록의 아래쪽. 효과와 단추들을 가리지 않는다."""
+        w = self.empty if self.empty.isVisibleTo(self) else self.scroll
+        return QRect(w.mapTo(self, QPoint(0, 0)), w.size())
 
     def _set_least(self, screen):
         av = screen.availableGeometry()
@@ -3082,7 +3150,8 @@ class MainWindow(QWidget, OnScreen):
         self._fit_height()
 
     def fit_width(self, width):
-        """좁으면 [공유 화면 미리보기], [보스 키], [종료], [설정]을 아이콘만 남기고, 그래도 모자라면 비율의 −, +를 뺀다."""
+        """좁으면 [공유 화면 미리보기], [종료], [설정], [보스 키]를 아이콘만 남기고, 그래도 모자라면 비율의 −, +를 뺀다.
+        그림만으로 무엇인지 알기 어려운 [보스 키]와 그 도움말은 끝까지 남긴다."""
         room = width - px(32)
         inner = room - outside(self).width()
         wide = lambda *ws: [w.sizeHint().width() for w in ws if not w.isHidden()]           # noqa: E731
@@ -3090,9 +3159,11 @@ class MainWindow(QWidget, OnScreen):
         self._fold((self.btn_preview,), wide(self.btn_add, self.btn_more, self.btn_undo), inner)
         others = wide(self.btn_preset, self.btn_upd) + [self.scale.full_width()]
         dot = self.help_boss.sizeHint().width() + px(8)
-        self.scale.set_short(self._fold((self.btn_boss, self.btn_quit, self.btn_settings), others, room - dot)
-                             and self._fold((self.btn_boss, self.btn_quit, self.btn_settings), others, room))
-        self.help_boss.setVisible(bool(self.btn_boss.text()))
+        order = self.btn_quit, self.btn_settings, self.btn_boss
+        self._fold(order, others, room - dot)
+        dotted = bool(self.btn_boss.text())
+        self.scale.set_short(not dotted and self._fold(order, others, room))
+        self.help_boss.setVisible(dotted)
 
     @staticmethod
     def _fold(buttons, others, room):
@@ -3320,7 +3391,7 @@ class MainWindow(QWidget, OnScreen):
         if not self.cfg["tray_hint_shown"]:
             self.cfg["tray_hint_shown"] = True
             self.core._save_soon()
-            self.core.notify.emit("작업 표시줄 오른쪽 트레이(시계 옆)에서 계속 실행 중이에요. 아이콘을 누르면 다시 열려요")
+            self.core.notify_once.emit("작업 표시줄 오른쪽 트레이(시계 옆)에서 계속 실행 중이에요. 아이콘을 누르면 다시 열려요")
 
 
 # ------------------------------------------------------------------ 트레이
@@ -3338,6 +3409,7 @@ class Tray(QObject):
         core.changed.connect(self.refresh)
         core.notify.connect(self.say)
         core.notify_undo.connect(lambda text: self.message(text, core.undo))
+        core.notify_once.connect(lambda text: self.message(text, always=True))
         self.refresh()
         self.tray.show()
 
@@ -3349,8 +3421,9 @@ class Tray(QObject):
         else:
             self.message(text)
 
-    def message(self, text, on_undo=None):
-        if not self.core.cfg["notices"] or self.core.engine.panic or quiet():      # 위장한 보람이 없게 된다
+    def message(self, text, on_undo=None, always=False):
+        """화면 귀퉁이의 알림. always = '창가리기 알림'을 꺼 두었어도."""
+        if not (always or self.core.cfg["notices"]) or self.core.engine.panic or quiet():      # 위장한 보람이 없게 된다
             return
         if self._notice is not None:
             self._notice.close()

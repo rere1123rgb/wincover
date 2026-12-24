@@ -10,8 +10,9 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import sandbox  # noqa: E402,F401
+from PySide6.QtCore import QPoint, QRect                            # noqa: E402
 from PySide6.QtGui import QColor                                    # noqa: E402
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon         # noqa: E402
+from PySide6.QtWidgets import QApplication, QCheckBox, QMessageBox, QSystemTrayIcon         # noqa: E402
 
 from wincover import config, gui, widgets                           # noqa: E402
 from test_undo import FakeEngine, panel                             # noqa: E402
@@ -120,9 +121,12 @@ class KeptTest(unittest.TestCase):
 
 class CoreCase(unittest.TestCase):
     def setUp(self):
-        self.auto = [False]
+        self.auto, self.menu = [False], [False]
         for obj, name, fn in ((config, "save", lambda *_: None), (gui.shell, "autostart_enabled", lambda: self.auto[0]),
-                              (gui.shell, "set_autostart", lambda on: (self.auto.__setitem__(0, on), True)[1])):
+                              (gui.shell, "set_autostart", lambda on: (self.auto.__setitem__(0, on), True)[1]),
+                              (gui.shell, "start_menu_registered", lambda: self.menu[0]),
+                              (gui.shell, "register_start_menu", lambda: self.menu.__setitem__(0, True)),
+                              (gui.shell, "unregister_start_menu", lambda: self.menu.__setitem__(0, False))):
             p = mock.patch.object(obj, name, fn)
             p.start()
             self.addCleanup(p.stop)
@@ -132,10 +136,14 @@ class CoreCase(unittest.TestCase):
         self.core = gui.Core(cfg, self.eng, updater=mock.Mock())
         self.eng.rows[1] = panel(1, "영역 1", (10, 20, 300, 200))
 
-    def answer(self, yes=True, check=False):
-        """확인창에 답한다. 물어본 글이 self.asked 에 남는다."""
+    def answer(self, yes=True, check=None):
+        """확인창에 답한다. 물어본 글이 self.asked 에 남는다. check = 체크 상자를 켤지(None 이면 처음 켜진 그대로)."""
+        def ask(*a, **_k):
+            self.asked.append(a[1:])
+            box = a[5] if len(a) > 5 else ""
+            return yes, bool(check) if isinstance(box, str) else [on if check is None else check for _t, on in box]
         self.asked = []
-        p = mock.patch.object(gui, "ask", lambda *a, **k: (self.asked.append(a[1:]), (yes, check))[1])
+        p = mock.patch.object(gui, "ask", ask)
         p.start()
         self.addCleanup(p.stop)
 
@@ -149,14 +157,14 @@ class ResetTest(CoreCase):
 
     def test_reset_and_undo(self):
         self.answer()
-        self.auto[0] = True
+        self.auto[0] = self.menu[0] = True
         self.assertTrue(self.core.reset_settings())
         c = self.core.cfg
         self.assertEqual((c["strength"], c["first_run_done"], list(c["presets"])),
                          (config.DEFAULTS["strength"], True, ["회의용"]))
-        self.assertEqual((self.eng.rows, self.auto[0]), ({}, False))
+        self.assertEqual((self.eng.rows, self.auto[0], self.menu[0]), ({}, False, False))
         self.assertTrue(self.core.undo())
-        self.assertEqual((c["strength"], self.auto[0]), (77, True))
+        self.assertEqual((c["strength"], self.auto[0], self.menu[0]), (77, True, True))
         self.assertEqual([r["label"] for r in self.eng.rows.values()], ["영역 1"])
 
     def test_presets_only_when_asked(self):
@@ -165,6 +173,67 @@ class ResetTest(CoreCase):
         self.assertEqual(self.core.cfg["presets"], config.START_PRESETS)
         self.core.undo()
         self.assertEqual(list(self.core.cfg["presets"]), ["회의용"])
+
+    def test_every_setting(self):
+        """바꿀 수 있는 값은 하나도 남지 않는다. 프리셋, 이름과 아이콘은 물어본 대로."""
+        own = {"own_name": "custom", "own_name_text": "회의록", "own_icon": "memo", "own_icon_file": "0123456789ab.ico"}
+        for check in (None, True, False):
+            c = self.core.cfg
+            for k, v in config.DEFAULTS.items():
+                if isinstance(v, bool):
+                    c[k] = not v
+            c.update(own, first_run_done=True, panic_hotkey="Ctrl+Alt+F9", window_hotkey="Ctrl+Alt+F8", reveal_key="F6", hotkey="Ctrl+Alt+F7",
+                     ui_scale=125, boss_style={"cover_mode": "solid", "color": "#111111"}, boss_monitors={"id": "black"},
+                     auto_apps=["a.exe"], title_keywords=["가"], presets={"내 것": {"strength": 5}}, lab={"distance": 80})
+            self.answer(check=check)
+            self.assertTrue(self.core.reset_settings())
+            self.assertEqual([on for _t, on in self.asked[0][4]], [True, False])
+            left = {k for k in c if c[k] != config.DEFAULTS[k]}
+            self.assertEqual(left, {"first_run_done"} | ({"presets"} if check is not True else set()) | (set(own) if check is False else set()))
+
+    def test_shortcut_being_typed(self):
+        """단축키 칸에 커서가 있는 채로 초기화해도 칸에서 나올 때 옛 단축키가 되살아나지 않는다."""
+        c = self.core.cfg
+        for key, first in (("panic_hotkey", ""), ("hotkey", config.DEFAULTS["hotkey"])):
+            c[key] = "Ctrl+Alt+F9"
+            self.core.hotkey_suspend(True, key)
+            self.answer()
+            self.core.reset_settings()
+            self.core.hotkey_suspend(False, key)
+            self.assertEqual(c[key], first)
+
+    def test_shortcuts_and_file_first(self):
+        """우리 창의 모습을 바꾸다 실패해도 단축키와 저장은 이미 끝나 있다."""
+        self.answer()
+        self.core.cfg["panic_hotkey"] = "Ctrl+Alt+F9"
+        with mock.patch.object(config, "save") as save, mock.patch.object(self.core, "apply_hide_own", side_effect=OSError):
+            self.assertRaises(OSError, self.core.reset_settings)
+        self.assertEqual(save.call_args[0][0]["panic_hotkey"], "")
+        self.assertIn(("hotkey",), self.eng.posts)
+
+    def test_asks_only_what_was_changed(self):
+        self.answer()
+        self.core.cfg["presets"] = copy.deepcopy(config.START_PRESETS)
+        self.core.reset_settings()
+        self.assertEqual(self.asked[0][4], [])
+
+    def test_two_check_boxes(self):
+        """확인 창에 체크 상자 두 개가 겹치지 않고 나오고, 켠 것만 돌아온다."""
+        def look(box):
+            box.show()
+            QApplication.processEvents()
+            a, b = (x for x in box.findChildren(QCheckBox) if x.text())
+            self.assertIs(a.nextInFocusChain(), b)
+            self.assertEqual((a.text(), a.isChecked(), b.text(), b.isChecked()), ("가", True, "나", False))
+            ra, rb = (QRect(x.mapTo(box, QPoint(0, 0)), x.size()) for x in (a, b))
+            self.assertTrue(a.isVisible() and b.isVisible() and box.rect().contains(ra) and box.rect().contains(rb) and not ra.intersects(rb))
+            self.assertEqual(ra.left(), rb.left())
+            b.setChecked(True)
+            a.setChecked(False)
+            box.close()
+        with mock.patch.object(QMessageBox, "exec", look):
+            self.assertEqual(gui.ask(None, "제목", "묻는 말", "설명", "예", [("가", True), ("나", False)])[1], [False, True])
+            self.assertEqual(gui.ask.__defaults__[0], "")
 
     def test_defaults_stay_clean(self):
         before = copy.deepcopy(config.DEFAULTS)

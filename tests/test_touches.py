@@ -1,0 +1,207 @@
+# -*- coding: utf-8 -*-
+"""창 안의 알림, 물음표, 목록의 표시, 효과 견본, 지금 쓰는 이미지, 원격 접속 표시, 소리 끄기 스위치."""
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import sandbox  # noqa: E402,F401
+from PIL import Image                                               # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt                # noqa: E402
+from PySide6.QtTest import QTest                                    # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget        # noqa: E402
+
+from wincover import config, controls, gui, widgets                 # noqa: E402
+import test_notice                                                  # noqa: E402
+import test_windows                                                 # noqa: E402
+from test_undo import panel, window                                 # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+
+
+def area(w, inside):
+    """창 inside 안에서의 자리."""
+    return QRect(w.mapTo(inside, QPoint(0, 0)), w.size())
+
+
+class Base(unittest.TestCase):
+    setUp, settings, drop_all = test_windows.WindowsTest.setUp, test_windows.WindowsTest.settings, staticmethod(test_windows.WindowsTest.drop_all)
+
+    def rows(self, n):
+        self.eng.rows = {i: window(i, "창 %d" % i) for i in range(1, n + 1)}
+        self.core.changed.emit()
+        app.processEvents()
+
+
+class ToastTest(Base):
+    def test_out_of_the_way(self):
+        """목록 아래쪽에만 떠서 효과, 아래 단추, 위 단추를 가리지 않는다. [되돌리기]만 클릭을 받는다."""
+        self.win.show()
+        for n in (0, 1, 4):
+            self.rows(n)
+            for w, h in ((560, 507), (430, 470), (900, 800)):
+                self.win.resize(w, h)
+                app.processEvents()
+                for text in ("‘영역 1’을 삭제했어요", "‘%s’을 목록에서 뺐어요" % ("아주 긴 이름 " * 12)):
+                    self.win.toast.show_text(text, True)
+                    t = self.win.toast.geometry().united(self.win.toast.undo.geometry())
+                    self.assertTrue(self.win.rect().contains(t), (n, w, h))
+                    for other in (self.win.foot, self.win.bar, self.win.hero, self.win.effect):
+                        self.assertFalse(t.intersects(area(other, self.win)), (n, w, h, other))
+                    self.assertTrue(self.win.toast.geometry().contains(self.win.toast.undo.geometry()))
+        self.assertTrue(self.win.toast.testAttribute(Qt.WA_TransparentForMouseEvents))
+        at = self.win.toast.geometry()
+        self.assertNotIn(self.win.childAt(at.topLeft() + QPoint(12, at.height() // 2)), (self.win.toast, self.win.toast.text))
+        self.assertIs(self.win.childAt(self.win.toast.undo.geometry().center()), self.win.toast.undo)
+
+    def test_goes_soon_but_not_from_under_the_mouse(self):
+        t = self.win.toast
+        self.win.show()
+        self.assertLessEqual(t.MS, 3000)
+        t.show_text("가", True)
+        with mock.patch.object(t.undo, "underMouse", lambda: True):
+            t._over()
+            self.assertTrue(t.isVisible() and t.undo.isVisible())
+        t._over()
+        self.assertFalse(t.isVisible() or t.undo.isVisible())
+        t.show_text("나")
+        self.assertFalse(t.undo.isVisible())
+
+    def test_beside_the_heading_of_the_settings(self):
+        s = self.settings()
+        s.show()
+        for page in ("general", "boss", "advanced"):
+            s.show_page(page)
+            app.processEvents()
+            s.toast.show_text("설정을 초기화했어요", True)
+            t = s.toast.geometry()
+            self.assertFalse(t.intersects(area(s.stack, s)) or t.intersects(area(s.head_help, s)) and s.head_help.isVisible(), page)
+            self.assertEqual(s.toast.text.text().count("\n"), 0)
+
+
+class HelpTest(Base):
+    def test_click_keeps_it_open(self):
+        s = self.settings()
+        s.show()
+        dot = next(d for d in s.findChildren(controls.HelpDot) if d.isVisible())
+        dot.click()
+        pop = dot.findChild(controls.HelpPop)
+        self.assertTrue(pop.isVisible())
+        self.assertEqual(pop.text.text(), dot.toolTip())
+        self.assertTrue(dot.event(test_event()))            # 마우스를 올렸을 때의 것이 겹쳐 뜨지 않는다
+        QTest.keyClick(pop, Qt.Key_Escape)
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertIsNone(dot.findChild(controls.HelpPop))
+        dot.click()
+        QTest.mouseClick(dot.findChild(controls.HelpPop), Qt.LeftButton)
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.assertIsNone(dot.findChild(controls.HelpPop))
+
+
+def test_event():
+    from PySide6.QtGui import QHelpEvent
+    return QHelpEvent(QEvent.ToolTip, QPoint(1, 1), QPoint(1, 1))
+
+
+test_event.__test__ = False
+
+
+class RowTest(Base):
+    def test_tag_opens_the_settings_of_that_entry(self):
+        style = {k: self.cfg[k] for k in config.STYLE_KEYS}
+        self.eng.rows = {1: window(1, "가"), 2: window(2, "나", style=style), 3: panel(3, "영역 1", (0, 0, 9, 9), style=style)}
+        self.core.changed.emit()
+        opened = []
+        self.win.open_style = opened.append
+        self.assertTrue(self.win._rows[1].tag_own.isHidden())
+        for i in (2, 3):
+            tag = self.win._rows[i].tag_own
+            self.assertFalse(tag.isHidden())
+            QTest.mouseClick(tag, Qt.LeftButton)
+        self.assertEqual(opened, [2, 3])
+
+    def test_title_of_one_window(self):
+        """'작업 표시줄 제목'은 창의 설정에 있고 영역에는 없다. 설정의 안내가 그렇게 말한다."""
+        self.eng.rows = {1: window(1, "가"), 2: panel(2, "영역 1", (0, 0, 9, 9))}
+        for i, there in ((1, True), (2, False)):
+            d = widgets.StyleDialog(self.core, i, self.win)
+            self.addCleanup(d.close)
+            self.assertEqual(d.title_cb is not None, there)
+        s = self.settings()
+        self.assertTrue(any("영역은 창이 아니라서" in r.note.text() for r in s.findChildren(controls.Row)))
+
+
+class SampleTest(Base):
+    def test_every_value_shows(self):
+        base = {k: config.DEFAULTS[k] for k in config.STYLE_KEYS}
+        for mode, changes in (("blur", ({"gray": True}, {"two_tone": True}, {"strength": 90})), ("near", ({"two_tone": True}, {"dim": 50})),
+                              ("mosaic", ({"gray": True}, {"two_tone": True}))):
+            tile = widgets.EffectTile(mode, "가", "")
+            for c in changes:
+                self.assertTrue(set(c) <= set(tile.USES[mode]), (mode, c))
+                self.assertNotEqual(widgets.effect_sample(mode, base).tobytes(), widgets.effect_sample(mode, dict(base, **c)).tobytes(), (mode, c))
+
+    def test_present_image_can_go(self):
+        with tempfile.TemporaryDirectory() as d:
+            pics = [os.path.join(d, "%d.png" % i) for i in range(3)]
+            for i, p in enumerate(pics):
+                Image.new("RGB", (40, 30), (80 * i, 0, 0)).save(p)
+            self.cfg.update(cover_mode="image", image=pics[0], recent_images=list(pics))
+            self.core.changed.emit()
+            bar = self.win.effect
+            self.assertEqual((bar.now_image.path, [t.path for t in bar.recent.thumbs]), (pics[0], pics[1:]))
+            QTest.keyClick(bar.now_image, Qt.Key_Delete)
+            self.assertEqual((self.cfg["image"], self.cfg["recent_images"], bar.now_image), ("", pics[1:], None))
+            self.assertEqual([t.path for t in bar.recent.thumbs], pics[1:])
+            bar.recent.thumbs[0].click()
+            self.assertEqual((self.cfg["image"], bar.now_image.path), (pics[1], pics[1]))
+            self.core.set_value("image", os.path.join(d, "없음.png"))       # 옮기거나 지운 파일도 지울 수 있다
+            self.assertEqual(bar.now_image.path, os.path.join(d, "없음.png"))
+            QTest.mouseClick(bar.now_image, Qt.LeftButton, pos=bar.now_image._cross().center().toPoint())
+            self.assertEqual(self.cfg["image"], "")
+
+
+class SettingsRowTest(Base):
+    def test_remote_mode_says_when_it_is_on_by_itself(self):
+        s = self.settings("advanced")
+        sw, r = s.sw["remote_view"], s.r_remote
+        for found, asked, want in ((False, False, (False, True, "")), (True, False, (True, False, "자동으로 켜짐")), (True, True, (True, True, "")),
+                                   (False, True, (True, True, "")), (False, False, (False, True, ""))):
+            self.eng.remote_on = found
+            self.cfg["remote_view"] = asked
+            self.core.changed.emit()
+            self.assertEqual((sw.isChecked(), sw.isEnabled(), r.tag.text()), want, (found, asked))
+            self.assertEqual("저절로 꺼져요" in r.note.text(), found and not asked)
+            self.assertEqual(self.cfg["remote_view"], asked)
+
+    def test_sound(self):
+        self.assertFalse(config.DEFAULTS["cover_mute"])
+        self.assertIn("cover_mute", config.PRESET_KEYS)
+        self.assertIn("cover_mute", gui.PRESET_LABELS)
+        s = self.settings()
+        s.sw["cover_mute"].click()
+        self.assertTrue(self.cfg["cover_mute"])
+        self.core.set_scope("share")
+        self.assertFalse(s.r_mute.isEnabled())
+        self.core.set_scope("both")
+        self.assertTrue(s.r_mute.isEnabled())
+
+
+class QuietTest(test_notice.Case):
+    def test_only_the_tray_hint_by_itself(self):
+        self.assertFalse(config.DEFAULTS["notices"])
+        self.core.notify.emit("가")
+        self.core.notify_undo.emit("나")
+        self.assertIsNone(self.shown())
+        self.win.show()
+        self.win.close()
+        self.assertIn("트레이", self.shown().text.text())
+        self.shown().close()
+        self.win.show()
+        self.win.close()
+        self.assertIsNone(self.shown())
+
+
+if __name__ == "__main__":
+    unittest.main()

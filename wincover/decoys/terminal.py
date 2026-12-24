@@ -3,9 +3,10 @@
 import datetime
 import math
 
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPen
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QColor, QImage, QPainter
 
+from . import realfonts as rf
 from .base import ICONS, caption_buttons, font_of
 
 
@@ -652,48 +653,64 @@ KEYS = ("도움말", "메뉴", "보기", "편집", "복사", "이동", "새디�
 
 
 class _Grid:
-    """글자 화면: 칸 좌표로 채우고 쓰고 선을 긋는다."""
+    """도스의 글자 화면: 80열, 글자 8×16 점(한글 16×16). 작은 그림에 그린 뒤 창에 꽉 차게 키운다.
+    fill·text 는 칸 좌표, line·dot 은 점 좌표."""
+
+    cw, ch = 8, 16
 
     def __init__(self, v):
-        W, H = v.W, v.H
-        ch = max(14, H / 50, min(H / 25, W / 40))
-        self.cols, self.rows = max(1, int(W / (ch / 2))), max(1, int(H / ch))
-        self.p, self.cw, self.ch = v.p, W / self.cols, H / self.rows
-        self.size = min(self.ch * .9, self.cw / .56)
+        d = v.p.q.device()
+        self.out = v.p.q
+        self.w, self.h = d.width(), d.height()
+        cell = max(14, v.H / 50, min(v.H / 25, v.W / 40))
+        cols = int(v.W / (cell / 2))
+        if v.W <= v.H * 2.5:            # 아주 납작한 창만 80열보다 넓게
+            cols = min(cols, 80)
+        self.cols = max(1, min(cols, self.w // self.cw))
+        self.rows = max(1, min(int(v.H / cell), self.h // self.ch))
+        self.im = QImage(self.cols * self.cw, self.rows * self.ch, QImage.Format_RGB32)
+        self.im.fill(QColor(DBLACK))
+        self.q = QPainter(self.im)
+        self.q.setFont(rf.bitmap_font(self.ch, mono=True))
+
+    def show(self):
+        self.q.end()
+        rf.enlarge(self.out, self.im, 0, 0, self.w, self.h)
+
+    def dot(self, x, y, w, h, color):
+        self.q.fillRect(int(x), int(y), int(w), int(h), QColor(color))
 
     def fill(self, c, r, n, color, rows=1):
-        self.p.fill(c * self.cw, r * self.ch, n * self.cw, rows * self.ch, color)
+        self.dot(c * self.cw, r * self.ch, n * self.cw, rows * self.ch, color)
 
-    def text(self, c, r, s, color, room=None, bold=True):
-        p, cw = self.p, self.cw
+    def text(self, c, r, s, color, room=None):
         room = self.cols - c if room is None else min(room, self.cols - c)
-        cy = (r + .5) * self.ch
+        self.q.setPen(QColor(color))
         col = 0
         for ch in s:
             n = 1 + _wide(ch)
             if col + n > room:
                 break
             if ch != " ":
-                p.text((c + col) * cw, cy, ch, self.size * (1.08 if n == 2 else 1), color, "mono", bold, cw * n, "c")
+                self.q.drawText((c + col) * self.cw, r * self.ch + 13, ch)
             col += n
         return col
 
     def x(self, c):
-        return (c + .5) * self.cw
+        return c * self.cw + self.cw // 2
 
     def y(self, r):
-        return (r + .5) * self.ch
+        return r * self.ch + self.ch // 2
 
     def line(self, a, b, color):
-        pen = max(1, int(self.p.s * max(1, self.ch / 18)))
-        self.p.q.setPen(QPen(QColor(color), pen, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin))
-        self.p.q.drawLine(QPointF(self.p.px(a[0]), self.p.px(a[1])), QPointF(self.p.px(b[0]), self.p.px(b[1])))
+        """가로 또는 세로로 한 점 굵기."""
+        (x0, y0), (x1, y1) = sorted((a, b))
+        self.dot(x0, y0, int(x1) - int(x0) + 1, int(y1) - int(y0) + 1, color)
 
     def frame(self, c, r, w, h, color):
         """이중선 테두리."""
         x0, x1, y0, y1 = self.x(c), self.x(c + w - 1), self.y(r), self.y(r + h - 1)
-        g = min(self.cw * .22, self.ch * .12)
-        for d in (-g, g):
+        for d in (-2, 2):
             corners = ((x0 + d, y0 + d), (x1 - d, y0 + d), (x1 - d, y1 - d), (x0 + d, y1 - d))
             for a, b in zip(corners, corners[1:] + corners[:1]):
                 self.line(a, b, color)
@@ -721,10 +738,11 @@ def _panel(g, c, w, h, path, rows, parent, selected):
     g.frame(c, 1, w, h, LCYAN)
     title = f" {path} "
     tc = c + max(1, (w - len(title)) // 2)
-    g.p.fill(tc * g.cw, 1.08 * g.ch, min(len(title), w - 2) * g.cw, .84 * g.ch, DCYAN if selected is not None else NAVY)
+    g.fill(tc, 1, min(len(title), w - 2), DCYAN if selected is not None else NAVY)
     g.text(tc, 1, title, DBLACK if selected is not None else LCYAN, w - 2)
     inner = w - 2
-    cols = [("크기", 9), ("날짜", 10), ("시각", 5)]
+    short = inner < 40                      # 80열에서는 연도를 두 자리로
+    cols = [("크기", 9), ("날짜", 8 if short else 10), ("시각", 5)]
     while cols and inner - sum(n + 1 for _, n in cols) < 13:
         cols.pop()
     namew = inner - sum(n + 1 for _, n in cols)
@@ -754,7 +772,7 @@ def _panel(g, c, w, h, path, rows, parent, selected):
             g.text(c + 10, r, ext, color, 3)
         else:
             g.text(c + 1, r, name, color, namew)
-        values = {"크기": "<DIR>" if folder else f"{size:,}", "날짜": date, "시각": tm}
+        values = {"크기": "<DIR>" if folder else f"{size:,}", "날짜": date[2:] if short else date, "시각": tm}
         for (label, n), s in zip(cols, starts):
             g.text(s + n - len(values[label]), r, values[label], color, n)
         if on:
@@ -772,9 +790,12 @@ def _panel(g, c, w, h, path, rows, parent, selected):
 
 
 def dos(v):
-    p = v.p
-    p.fill(0, 0, v.W, v.H, DBLACK)
     g = _Grid(v)
+    _screen(g)
+    g.show()
+
+
+def _screen(g):
     cols, rows = g.cols, g.rows
     if cols < 4 or rows < 2:
         g.text(0, 0, "C:\\>_", DGREY)
@@ -809,7 +830,7 @@ def dos(v):
     g.fill(0, r, cols, DBLACK)
     used = g.text(0, r, "C:\\WORK>", DGREY)
     g.fill(used, r, 1, DBLACK)
-    p.fill(used * g.cw, (r + .78) * g.ch, g.cw, max(1.5, g.ch * .12), DWHITE)
+    g.dot(used * g.cw, r * g.ch + 13, g.cw, 2, DWHITE)
     if not bars:
         return
     _keys(g, rows - 1)

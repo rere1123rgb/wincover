@@ -12,7 +12,7 @@ import shutil
 import sys
 import time
 
-from . import APP_ID
+from . import APP_ID, iconset
 
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA")
                         or os.path.join(os.path.expanduser("~"), "AppData", "Local"), APP_ID)
@@ -74,6 +74,7 @@ DEFAULTS = {
     "boss_style": {"cover_mode": "decoy", "decoy_image": "update"},     # 보스 키를 누르면 띄울 화면
     "boss_monitors": {},        # 따로 정한 모니터 {고유 이름: 화면(boss_style 과 같은 모양) / "black" / "off"(가리지 않기)}
     "boss_mute": True,          # 보스 키를 누르면 소리도 끄기
+    "cover_mute": False,        # 가리는 동안 PC 전체의 소리도 끄기
     "boss_click": False,        # 보스 키 화면을 클릭하면 아래 창이 눌린다
     "boss_button": True,        # 보스 키 화면에 [가림 풀기] 버튼이 나온다. 끄면 단축키로만 닫는다
     "region_size": [1200, 600],  # 크기를 입력해서 추가할 때 마지막으로 쓴 가로·세로
@@ -103,13 +104,13 @@ DEFAULTS = {
     "lab": {},                  # 실험실에서 조절한 값(labfx.DEFAULTS)
     "confirm_remove": True,     # 목록에서 뺄 때·가림판을 없앨 때 확인 창을 띄움
     "hide_own_windows": False,  # 창가리기 창들을 캡처·화면 공유에 안 보이게(SetWindowDisplayAffinity)
-    "notices": True,            # 창가리기가 한 일을 화면 귀퉁이에 잠깐 알리기(캡처에는 안 찍힘)
+    "notices": False,           # 창가리기가 한 일을 화면 귀퉁이에 잠깐 알리기(캡처에는 안 찍힘)
     "monitor_cover_warned": False,  # 모니터 전체 가리기 안내를 이미 보여 줌
     "capture_only_all": False,  # 공유 화면에서만 가리기(내 화면엔 그대로). 켜면 capture_blur 보다 앞선다
     "pick_own_windows": False,  # '창가리기' 프로그램 창도 가릴 대상으로 고를 수 있게
     "own_name": "off",          # 제목 표시줄·작업 표시줄·트레이에 보일 우리 이름: off(그대로) / clear(지우기) / custom(바꾸기)
     "own_name_text": "",
-    "own_icon": "app",          # 우리 아이콘: app(그대로) / ownicons.KINDS / file(고른 파일)
+    "own_icon": "app",          # 우리 아이콘: app(그대로) / iconset.KINDS / file(고른 파일)
     "own_icon_file": "",        # 고른 파일의 아이콘을 복사해 둔 것의 이름(DATA_DIR 의 own 폴더)
     "use_gpu": True,            # GPU로 그리기(못 쓰는 PC는 자동으로 CPU)
     "first_run_done": False,    # 처음 켤 때 간단 설정을 마쳤거나 건너뛰었는가
@@ -137,7 +138,7 @@ CHOICES = {"cover_mode": ("blur", "mosaic", "solid", "image", "near", "decoy"),
            "image_fit": ("cover", "contain", "stretch", "tile"), "text_align": ("left", "center", "right"),
            "title_mask": ("off", "clear", "custom"), "spot_shape": ("circle", "band"),
            "own_name": ("off", "clear", "custom"),
-           "own_icon": ("app", "memo", "doc", "folder", "calc", "calendar", "gear", "window", "none", "file"),
+           "own_icon": iconset.KINDS + ("file",),
            "usage": ("", "share", "near", "both"), "idle_mode": ("solid", "all"), "lock_mode": ("solid", "all")}
 STRENGTH_MODES = ("blur", "mosaic", "near")      # 강도가 있는 효과
 RECENT_IMAGES = 4           # 지금 쓰는 그림까지 이만큼 기억한다
@@ -159,7 +160,7 @@ PRESET_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "i
                "cover_titlebar", "click_through", "reveal_when_active", "auto_apps",
                "title_keywords", "share_border", "notify_cover", "notify_only_sharing",
                "share_auto", "share_apps", "idle_cover_sec", "idle_mode", "lock_cover", "lock_mode", "reveal_typing", "reveal_typing_sec", "fade",
-               "title_mask", "title_text", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "boss_button", "panels")
+               "title_mask", "title_text", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "boss_button", "cover_mute", "panels")
 BOSS_KEYS = ("cover_mode", "color", "image", "decoy_exe", "decoy_title", "decoy_image", "decoy_name")
 
 
@@ -261,7 +262,12 @@ def _window_ok(p):
     """창 하나. 같은 창인지 알아볼 값(who)이 없으면 None."""
     if not (isinstance(p, dict) and _num(p.get("id")) and isinstance(p.get("who"), list) and len(p["who"]) == 3):
         return None
-    return _row_ok(p)
+    p = _row_ok(p)
+    if "auto" in p:             # 없으면 이것을 적지 않던 판의 것(engine 의 restore)
+        why = p["auto"]
+        ok = isinstance(why, list) and len(why) == 2 and why[0] in ("auto_apps", "title_keywords") and isinstance(why[1], str)
+        p["auto"] = why if ok else None
+    return p
 
 
 _ROWS = {"panels": _panel_ok, "windows": _window_ok, "monitors": _monitor_ok}

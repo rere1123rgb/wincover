@@ -19,7 +19,7 @@ from PySide6.QtGui import QColor, QImage                            # noqa: E402
 from PySide6.QtWidgets import (QApplication, QColorDialog, QDialog, QFileDialog, QMessageBox, QSystemTrayIcon,  # noqa: E402
                                QWidget)
 
-from wincover import config, disguise, engine as eng, gui, ownicons, shell, theme, widgets, win      # noqa: E402
+from wincover import config, disguise, engine as eng, gui, iconset, ownicons, shell, theme, widgets, win      # noqa: E402
 from wincover.lab import CalibDialog                                # noqa: E402
 from wincover.preview import PreviewWindow                          # noqa: E402
 from wincover.settings_window import ShareAppsDialog                # noqa: E402
@@ -141,7 +141,7 @@ class WindowsTest(Case):
         for kw, name in zip(HIDE, NAMES):
             self.set(**kw)
             now = [(w.windowTitle(), shown(w)) for w in ws]
-            pic = picture(ownicons.to_icon([ownicons.draw(kw["own_icon"], n) for n in ownicons.SIZES]))
+            pic = picture(ownicons.to_icon(ownicons.pictures(kw["own_icon"])))
             for title, t, ic in self.boxes():
                 now.append((title, t))
                 self.assertEqual(picture(ic), pic, title)
@@ -197,7 +197,7 @@ class WindowsTest(Case):
     def test_settings_changed_all_at_once(self):
         self.main.show()
         self.set(own_name="custom", own_name_text="회의록", own_icon="memo")
-        with mock.patch.object(gui, "ask", lambda *a, **k: (True, False)):
+        with mock.patch.object(gui, "ask", lambda *a, **k: (True, [on for _t, on in a[5]])):
             self.assertTrue(self.core.reset_settings())
             self.assertEqual(shown(self.main), "창가리기")
             self.assertEqual(picture(self.main.windowHandle().icon()), picture(ownicons.make_icon(True)))
@@ -292,16 +292,17 @@ class TrayTest(Case):
 
     def test_both_states_in_every_kind(self):
         t = self.tray()
-        for kind, _name in (("app", ""),) + ownicons.KINDS:
+        for kind in iconset.KINDS:
             self.set(own_icon=kind)
             on, off = (picture(disguise.tray_icon(x), 16) for x in (True, False))
             self.assertGreater(differs(on, off), 70, kind)
             self.assertTrue(colours(on) and colours(off), kind)             # 누를 곳은 늘 있다
             self.assertEqual(picture(t.tray.icon(), 16), on, kind)
-            if kind not in ("app", "none"):
+            if kind != "none":
                 self.assertEqual(on, picture(disguise.icon(), 16), kind)
-                self.assertLess(max(c for c, _a in colours(off)), 20, kind)       # 꺼지면 색이 빠진다
-                self.assertGreater(max(c for c, _a in colours(on)), 30, kind)
+                self.assertLess(max(c for c, _a in colours(off)), 20 if iconset.FAMILY[kind] != "app" else 30, kind)      # 꺼지면 색이 빠진다
+                if not iconset.source(kind) and kind not in ("gear_gray", "gear_mac", "app_black", "win_mac"):
+                    self.assertGreater(max(c for c, _a in colours(on)), 30, kind)
 
     def test_menu(self):
         t = self.tray()
@@ -340,7 +341,7 @@ class FileTest(Case):
         return picture(disguise.icon())
 
     def test_kinds_of_files(self):
-        ico = self.path("그림.ico", ownicons.ico([ownicons.draw("gear", n) for n in ownicons.SIZES]))
+        ico = self.path("그림.ico", ownicons.ico([ownicons.picture("gear", n) for n in ownicons.SIZES]))
         self.assertLess(differs(self.use(ico), picture(disguise.icon("gear"))), 4)
         self.assertEqual(self.use(self.image("그림.png")).pixelColor(16, 16), QColor("#cc2244"))
         wide = self.use(self.image("넓은 그림.png", 200, 100))
@@ -353,7 +354,7 @@ class FileTest(Case):
             self.assertLess(differs(self.use(self.path(name)), want), 4, name)
 
     def test_files_without_an_icon(self):
-        good = ownicons.ico([ownicons.draw("gear", 32)])
+        good = ownicons.ico([ownicons.picture("gear", 32)])
         for p in (self.path("글.ico", "아이콘이 아님".encode("utf-8")), self.path("빈 것.png", b""), self.path("없는 것.ico"), self.dir,
                   self.path("글.txt", b"abc"), self.path("잘린 것.ico", good[:40]), self.path("깨진 것.lnk", b"\x4c\0\0\0" * 9),
                   self.path("프로그램이 아님.exe", b"MZ" + b"\0" * 200), self.path("큰 척.ico", struct.pack("<HHH", 0, 1, 65535))):
@@ -386,7 +387,7 @@ class FileTest(Case):
 
     def test_icon_file_for_the_taskbar(self):
         self.assertEqual(disguise.icon_file(), "")
-        for kind, _name in ownicons.KINDS:
+        for kind in iconset.KINDS[1:]:
             self.set(own_icon=kind)
             ims = ownicons.load(disguise.icon_file())
             self.assertEqual([im.width() for im in ims], list(ownicons.SIZES), kind)
@@ -400,12 +401,12 @@ class FileTest(Case):
             self.assertEqual(disguise.take(SHELL32), "")
             self.set(own_icon="memo")
             self.assertEqual(disguise.icon_file(), "")
-        self.assertEqual(picture(disguise.icon()), picture(ownicons.to_icon([ownicons.draw("memo", n) for n in ownicons.SIZES])))
+        self.assertEqual(picture(disguise.icon()), picture(ownicons.to_icon(ownicons.pictures("memo"))))
 
 
 class ConfigTest(Case):
     def test_choices(self):
-        self.assertEqual(set(config.CHOICES["own_icon"]), {"app", "file"} | {k for k, _n in ownicons.KINDS})
+        self.assertEqual(set(config.CHOICES["own_icon"]), {"file"} | set(iconset.KINDS))
         self.assertEqual(set(disguise.KEYS), {k for k in config.DEFAULTS if k.startswith("own_")})
         self.assertLessEqual(set(disguise.KEYS), set(config.LOCAL_KEYS))
         self.assertFalse(set(disguise.KEYS) & set(config.PRESET_KEYS))
@@ -455,7 +456,7 @@ class SettingsTest(Case):
     def test_icons(self):
         s = self.settings()
         tiles = s.own_icons.tiles
-        self.assertEqual(set(tiles), set(config.CHOICES["own_icon"]))
+        self.assertEqual(list(tiles), [key for key, _name, _rows in iconset.FAMILIES] + ["file"])
         self.assertTrue(tiles["file"].isHidden())
         for key in ("memo", "none", "app"):
             tiles[key].click()

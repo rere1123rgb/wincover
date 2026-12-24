@@ -401,6 +401,55 @@ class WindowsTest(unittest.TestCase):
         d._ok()
         self.assertEqual(d.chosen, {"decoy_image": "word", "decoy_exe": "", "decoy_title": "", "decoy_name": "주간 보고"})
 
+    def _pick_decoys(self, bar, value, last):
+        """효과 줄에서 위장 화면을 열고 누를 때마다 그때의 설정(value())을 적는다. last = 마지막에 누르는 단추의 이름."""
+        seen = []
+
+        def use(d):
+            for key in ("word", "update", "mail"):
+                d.gallery.tiles[key].click()
+                seen.append(value("decoy_image"))
+            d.name.setText("새 이름")
+            d.name.textEdited.emit("새 이름")
+            seen.append(value("decoy_name"))
+            with mock.patch.object(widgets.ProgramPickerDialog, "exec",
+                                   lambda p: setattr(p, "chosen", {"exe": "calc.exe", "title": "계산기"}) or True):
+                d.gallery.tiles["program"].click()
+            seen.append((value("decoy_image"), value("decoy_exe")))
+            d.gallery.tiles["pdf"].click()
+            seen.append((value("decoy_image"), value("decoy_exe")))
+            next(b for b in d.findChildren(type(d.btn_ok)) if b.text() == last).click()
+            return d.result()
+        with mock.patch.object(widgets.DecoyPickerDialog, "exec", use):
+            bar._pick_decoy()
+        self.assertEqual(seen, ["word", "update", "mail", "새 이름", ("", "calc.exe"), ("pdf", "")])
+
+    def test_decoys_show_at_once(self):
+        """고르는 대로 바로 바뀌고, [취소]면 열 때의 것으로 돌아간다. [확인]이면 그대로 남는다."""
+        cfg = self.core.cfg
+        self.core.set_values({"cover_mode": "decoy", "decoy_image": "excel", "decoy_name": "", "decoy_exe": "", "decoy_title": ""})
+        self.win.effect.set_values(cfg)
+        keys = widgets.DecoyPickerDialog.KEYS
+        before = [cfg[k] for k in keys]
+        self._pick_decoys(self.win.effect, cfg.get, "취소")
+        self.assertEqual([cfg[k] for k in keys], before)
+        self._pick_decoys(self.win.effect, cfg.get, "확인")
+        self.assertEqual([cfg[k] for k in keys], ["", "", "새 이름", "pdf"])
+
+    def test_no_other_screen_between(self):
+        """프로그램과 기본 화면을 오갈 때, 둘 다 비어서 다른 화면이 보이는 순간이 없다."""
+        for cur, key in (({"decoy_exe": "calc.exe", "decoy_title": "계산기"}, "word"), ({"decoy_image": "word"}, "program")):
+            now, states = dict.fromkeys(widgets.DecoyPickerDialog.KEYS, ""), []
+            now.update(cur)
+            d = widgets.DecoyPickerDialog(cur, self.win)
+            d.changed.connect(lambda k, v: (now.update({k: v}), states.append(bool(now["decoy_image"] or now["decoy_exe"]))))
+            with mock.patch.object(widgets.ProgramPickerDialog, "exec",
+                                   lambda p: setattr(p, "chosen", {"exe": "notepad.exe", "title": "메모장"}) or True):
+                d.gallery.tiles[key].click()
+            d.reject()
+            self.assertTrue(states and all(states), key)
+            self.assertEqual({k: v for k, v in now.items() if v}, cur)
+
     def test_decoy_gallery_program_and_file(self):
         d = widgets.DecoyPickerDialog({"decoy_image": "excel"}, self.win)
         with mock.patch.object(widgets.ProgramPickerDialog, "exec", lambda s: False):
@@ -446,7 +495,7 @@ class WindowsTest(unittest.TestCase):
                 opened.clear()
         g.tabs[0].click()
         g.tiles["word"].setFocus()
-        QTest.keyClick(g.tiles["word"], Qt.Key_Return)      # 엔터로 고르고, 한 번 더 치면 [선택]
+        QTest.keyClick(g.tiles["word"], Qt.Key_Return)      # 엔터로 고르고, 한 번 더 치면 [확인]
         self.assertEqual((g.key, d.chosen), ("word", None))
         QTest.keyClick(g.tiles["word"], Qt.Key_Return)
         self.assertEqual(d.chosen["decoy_image"], "word")

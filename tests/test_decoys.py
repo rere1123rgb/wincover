@@ -43,7 +43,8 @@ class DecoysTest(unittest.TestCase):
         """같은 장면은 늘 같은 그림이고, 다음 장면은 다르다. 너무 자주 바뀌지 않는다."""
         for kind in decoys.LABELS:
             steps = [decoys.step(kind, s) for s in range(0, 600)]
-            self.assertLessEqual(sum(a != b for a, b in zip(steps, steps[1:])), 200, kind)
+            most = 600 if kind in ("meeting", "lecture", "install") else 200       # 시계나 진행 상황이 초마다 바뀌는 것
+            self.assertLessEqual(sum(a != b for a, b in zip(steps, steps[1:])), most, kind)
             one, two = steps[0], next((s for s in steps if s != steps[0]), None)
             im = decoys.draw(kind, 1000, 700, now=NOW, step=one)
             self.assertEqual(im, decoys.draw(kind, 1000, 700, now=NOW, step=one), kind)

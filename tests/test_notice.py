@@ -41,6 +41,10 @@ class Case(unittest.TestCase):
 
 
 class NoticeTest(Case):
+    def setUp(self):
+        super().setUp()
+        self.cfg["notices"] = True
+
     def test_out_of_captures_except_over_remote_access(self):
         self.core.notify.emit("영역을 가렸어요")
         n = self.shown()

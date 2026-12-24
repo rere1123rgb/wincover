@@ -907,7 +907,7 @@ def _folder(p, x, y, s):
 def _file_icon(p, kind, x, y):
     if kind == "folder":
         _folder(p, x, y, 16)
-    elif kind in ("excel", "word", "powerpoint", "notepad") and kind in ICONS:
+    elif kind in ("excel", "word", "powerpoint", "notepad", "install") and kind in ICONS:
         p.icon(kind, x, y, 16)
     else:
         p.box(x + 2, y, 12, 16, "#ffffff", "#9a9a9a", r=1.5)
@@ -971,7 +971,7 @@ def _ex_nav(v, x, y, w, y1):
             if cy + 10 > y1:
                 break
             indent = 16 if g == 2 and kind == "drive" else 0
-            on = label == "문서"
+            on = label == (v.place["path"][-1] if v.place else "문서")
             if on:
                 p.box(x + 8, cy - 15, w - 16, 30, "#e8e8e8", r=4)
             if g == 2 and kind != "drive":
@@ -992,7 +992,9 @@ def _when(day, hh, mm):
 
 
 def _ex_rows(v, visible):
-    """(항목들, 고른 번호). 폴더가 먼저이고 이름순."""
+    """(항목들, 고른 번호). 폴더가 먼저이고 이름순. v.place 가 있으면 거기 적힌 것들."""
+    if v.place:
+        return v.place["rows"], v.place["sel"]
     today = _today(v.now)
     total = max(34, visible + 9)
     nf = 7 if total < 50 else min(len(FOLDERS), total // 6)
@@ -1016,7 +1018,7 @@ def _ex_list(v, x, y, w, y1):
     visible = max(0, int((y1 - y - 36) // 28))
     rows, sel = _ex_rows(v, visible)
     cols = [("이름", 300), ("수정한 날짜", 160), ("유형", 170), ("크기", 90), ("만든 날짜", 160), ("만든 이", 110), ("태그", 110),
-            ("제목", 220), ("회사 구분", 130), ("상태", 100)]
+            ("제목", 220), ("회사 구분", 130), ("상태", 100)][:4 if v.place else None]
     bar = 14 if w >= 200 else 0
     out, used = [], 0
     for name, cw in cols:
@@ -1041,8 +1043,13 @@ def _ex_list(v, x, y, w, y1):
     for i, (name, kind, day, hh, mm, typ, size) in enumerate(rows):
         if cy >= y1:
             break
+        if kind == "group":                                 # 날짜 묶음의 제목
+            p.chevron(x + 18, cy + 15, EX_SUB, 3)
+            p.text(x + 30, cy + 15, name, 12.5, "#1f3b6d", w=w - bar - 40)
+            cy += 28
+            continue
         if i == sel:
-            p.box(x + 12, cy + 1, min(used * min(k, 1.9), w - bar - 16), 26, EX_SEL, "#99d1ff", r=3)
+            p.box(x + 12, cy + 1, min(used * min(k, 1.9), w - bar - 16), 26, "#dcdcdc" if v.idle else EX_SEL, "#c4c4c4" if v.idle else "#99d1ff", r=3)
         made = _before(day, i % 6)
         vals = {"이름": name, "수정한 날짜": _when(day, hh, mm), "유형": typ, "크기": size, "만든 날짜": f"{made:%Y-%m-%d}",
                 "만든 이": BUYERS[(i * 5) % 6], "태그": ("", "업무", "", "보고", "", "")[i % 6],
@@ -1062,7 +1069,7 @@ def _ex_list(v, x, y, w, y1):
     if bar and y1 - y - 32 >= 40:
         scrollbar(p, x + w - bar, y + 32, y1 - y - 32, max(.05, visible / len(rows)), 0.0, "#ffffff", "#b5b5b5", bar, False)
     p.q.restore()
-    return len(rows)
+    return sum(r[1] != "group" for r in rows)
 
 
 def _ex_info(v, x, y, w, y1):
@@ -1103,12 +1110,14 @@ def _ex_info(v, x, y, w, y1):
 
 
 def explorer(v):
+    """v.place = 문서 폴더 대신 보일 것 {path: 경로, rows: 항목들(_ex_rows), sel: 고른 번호, size: 고른 것의 크기}."""
     p, W, H = v.p, v.W, v.H
+    where = v.place["path"] if v.place else ("내 PC", "문서", v.name)
     p.fill(0, 0, W, H, "#ffffff")
     y = 0
     if v.caption:
-        p.fill(0, 0, W, 40, "#e8eef7")
-        bw = caption_buttons(v, 40, EX_INK)
+        p.fill(0, 0, W, 40, "#f3f3f3" if v.idle else "#e8eef7")
+        bw = caption_buttons(v, 40, "#8a8a8a" if v.idle else EX_INK)
         x = 10
         tw = min(240, W - bw - x - (40 if W >= 340 else 4))
         if tw >= 34:
@@ -1116,7 +1125,7 @@ def explorer(v):
             p.fill(x, 30, tw, 10, "#f7f9fc")
             _folder(p, x + 9, 16, 16)
             if tw >= 60:
-                p.text(x + 32, 24, v.name, 12, EX_INK, w=tw - (62 if tw >= 110 else 38))
+                p.text(x + 32, 24, where[-1], 12, EX_SUB if v.idle else EX_INK, w=tw - (62 if tw >= 110 else 38))
             if tw >= 110:
                 p.glyph(0xE8BB, x + tw - 17, 24, 8.5, EX_INK)
             if W >= 340:
@@ -1137,7 +1146,7 @@ def explorer(v):
             p.box(x, cy - 16, aw, 32, "#ffffff", EX_LINE, r=5)
             _nav_icon(p, "pc", x + 18, cy)
             cx = x + 34
-            parts = ["내 PC", "문서", v.name]
+            parts = list(where)
             while len(parts) > 1 and sum(p.width(t, 12.5) + 30 for t in parts) > aw - 40:
                 parts.pop(0)
             for t in parts:
@@ -1147,7 +1156,7 @@ def explorer(v):
         if sw:
             sx = W - 12 - sw
             p.box(sx, cy - 16, sw, 32, "#ffffff", EX_LINE, r=5)
-            p.text(sx + 12, cy, f"{v.name} 검색", 12.5, EX_SUB, w=sw - 40)
+            p.text(sx + 12, cy, f"{where[-1]} 검색", 12.5, EX_SUB, w=sw - 40)
             p.glyph(0xE721, sx + sw - 18, cy, 13, EX_SUB)
         y += 48
     if H - y >= 140:                                         # 명령 모음
@@ -1197,7 +1206,7 @@ def explorer(v):
         _ex_nav(v, 0, y, left, bottom)
         p.vline(left - 1, y, bottom - y, EX_LINE)
     right = 0
-    if W >= 1300 and bottom - y >= 300:
+    if W >= 1300 and bottom - y >= 300 and not v.place:
         right = 300 if W < 2200 else 420
         _ex_info(v, W - right, y, right, bottom)
     count = 34
@@ -1219,7 +1228,7 @@ def explorer(v):
         x = 14 + used + 26
         if rx - x >= 170:
             p.vline(x - 13, bottom + 6, 14, "#c8c8c8")
-            p.text(x, cy, "1개 항목 선택함 24.5KB", 12, EX_INK, w=rx - x)
+            p.text(x, cy, "1개 항목 선택함 " + (v.place["size"] if v.place else "24.5KB"), 12, EX_INK, w=rx - x)
 
 
 def _explorer_icon(p):

@@ -4,9 +4,10 @@ import math
 import random
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
+from PySide6.QtGui import QColor, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 
-from .base import NEW_WINDOWS, Pen, wrap
+from . import realfonts as rf
+from .base import NEW_WINDOWS, Pen
 
 UPDATE_BACK = "#000000" if NEW_WINDOWS else "#0078d7"
 
@@ -47,7 +48,7 @@ def _ring_angles(sec):
 
 
 # 이름표 -> (들어가야 할 너비, 높이, 가운데의 세로 자리(비율, 거기에 더할 u), 바탕색)
-RINGS = {"update": (380, 330, .5, -86, UPDATE_BACK), "boot": (300, 420, .5, 168, "#000000"), "chkdsk": (420, 470, .5, 120, "#000000")}
+RINGS = {"update": (380 if NEW_WINDOWS else 480, 330, .5, -86, UPDATE_BACK), "boot": (300, 420, .5, 168, "#000000"), "chkdsk": (420, 470, .5, 120, "#000000")}
 
 
 def ring_rect(kind, w, h, scale):
@@ -92,9 +93,9 @@ def update(v):
     else:
         lines, end = ("업데이트 작업 중 %d%% 완료" % v.step, "PC를 끄지 마세요. 이 작업은 시간이 걸립니다."), "PC가 여러 번 다시 시작됩니다."
     for i, t in enumerate(lines):
-        p.text(0, H * .5 - 2.5 + 35 * i, t, 22, "#ffffff", "ko", w=W, align="c")
+        rf.text(p, 0, H * .5 - 2.5 + 35 * i, t, 23, "#ffffff", "logon", w=W, align="c")
     if end and H > 480:
-        p.text(0, H - 72.5, end, 22, "#ffffff", "ko", w=W, align="c")
+        rf.text(p, 0, H - 72.5, end, 23, "#ffffff", "logon", w=W, align="c")
 
 
 # ───────────────────────── 부팅·디스크 검사 ─────────────────────────
@@ -118,7 +119,7 @@ def disk_percent(sec):
 def chkdsk(v):
     p, W, H = _ring(v, "chkdsk")
     _logo(p, W / 2, H * .5 - 84, 116)
-    p.text(0, H * .5 + 194, "드라이브 검사 및 복구 중 (C:): %d%% 완료" % v.step, 20, "#ffffff", "ko", w=W, align="c")
+    rf.text(p, 0, H * .5 + 194, "드라이브 검사 및 복구 중 (C:): %d%% 완료" % v.step, 23, "#ffffff", "boot", w=W, align="c")
 
 
 # ───────────────────────── 블루스크린 ─────────────────────────
@@ -148,27 +149,31 @@ def _qr(p, x, y, size):
 
 
 def bluescreen(v):
-    p, W, H = _fit(v, 760, 560)
+    p, W, H = _fit(v, 760, 660)
     p.fill(0, 0, W + 1, H + 1, "#0078d7")
     x, y = max(46, W * .125), max(40, H * .5 - 330)
-    p.text(x - 10, y + 82, ":(", 148, "#ffffff")
-    room, y = min(W - 2 * x, 1040), y + 210
+
+    def line(at, cy, t, size, w=None):
+        rf.text(p, at, cy, t, size, "#ffffff", "boot", w=w)
+    rf.text(p, x - 10, y + 82, ":(", 168, "#ffffff", "face")
+    room, y = min(W - 2 * x, 1040), y + 214
     text = ("디바이스" if NEW_WINDOWS else "PC") + "에 문제가 발생하여 다시 시작해야 합니다. 일부 오류 정보를 수집하고 있습니다. 그런 다음 자동으로 다시 시작합니다."
-    for t in wrap(p, text, room, 27, "ko"):
-        p.text(x, y, t, 27, "#ffffff", "ko")
-        y += 39
-    y += 26
-    p.text(x, y, "%d%% 완료" % v.step, 27, "#ffffff", "ko")
-    y += 58
-    _qr(p, x, y, 116)
-    tx, ty = x + 136, y + 8
-    for t in wrap(p, "이 문제와 가능한 해결 방법에 대한 자세한 내용은 https://www.windows.com/stopcode를 방문하세요.", min(room - 136, 640), 15, "ko"):
-        p.text(tx, ty, t, 15, "#ffffff", "ko")
-        ty += 22
-    ty += 12
+    for t in rf.wrap("boot", text, p.px(33), room * p.s):
+        line(x, y, t, 33)
+        y += 47
+    y += 22
+    line(x, y, "%d%% 완료" % v.step, 33)
+    y += 54
+    _qr(p, x, y, 124)
+    tx, ty = x + 144, y + 9
+    for t in rf.wrap("boot", "이 문제와 가능한 해결 방법에 대한 자세한 내용은 https://www.windows.com/stopcode를 방문하세요.",
+                     p.px(18), min(room - 144, 640) * p.s):
+        line(tx, ty, t, 18)
+        ty += 25
+    ty += 17
     for t in ("지원 담당자에게 문의할 경우 이 정보를 전달하세요.", "중지 코드: CRITICAL_PROCESS_DIED"):
-        p.text(tx, ty, t, 15, "#ffffff", "ko", w=room - 136)
-        ty += 22
+        line(tx, ty, t, 18, room - 144)
+        ty += 25
 
 
 # ───────────────────────── 잠금 화면 ─────────────────────────
@@ -212,11 +217,11 @@ def lock(v):
     date = "%d월 %d일 %s요일" % (t.tm_mon, t.tm_mday, "월화수목금토일"[t.tm_wday])
     if NEW_WINDOWS:
         y = max(74, H * .155)
-        p.text(0, y, clock, 112, "#ffffff", bold=True, w=W, align="c")
-        p.text(0, y + 82, date, 24, "#ffffff", "ko", bold=True, w=W, align="c")
+        rf.text(p, 0, y, clock, 124, "#ffffff", "clock", w=W, align="c")
+        rf.text(p, 0, y + 87, date, 27, "#ffffff", "date", w=W, align="c")
     else:
-        p.text(38, H - 190, clock, 112, "#ffffff")
-        p.text(44, H - 96, date, 44, "#ffffff", "ko", w=W - 60)
+        rf.text(p, 38, H - 190, clock, 128, "#ffffff", "clock")
+        rf.text(p, 44, H - 96, date, 46, "#ffffff", "date", w=W - 60)
     for i, code in enumerate((0xE701, 0xE83F)):
         p.glyph(code, W - 82 + 42 * i, H - 40, 21, "#ffffff")
 
@@ -227,26 +232,67 @@ def nosignal_place(sec):
     return int(max(0.0, sec) / 6) % 997
 
 
+def _small(w, h, color):
+    """비트맵 글자를 그릴 작은 그림과 그 붓."""
+    im = QImage(w, h, QImage.Format_RGB32)
+    im.fill(QColor(color))
+    return im, QPainter(im)
+
+
+def _say(q, x, base, t, px, color, w=None, align="l", thick=False):
+    """작은 그림에 비트맵 글자 한 줄. thick 는 한 점 옆에 겹쳐 찍어 굵게."""
+    f = rf.bitmap_font(px)
+    q.setFont(f)
+    q.setPen(QColor(color))
+    if align != "l":
+        room = (w or 0) - QFontMetrics(f).horizontalAdvance(t) - thick
+        x += room // 2 if align == "c" else room
+    for dx in range(1 + thick):
+        q.drawText(x + dx, base, t)
+
+
+def _osd():
+    """모니터가 띄우는 안내 상자(점 하나가 글자의 한 점)."""
+    w, h = 290, 132
+    im, q = _small(w, h, "#1d3f8f")
+    q.fillRect(1, 1, w - 2, 26, QColor("#16316f"))
+    edge = QColor("#7f9ddb")
+    for r in ((1, 0, w - 2, 1), (1, h - 1, w - 2, 1), (0, 1, 1, h - 2), (w - 1, 1, 1, h - 2)):
+        q.fillRect(*r, edge)
+    _say(q, 12, 19, "HDMI 1", 14, "#c9d8f7")
+    _say(q, 12, 19, "3840 x 2160", 12, "#8fa9e0", w - 24, "r")
+    white, red = QColor("#ffffff"), QColor("#ff8d7a")
+    for r in ((13, 48, 42, 2), (13, 76, 42, 2), (13, 48, 2, 30), (53, 48, 2, 30), (33, 78, 2, 7), (24, 85, 20, 2)):
+        q.fillRect(*r, white)
+    for i in range(14):
+        q.fillRect(27 + i, 56 + i, 2, 2, red)
+        q.fillRect(40 - i, 56 + i, 2, 2, red)
+    _say(q, 67, 58, "신호 없음", 16, "#ffffff", thick=True)
+    _say(q, 67, 80, "케이블 연결과 입력 신호를 확인하세요.", 12, "#dbe5fb")
+    q.fillRect(12, 100, w - 24, 1, QColor("#4f6fb8"))
+    _say(q, 0, 119, "잠시 후 절전 모드로 전환됩니다.", 12, "#a9bfec", w, "c")
+    q.end()
+    return im
+
+
+def _stamp(v, im):
+    """작은 그림을 몇 배로 키울지: 배율의 두 배를 넘지 않는 정수, 창이 좁으면 줄인다. (너비, 높이) 물리 픽셀."""
+    d = v.p.q.device()
+    w, h = d.width() * .94, d.height() * .94
+    k = max(1, min(int(2 * v.p.s + .5), int(w // im.width()), int(h // im.height())))
+    k = min(k, w / im.width(), h / im.height())
+    return max(1, round(im.width() * k)), max(1, round(im.height() * k))
+
+
 def nosignal(v):
-    p, W, H = _fit(v, 470, 250)
-    p.fill(0, 0, W + 1, H + 1, "#000000")
-    bw, bh = 430, 206
+    d, q = v.p.q.device(), v.p.q
+    q.fillRect(0, 0, d.width(), d.height(), QColor("#000000"))
+    im = _osd()
+    w, h = _stamp(v, im)
     n = v.step
-    x = (W - bw) * ((.5 + n * .618) % 1)
-    y = (H - bh) * ((.5 + n * .755) % 1)
-    p.box(x, y, bw, bh, "#1d3f8f", "#7f9ddb", r=6, lw=1.5)
-    p.fill(x + 2, y + 2, bw - 4, 40, "#16316f")
-    p.text(x + 18, y + 22, "HDMI 1", 15, "#c9d8f7")
-    p.text(x + bw - 118, y + 22, "3840 x 2160", 13, "#8fa9e0", w=100, align="r")
-    ix, iy = x + 66, y + 104
-    p.box(ix - 34, iy - 26, 68, 46, None, "#ffffff", r=4, lw=2.4)
-    p.path([(ix - 14, iy + 30), (ix + 14, iy + 30)], "#ffffff", 3)
-    p.path([(ix - 9, iy - 12), (ix + 9, iy + 6)], "#ff8d7a", 3.2)
-    p.path([(ix + 9, iy - 12), (ix - 9, iy + 6)], "#ff8d7a", 3.2)
-    p.text(x + 126, y + 86, "신호 없음", 30, "#ffffff", "ko", bold=True)
-    p.text(x + 126, y + 122, "케이블 연결과 입력 신호를 확인하세요.", 14, "#dbe5fb", "ko", w=bw - 140)
-    p.hline(x + 18, y + 156, bw - 36, "#4f6fb8")
-    p.text(x, y + 180, "잠시 후 절전 모드로 전환됩니다.", 13, "#a9bfec", "ko", w=bw, align="c")
+    x = round((d.width() - w) * ((.5 + n * .618) % 1))
+    y = round((d.height() - h) * ((.5 + n * .755) % 1))
+    rf.enlarge(q, im, x, y, w, h)
 
 
 # ───────────────────────── 화면 조정 ─────────────────────────
@@ -265,12 +311,13 @@ def colorbar(v):
     row(a, b, [(s, c) for c in ("#0000c0", "#131313", "#c000c0", "#131313", "#00c0c0", "#131313", "#c0c0c0")])
     n = 5 * s / 4
     row(b, H + 1, [(n, "#00214c"), (n, "#ffffff"), (n, "#32006a"), (n, "#131313"), (s / 3, "#090909"), (s / 3, "#131313"), (s / 3, "#1d1d1d"), (s, "#131313")])
-    p, W, H = _fit(v, 380, 260)
-    bw, bh = 332, 92
-    x, y = (W - bw) / 2, H * .335 - bh / 2
-    p.fill(x, y, bw, bh, "#000000")
-    p.text(x, y + 35, "화면 조정 시간", 30, "#ffffff", "ko", bold=True, w=bw, align="c")
-    p.text(x, y + 68, "잠시 기다려 주십시오", 15, "#cfcfcf", "ko", w=bw, align="c")
+    im, q = _small(166, 46, "#000000")
+    _say(q, 0, 21, "화면 조정 시간", 16, "#ffffff", im.width(), "c", True)
+    _say(q, 0, 38, "잠시 기다려 주십시오", 12, "#cfcfcf", im.width(), "c")
+    q.end()
+    d = v.p.q.device()
+    w, h = _stamp(v, im)
+    rf.enlarge(v.p.q, im, (d.width() - w) // 2, round(d.height() * .335 - h / 2), w, h)
 
 
 # ───────────────────────── 깨진 화면 ─────────────────────────

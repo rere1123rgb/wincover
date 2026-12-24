@@ -1,177 +1,26 @@
 # -*- coding: utf-8 -*-
-"""창가리기 아이콘과, 그 대신 쓸 그림: 어느 프로그램에나 있을 법한 아이콘 몇 가지, 사용자가 고른 파일의 아이콘.
+"""창가리기 아이콘과, 그 대신 쓸 아이콘(목록은 iconset): 직접 그린 것, Windows 에 든 것, 사용자가 고른 파일의 것.
 
-그림은 QImage 로 주고받는다. 작은 크기에서도 또렷하도록 자리를 화소에 맞추고, 테두리는 큰 도형 위에 작은 도형을 덮어 그린다.
+그림은 QImage 로 주고받는다.
 """
 import ctypes
 import ctypes.wintypes as wt
 import functools
-import math
 import os
 import struct
+import threading
 
-from PySide6.QtCore import QBuffer, QByteArray, QFileInfo, QIODevice, QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QBuffer, QByteArray, QFileInfo, QIODevice, QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap
 
 from PIL import Image
 
-from . import iconart
+from . import iconart, icondraw, iconset, win
 from .config import asset_path
+from .icondraw import dot  # noqa: F401
 
-KINDS = (("memo", "메모"), ("doc", "문서"), ("folder", "폴더"), ("calc", "계산기"), ("calendar", "달력"), ("gear", "설정"),
-         ("window", "빈 창"), ("none", "없음"))
 SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
 FILE_TYPES = "*.exe *.dll *.lnk *.ico *.png *.jpg *.jpeg *.bmp *.webp"
-
-
-# ------------------------------------------------------------------ 그리기
-class _Sheet:
-    """n×n 그림판. 자리는 0~1 로 적고, 화소에 맞춰 그린다."""
-
-    def __init__(self, n):
-        self.n = n
-        self.im = QImage(n, n, QImage.Format_ARGB32_Premultiplied)
-        self.im.fill(Qt.transparent)
-        self.p = QPainter(self.im)
-        self.p.setRenderHint(QPainter.Antialiasing)
-        self.p.setPen(Qt.NoPen)
-        self.line = max(1, int(n * .045 + .3))  # 테두리·글줄의 굵기(화소)
-
-    def at(self, v):
-        return round(v * self.n)
-
-    def rect(self, x0, y0, x1, y1, inset=0):
-        x, y = self.at(x0) + inset, self.at(y0) + inset
-        return QRectF(x, y, max(1, self.at(x1) - inset - x), max(1, self.at(y1) - inset - y))
-
-    def box(self, r, color, radius=0.0):
-        self.p.setBrush(QColor(color))
-        self.p.drawRoundedRect(r, radius * self.n, radius * self.n)
-
-    def shape(self, points, color):
-        path = QPainterPath(QPointF(*points[0]))
-        for q in points[1:]:
-            path.lineTo(QPointF(*q))
-        path.closeSubpath()
-        self.p.setBrush(QColor(color))
-        self.p.drawPath(path)
-
-    def lines(self, x0, x1, ys, color):
-        for y in ys:
-            r = self.rect(x0, y, x1, y)
-            r.setHeight(self.line)
-            self.box(r, color)
-
-
-def _memo(s):
-    r = s.rect(.13, .06, .87, .94)
-    s.box(r, "#C98B1E", .11)
-    inner = r.adjusted(s.line, s.line, -s.line, -s.line)
-    s.box(inner, "#FFF2C2", .07)
-    clip = QPainterPath()
-    clip.addRoundedRect(r, .11 * s.n, .11 * s.n)
-    s.p.save()
-    s.p.setClipPath(clip)
-    s.box(s.rect(.13, .06, .87, .27), "#F0A336")
-    s.p.restore()
-    s.lines(.29, .71, (.44, .64) if s.n <= 20 else (.42, .56, .70), "#CDA962")
-
-
-def _doc(s):
-    def page(d, color):
-        x0, y0, x1, y1, f = s.at(.17) + d, s.at(.05) + d, s.at(.83) - d, s.at(.95) - d, s.at(.27) - d * .4
-        s.shape([(x0, y0), (x1 - f, y0), (x1, y0 + f), (x1, y1), (x0, y1)], color)
-        return x1, y0, f
-    page(0, "#7E8DA5")
-    x, y, f = page(s.line, "#FFFFFF")
-    s.shape([(x - f, y), (x, y + f), (x - f, y + f)], "#C9D4E3")
-    if s.n <= 20:
-        s.lines(.33, .67, (.50, .70), "#9FB0C7")
-    else:
-        s.lines(.31, .52, (.35,), "#3F7FD9")
-        s.lines(.31, .69, (.50, .63, .76), "#A9B7CA")
-
-
-def _folder(s):
-    n = s.n
-    x0, x1, y0, y1, r = s.at(.05), s.at(.95), s.at(.15), s.at(.86), n * .07
-    back = QPainterPath()
-    back.addRoundedRect(QRectF(x0, y0, s.at(.45) - x0, s.at(.45) - y0), r, r)
-    back.addRoundedRect(QRectF(x0, s.at(.24), x1 - x0, y1 - s.at(.24)), r, r)
-    back.setFillRule(Qt.WindingFill)
-    s.p.setBrush(QColor("#DB9A2B"))
-    s.p.drawPath(back)
-    s.box(QRectF(x0, s.at(.35), x1 - x0, y1 - s.at(.35)), "#FFCE5E", .07)
-
-
-def _calc(s):
-    s.box(s.rect(.15, .05, .85, .95), "#465266", .11)
-    s.box(s.rect(.27, .17, .73, .35), "#DDE8F4", .03)
-    rows = 2 if s.n <= 20 else 3
-    top, bottom, left, right = s.at(.45), s.at(.85), s.at(.27), s.at(.73)
-    gap = max(1, round(s.n * .06))
-    w, h = (right - left - 2 * gap) // 3, (bottom - top - (rows - 1) * gap) // rows
-    for i in range(3):
-        for j in range(rows):
-            x, y = round(left + i * (right - left - w) / 2), round(top + j * (bottom - top - h) / (rows - 1))
-            s.box(QRectF(x, y, w, h), "#F2A33A" if i == 2 else "#A9B6C9", .015)
-
-
-def _calendar(s):
-    r = s.rect(.07, .13, .93, .93)
-    s.box(r, "#8292A9", .11)
-    s.box(r.adjusted(s.line, s.line, -s.line, -s.line), "#FFFFFF", .07)
-    clip = QPainterPath()
-    clip.addRoundedRect(r, .11 * s.n, .11 * s.n)
-    s.p.save()
-    s.p.setClipPath(clip)
-    s.box(s.rect(.07, .13, .93, .37), "#3B9C8C")
-    s.p.restore()
-    for x in (.29, .71):
-        q = s.rect(x, .05, x, .25)
-        q.setWidth(max(2, round(s.n * .08)))
-        q.moveLeft(round(x * s.n - q.width() / 2))
-        s.box(q, "#4D5D74", .04)
-    cols, rows = (3, 2) if s.n <= 20 else (4, 3)
-    d, x0, x1, y0, y1 = max(2, int(s.n * .1)), s.at(.20), s.at(.80), s.at(.47), s.at(.83)
-    for i in range(cols):
-        for j in range(rows):
-            x, y = round(x0 + (x1 - x0 - d) * i / (cols - 1)), round(y0 + (y1 - y0 - d) * j / (rows - 1))
-            s.box(QRectF(x, y, d, d), "#3B9C8C" if (i, j) == (cols - 2, 1) else "#B9C5D5", .02)
-
-
-def _gear(s):
-    n, teeth = s.n, 8
-    path, c = QPainterPath(), n / 2
-    for i in range(teeth):
-        a = 2 * math.pi * i / teeth
-        for da, r in ((-.27, .355), (-.17, .475), (.17, .475), (.27, .355)):
-            q = QPointF(c + n * r * math.sin(a + da), c - n * r * math.cos(a + da))
-            path.lineTo(q) if path.elementCount() else path.moveTo(q)
-    path.closeSubpath()
-    hole = QPainterPath()
-    hole.addEllipse(QPointF(c, c), n * .165, n * .165)
-    s.p.setBrush(QColor("#5C80B5"))
-    s.p.drawPath(path.subtracted(hole))
-
-
-def _window(s):
-    r = s.rect(.05, .13, .95, .87)
-    s.box(r, "#7E8DA5", .08)
-    s.box(r.adjusted(s.line, s.line, -s.line, -s.line), "#FFFFFF", .04)
-    bar = s.rect(.05, .13, .95, .36, s.line)
-    s.box(bar, "#6C9BE0")
-
-
-_DRAW = {"memo": _memo, "doc": _doc, "folder": _folder, "calc": _calc, "calendar": _calendar, "gear": _gear,
-         "window": _window, "none": lambda s: None}
-
-
-def draw(kind, n):
-    paint, s = _DRAW[kind], _Sheet(n)
-    paint(s)
-    s.p.end()
-    return s.im
 
 
 def faded(im):
@@ -190,17 +39,6 @@ def faded(im):
     return out
 
 
-def dot(n, on):
-    """아이콘을 없앴을 때 트레이에 남기는 작은 점(누를 곳은 있어야 한다)."""
-    s = _Sheet(n)
-    c = QColor("#8792A2")
-    c.setAlphaF(1.0 if on else .45)
-    s.p.setBrush(c)
-    s.p.drawEllipse(QPointF(n / 2, n / 2), n * .13, n * .13)
-    s.p.end()
-    return s.im
-
-
 # ------------------------------------------------------------------ QIcon 으로
 def to_icon(images):
     ic = QIcon()
@@ -210,8 +48,10 @@ def to_icon(images):
 
 
 @functools.lru_cache(None)
-def make_icon(on):
-    """창가리기 아이콘. 켜짐=파랑, 꺼짐=회색. 여러 크기를 한 QIcon 에 담는다."""
+def make_icon(on, kind="app"):
+    """창가리기 아이콘. 켜짐=파랑(또는 고른 색), 꺼짐=회색. 여러 크기를 한 QIcon 에 담는다."""
+    if on and kind != "app":
+        return to_icon([icondraw.draw(kind, n) for n in SIZES])
     sizes = (16, 20, 24, 32, 48, 64, 128, 256)
     try:
         with Image.open(asset_path("assets/" + ("wincover.ico" if on else "wincover_off.ico"))) as f:       # iconart 로 그려 둔 것
@@ -273,6 +113,48 @@ def _picture(path):
     return out
 
 
+# ------------------------------------------------------------------ Windows 에 든 아이콘
+_shown = {}         # (이름표, 화소) -> 그림. 앱의 아이콘은 읽는 데 오래 걸려서 담아 둔다
+
+
+def _from_windows(kind, n):
+    src = iconset.source(kind)
+    if src.startswith("app:"):
+        raw = win.app_picture(src[4:], n)
+        return QImage(raw, n, n, n * 4, QImage.Format_ARGB32).copy() if raw else None
+    name, index = src.rsplit(",", 1)
+    root = os.environ.get("SystemRoot", r"C:\Windows")
+    path = next((p for p in (os.path.join(root, "System32", name), os.path.join(root, name)) if os.path.isfile(p)), "")
+    return _extract(path, int(index), n) if path else None
+
+
+def picture(kind, n):
+    """목록에 있는 아이콘을 n 화소로. 이 PC 에 없는 것이면 None."""
+    if not iconset.source(kind):
+        return icondraw.draw(kind, n)
+    if (kind, n) not in _shown:
+        _shown[kind, n] = _from_windows(kind, n)
+    return _shown[kind, n]
+
+
+def pictures(kind):
+    """모든 크기. 이 PC 에 없는 것이면 빈 목록."""
+    first = picture(kind, SIZES[0])
+    return [first] + [picture(kind, n) for n in SIZES[1:]] if first is not None else []
+
+
+def is_app(kind):
+    return iconset.source(kind).startswith("app:")
+
+
+def warm(n):
+    """앱의 아이콘을 다른 스레드에서 미리 읽어 둔다."""
+    kinds = [k for k in iconset.KINDS if is_app(k) and (k, n) not in _shown]
+    if kinds:
+        threading.Thread(target=lambda: [picture(k, n) for k in kinds], name="wincover-icons", daemon=True).start()
+
+
+# ------------------------------------------------------------------ 고른 파일과 저장
 def read(path):
     """고른 파일의 아이콘을 크기마다 하나씩. 아이콘이 없거나 읽지 못하면 빈 목록."""
     ext = os.path.splitext(path)[1].lower()

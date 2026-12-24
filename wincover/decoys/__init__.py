@@ -7,7 +7,7 @@ from collections import OrderedDict
 
 from PySide6.QtGui import QColor, QImage, QPainter
 
-from . import browser, code, documents, mail, notepad, office, screens, study, talk, terminal, tools, work
+from . import browser, code, dino, documents, mail, notepad, office, screens, study, talk, terminal, tools, work
 from . import taskbar as bars
 from .base import NEW_WINDOWS, Pen, Win
 
@@ -19,7 +19,8 @@ GROUPS = (      # 고를 때의 묶음: (이름, ((이름표, 보이는 이름),
               ("taskmgr", "작업 관리자"), ("cad", "도면"), ("install", "프로그램 설치"))),
     ("전체 화면", (("update", "Windows 업데이트"), ("bluescreen", "블루스크린"), ("chkdsk", "디스크 검사"), ("boot", "부팅 화면"),
                ("lock", "잠금 화면"), ("nosignal", "신호 없음"))),
-    ("재미", (("hacker", "해커 화면"), ("dos", "도스 화면"), ("colorbar", "화면 조정"), ("broken", "깨진 화면"), ("offline", "인터넷 끊김"))))
+    ("재미", (("hacker", "해커 화면"), ("dos", "도스 화면"), ("colorbar", "화면 조정"), ("broken", "깨진 화면"), ("offline", "인터넷 끊김"),
+            ("dino", "인터넷 끊김 2"))))
 KINDS = tuple(k for _name, kinds in GROUPS for k in kinds)
 LABELS = dict(KINDS)
 DEFAULT = "excel"
@@ -38,7 +39,7 @@ BACKS = dict(dict.fromkeys(FULL, "#000000"), update=screens.UPDATE_BACK, bluescr
              **dict.fromkeys(DARK, "#1f1f1f"))          # 다 그릴 때까지 잠깐 보이는 바탕색(나머지는 흰색)
 RINGS, ring_rect, paint_ring = screens.RINGS, screens.ring_rect, screens.paint_ring
 DRAW, STEPS = {}, {}
-for _m in (office, documents, notepad, mail, talk, work, study, browser, code, terminal, tools, screens):
+for _m in (office, documents, notepad, mail, talk, work, study, browser, code, terminal, tools, screens, dino):
     DRAW.update(_m.DRAW)
     STEPS.update(getattr(_m, "STEPS", {}))
 
@@ -51,6 +52,30 @@ def kind_of(value):
     return OLD_FILES.get(path.rsplit("\\", 1)[-1], "") if "\\assets\\decoys\\" in path else ""
 
 
+MOVING = (*RINGS, "dino")          # 일부가 부드럽게 움직이는 화면
+
+
+def _bar(h, s, taskbar):
+    """작업 표시줄의 높이(물리 px)."""
+    return min(h, int(round((48 if NEW_WINDOWS else 40) * s))) if taskbar else 0
+
+
+def moving_rect(kind, w, h, scale=1.0, caption=True, taskbar=False):
+    """draw() 가 그린 그림에서 계속 움직이는 부분(물리 픽셀). 인자는 draw() 와 같다."""
+    if kind in RINGS:
+        return ring_rect(kind, w, h, scale)
+    w, h, s = max(1, int(w)), max(1, int(h)), max(.5, float(scale))
+    return dino.layout(w, h - _bar(h, s, taskbar), s, caption)[0]
+
+
+def paint_moving(kind, q, w, h, scale, sec, caption=True, taskbar=False):
+    """moving_rect() 안만 바탕까지 다시 그린다."""
+    if kind in RINGS:
+        return paint_ring(kind, q, w, h, scale, sec)
+    w, h, s = max(1, int(w)), max(1, int(h)), max(.5, float(scale))
+    dino.paint_strip(q, *dino.layout(w, h - _bar(h, s, taskbar), s, caption), sec)
+
+
 def step(kind, sec):
     """그 화면이 뜬 지 sec 초일 때의 장면 번호. 이 값이 바뀔 때마다 다시 그린다. 움직이지 않는 화면은 늘 0."""
     return STEPS[kind](sec) if kind in STEPS else 0
@@ -61,7 +86,7 @@ def draw(kind, w, h, scale=1.0, name="", caption=True, taskbar=False, dark=False
 
     scale=DPI/96, name=문서 이름, caption=False 면 제목 줄 없이(진짜 제목 줄이 위에 남는 경우),
     taskbar=True 면 모니터 전체(최대화 창 + 작업 표시줄), now=시계에 보일 time.struct_time, step=장면 번호(step()).
-    모니터 전체로 보이는 화면(FULL)에는 창 모양과 작업 표시줄이 없다. sec 는 도는 점들의 시각.
+    모니터 전체로 보이는 화면(FULL)에는 창 모양과 작업 표시줄이 없다. sec 는 움직이는 부분(MOVING)의 시각.
     """
     kind = kind if kind in LABELS else DEFAULT
     w, h, s, now = max(1, int(w)), max(1, int(h)), max(.5, float(scale)), now or time.localtime()
@@ -71,7 +96,7 @@ def draw(kind, w, h, scale=1.0, name="", caption=True, taskbar=False, dark=False
     q = QPainter(img)
     q.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
     p = Pen(q, s)
-    bar = min(h, p.px(48 if NEW_WINDOWS else 40)) if taskbar and not full else 0
+    bar = _bar(h, s, taskbar and not full)
     name = " ".join((name or "").split())[:200] or DEFAULT_NAMES.get(kind, "")
     ext = EXT.get(kind, "")
     if ext and not name.lower().endswith(ext):

@@ -336,7 +336,7 @@ class SavedTest(Case):
             self.assertEqual(config.load()["ui_scale"], v, bad)
 
     def answer(self):
-        p = mock.patch.object(gui, "ask", lambda *a, **k: (True, False))
+        p = mock.patch.object(gui, "ask", lambda *a, **k: (True, [] if len(a) > 5 and not isinstance(a[5], str) else False))
         p.start()
         self.addCleanup(p.stop)
 

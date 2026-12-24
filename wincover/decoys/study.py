@@ -4,77 +4,38 @@ import math
 
 from .base import wrap
 from .browser import frame
+from .lecture import TEACHER, TIMELINE, TOTAL, mmss, video
 
 # ───────────────────────── 온라인 교육 ─────────────────────────
 
-LESSONS = (("산업안전보건법의 이해", "18:20"), ("사업장 안전 수칙", "21:05"), ("작업장 위험성 평가", "23:40"),
-           ("보호구의 종류와 착용", "19:12"), ("근골격계 부담 작업", "22:48"), ("화재 예방과 대피 요령", "24:31"),
-           ("전기 작업 안전", "17:56"), ("화학물질 취급과 표시", "20:14"), ("직무 스트레스 관리", "16:42"),
-           ("비상 상황 대응 절차", "21:37"), ("재해 사례와 예방", "25:03"), ("과정 정리 및 평가", "12:30"))
+LESSONS = (("산업안전보건법의 이해", "08:12"), ("사업장 안전 수칙", "09:05"), ("작업장 위험성 평가", mmss(TOTAL)),
+           ("보호구의 종류와 착용", "07:48"), ("근골격계 부담 작업", "09:26"), ("화재 예방과 대피 요령", "10:14"),
+           ("전기 작업 안전", "07:56"), ("화학물질 취급과 표시", "08:40"), ("직무 스트레스 관리", "06:52"),
+           ("비상 상황 대응 절차", "08:37"), ("재해 사례와 예방", "11:03"), ("과정 정리 및 평가", "05:30"))
 FILES = (("3강_위험성평가_강의자료.pdf", "2.4 MB"), ("위험성 평가표 서식.xlsx", "38 KB"), ("작업장 점검 체크리스트.hwpx", "112 KB"),
          ("안전보건 관리 규정 요약.pdf", "860 KB"), ("과정 수료 기준 안내.pdf", "154 KB"))
 QUESTIONS = (("위험성 평가는 얼마나 자주 실시해야 하나요?", "이서연", "답변 완료"), ("평가표의 빈도와 강도 점수는 어떻게 정하나요?", "박지훈", "답변 완료"),
-             ("사무실 근무자도 평가 대상에 포함되는지 궁금합니다.", "최유진", "답변 완료"), ("강의 자료를 다시 내려받을 수 있나요?", "정하늘", "답변 완료"),
+             ("사무실 근무자도 평가 대상에 포함되는지 궁금합니다.", "최유진", "답변 완료"), ("강의 자료를 다시 내려받을 수 있나요?", "김도윤", "답변 완료"),
              ("수료증은 언제부터 출력할 수 있나요?", "한지원", "답변 대기"), ("중간에 멈춘 강의는 이어서 볼 수 있나요?", "오현석", "답변 완료"))
 ABOUT = ("이 강의에서는 작업장에서 발생할 수 있는 유해·위험 요인을 찾아내고, 위험의 크기를 판단하여 개선 대책을 세우는 절차를 "
          "살펴봅니다. 부서별 점검 결과를 평가표에 기록하는 방법과 개선 조치 이후의 확인 절차까지 함께 다룹니다.")
-POINTS = ("유해·위험 요인 파악", "위험성 결정 (빈도 × 강도)", "감소 대책 수립 및 실행", "결과 기록·공유 및 재평가")
 COURSES = (("개인정보 보호 기본", "정보 보호", "2시간", "#3b6ea8"), ("직장 내 괴롭힘 예방", "조직 문화", "1시간", "#7a5ea8"),
            ("문서 작성 실무", "직무 역량", "4시간", "#2f7d6d"), ("표 계산 활용", "직무 역량", "6시간", "#3f8a4e"),
            ("장애인 인식 개선", "법정 필수", "1시간", "#a8663b"), ("신규 입사자 안내", "온보딩", "3시간", "#4a5a78"),
            ("보고서 구성과 발표", "직무 역량", "3시간", "#2d7f8f"), ("화재 대피 훈련", "안전", "1시간", "#b0524a"),
            ("업무 시간 관리", "자기 계발", "2시간", "#8a7a35"))
-START, TOTAL = 494, 1420
+START = TIMELINE[1][0] + 17       # 처음 보일 때의 영상 위치(초)
 BLUE = "#1d5fd1"
 
 
-def _slide(v, x, y, w, h):
-    """16:9 교육 슬라이드."""
-    p = v.p
-    k = w / 800
-    p.fill(x, y, w, h, "#ffffff")
-    if w < 120:
-        return
-    p.fill(x, y, w, 78 * k, "#17457a")
-    p.fill(x, y + 78 * k, w, 6 * k, "#f2b01e")
-    p.text(x + 36 * k, y + 40 * k, "3강. 작업장 위험성 평가", 30 * k, "#ffffff", "ko", True, w - 60 * k)
-    p.text(x + 36 * k, y + 120 * k, "위험성 평가의 4단계", 21 * k, "#17457a", "ko", True, 420 * k)
-    for i, t in enumerate(POINTS):
-        cy = y + (170 + i * 54) * k
-        p.circle(x + 50 * k, cy, 14 * k, "#1d5fd1" if i == 1 else "#8aa3bf")
-        p.text(x + 36 * k, cy, str(i + 1), 15 * k, "#ffffff", bold=True, w=28 * k, align="c")
-        p.text(x + 76 * k, cy, t, 20 * k, "#1f2933", "ko", i == 1, 380 * k)
-    # 안전모를 쓴 작업자와 경고 표지
-    p.circle(x + 610 * k, y + 245 * k, 135 * k, "#eef3f9")
-    cx = x + 575 * k
+def _watched(v):
+    """이번 강의를 본 비율. 영상이 처음으로 돌아가도 줄지 않는다."""
+    return min(1.0, (START + v.step) / TOTAL)
 
-    def pts(seq):
-        return [(cx + a * k, y + b * k) for a, b in seq]
 
-    p.path(pts(((-70, 370), (-62, 300), (-34, 272), (34, 272), (62, 300), (70, 370))), None, fill="#2f5d8c", close=True)
-    p.path(pts(((-38, 275), (-20, 270), (-8, 370), (-42, 370))), None, fill="#f28c28", close=True)
-    p.path(pts(((38, 275), (20, 270), (8, 370), (42, 370))), None, fill="#f28c28", close=True)
-    p.circle(cx, y + 232 * k, 36 * k, "#f1c9a5")
-    dome = [(-44 * math.cos(math.pi * i / 16), 218 - 46 * math.sin(math.pi * i / 16)) for i in range(17)]
-    p.path(pts(dome), None, fill="#f2b01e", close=True)
-    p.box(cx - 52 * k, y + 214 * k, 104 * k, 10 * k, "#d99a0b", r=4 * k)
-    p.box(cx - 6 * k, y + 170 * k, 12 * k, 34 * k, "#ffd45c", r=4 * k)
-    for a in (-13, 13):
-        p.circle(cx + a * k, y + 238 * k, 3.2 * k, "#33404d")
-    p.path(pts(((-10, 253), (0, 257), (10, 253))), "#a5654a", 2 * k)
-    cx = x + 697 * k
-    p.path(pts(((0, 148), (50, 234), (-50, 234))), "#2b2b2b", 6 * k, "#ffcc33", True)
-    p.box(cx - 4 * k, y + 176 * k, 8 * k, 30 * k, "#2b2b2b", r=3 * k)
-    p.circle(cx, y + 219 * k, 5 * k, "#2b2b2b")
-    p.hline(x + 36 * k, y + 404 * k, 620 * k, "#d8dee6")
-    p.text(x + 36 * k, y + 426 * k, "사내 교육원 · 산업안전보건 교육", 13 * k, "#7a8591", "ko", w=360 * k)
-    p.text(x + 500 * k, y + 426 * k, "7 / 24", 14 * k, "#7a8591", w=70 * k, align="c")
-    # 강사 화면
-    bx, by, bw, bh = x + 676 * k, y + 330 * k, 112 * k, 108 * k
-    p.fill(bx, by, bw, bh, "#3b4654")
-    p.circle(bx + bw / 2, by + 42 * k, 21 * k, "#aab4c0")
-    dome = [(bx + bw / 2 - 40 * k * math.cos(math.pi * i / 16), by + bh - 37 * k * math.sin(math.pi * i / 16)) for i in range(17)]
-    p.path(dome, None, fill="#aab4c0", close=True)
+def _rate(v):
+    """과정 진도율(%): 12강 가운데 2강을 마치고 3강을 보는 중."""
+    return int((2 + _watched(v)) / len(LESSONS) * 100)
 
 
 def _player(v, x, y, w, h):
@@ -84,12 +45,16 @@ def _player(v, x, y, w, h):
     p.fill(x, y, w, h, "#101215")
     sw = min(w, vh * 16 / 9)
     sh = sw * 9 / 16
-    _slide(v, x + (w - sw) / 2, y + (vh - sh) / 2, sw, sh)
-    now = min(START + v.step * 5, TOTAL - 30)
+    video(p, x + (w - sw) / 2, y + (vh - sh) / 2, sw, START + v.step)
+    now = (START + v.step) % TOTAL
     by = y + vh
-    p.fill(x + 12, by + 5, w - 24, 4, "#4a4f57")
-    done = (w - 24) * now / TOTAL
+    track = w - 24
+    p.fill(x + 12, by + 5, track, 4, "#3a3f46")
+    p.fill(x + 12, by + 5, track * min(TOTAL, (now // 10 + 5) * 10) / TOTAL, 4, "#6b727c")      # 받아 둔 곳
+    done = track * now / TOTAL
     p.fill(x + 12, by + 5, done, 4, "#4b8df8")
+    for start, _n, _cues in TIMELINE[1:]:                                                       # 구간 경계
+        p.fill(x + 12 + track * start / TOTAL - 1, by + 5, 2, 4, "#101215")
     p.circle(x + 12 + done, by + 7, 6, "#ffffff")
     cy = by + 27
     p.glyph(0xE769, x + 22, cy, 14, "#ffffff")
@@ -99,13 +64,19 @@ def _player(v, x, y, w, h):
         p.glyph(0xE740, right - 10, cy, 14, "#ffffff")
         right -= 36
     if w >= 460:
-        for t, bw in (("1.0x", 40), ("자막", 40)):
-            p.text(right - bw, cy, t, 12.5, "#ffffff", "ui", False, bw, "c")
-            right -= bw + 6
-        p.glyph(0xE767, left + 10, cy, 15, "#ffffff")
-        p.fill(left + 28, cy - 1.5, 54, 3, "#ffffff")
-        left += 94
-    p.text(left, cy, f"{now // 60:02d}:{now % 60:02d} / {TOTAL // 60:02d}:{TOTAL % 60:02d}", 12.5, "#e8eaed", w=right - left)
+        p.glyph(0xE713, right - 10, cy, 14, "#ffffff")
+        right -= 30
+        p.text(right - 40, cy, "1.0x", 12.5, "#ffffff", "ui", True, 40, "c")
+        p.text(right - 86, cy, "자막", 12.5, "#ffffff", "ko", True, 40, "c")
+        p.fill(right - 77, cy + 10, 22, 2, "#4b8df8")
+        right -= 92
+        p.glyph(0xED3C, left + 6, cy, 15, "#ffffff")
+        p.glyph(0xE767, left + 40, cy, 15, "#ffffff")
+        p.fill(left + 56, cy - 1.5, 54, 3, "#5a616b")
+        p.fill(left + 56, cy - 1.5, 38, 3, "#ffffff")
+        p.circle(left + 94, cy, 4.5, "#ffffff")
+        left += 122
+    p.text(left, cy, f"{mmss(now)} / {mmss(TOTAL)}", 12.5, "#e8eaed", w=right - left)
 
 
 def _card(p, x, y, w, h):
@@ -122,7 +93,8 @@ def _lessons(v, x, y, w, bottom):
     h = 52 + rows * 50
     _card(p, x, y, w, h)
     p.text(x + 16, y + 26, "강의 목차", 15, "#1f2933", "ko", True, w - 120)
-    p.text(x + w - 96, y + 26, "2 / 12강 완료", 12, "#6b7280", w=80, align="r")
+    seen = _watched(v) >= 1             # 다 본 뒤에는 이번 강의도 완료
+    p.text(x + w - 96, y + 26, f"{3 if seen else 2} / 12강 완료", 12, "#6b7280", w=80, align="r")
     p.hline(x + 1, y + 51, w - 2, "#e2e5ea")
     for n, i in enumerate(range(first, first + rows)):
         title, length = LESSONS[i]
@@ -132,7 +104,7 @@ def _lessons(v, x, y, w, bottom):
             p.fill(x + 1, ry, w - 2, 50, "#eaf2ff")
             p.fill(x + 1, ry, 3, 50, BLUE)
         cx = x + 26
-        if i < 2:
+        if i < 2 or i == 2 and seen:
             p.circle(cx, ry + 25, 9, "#2e9e5b")
             p.path([(cx - 4, ry + 25), (cx - 1, ry + 28), (cx + 4.5, ry + 22)], "#ffffff", 1.8)
         elif i == 2:
@@ -143,7 +115,7 @@ def _lessons(v, x, y, w, bottom):
         else:
             p.glyph(0xE72E, cx, ry + 25, 14, "#b4bac4")
         p.text(x + 46, ry + 18, f"{i + 1}강. {title}", 13, BLUE if i == 2 else ink, "ko", i == 2, w - 60)
-        state = "학습 완료" if i < 2 else "학습 중" if i == 2 else "학습 전" if i == 3 else "잠김"
+        state = "학습 완료" if i < 2 or i == 2 and seen else f"학습 중 {int(_watched(v) * 100)}%" if i == 2 else "학습 전" if i == 3 else "잠김"
         p.text(x + 46, ry + 36, f"{length} · {state}", 11.5, "#8a919c", w=w - 60)
         if n < rows - 1:
             p.hline(x + 46, ry + 49.5, w - 60, "#eef0f3")
@@ -151,7 +123,8 @@ def _lessons(v, x, y, w, bottom):
     half = (w - 8) / 2
     p.box(x, y, half, 38, "#ffffff", "#cfd4dc", r=6)
     p.text(x + 6, y + 19, "‹ 이전 강의", 13, "#374151", "ko", False, half - 12, "c")
-    p.box(x + half + 8, y + 19 - 19, half, 38, BLUE, r=6)
+    open_ = seen                        # 다 봐야 다음 강의가 열린다
+    p.box(x + half + 8, y, half, 38, BLUE if open_ else "#c9d1de", r=6)
     p.text(x + half + 14, y + 19, "다음 강의 ›", 13, "#ffffff", "ko", True, half - 12, "c")
     y += 50
     if y + 150 <= bottom:
@@ -183,7 +156,7 @@ def _info(v, x, y, w, bottom):
     _card(p, x, y, w, bottom - y + 8)
     tx = x + 8
     for i, t in enumerate(("강의 소개", "학습 자료", "질문과 답변", "메모")):
-        tw = p.width(t, 13.5, bold=i == 0) + 28
+        tw = p.width(t, 13.5, "ko", i == 0) + 28
         if tx + tw > x + w:
             break
         p.text(tx + 14, y + 22, t, 13.5, BLUE if i == 0 else "#4b5563", "ko", i == 0)
@@ -192,11 +165,17 @@ def _info(v, x, y, w, bottom):
         tx += tw
     p.hline(x + 1, y + 43, w - 2, "#e2e5ea")
     y += 62
-    for line in wrap(p, ABOUT, w - 40, 13.5):
+    if y + 12 <= bottom:
+        p.text(x + 20, y, f"{TEACHER[0]}  |  {TEACHER[1]}", 13.5, "#111827", "ko", True, w - 40)
+        y += 28
+    for line in wrap(p, ABOUT, w - 40, 13.5, "ko"):
         if y + 12 > bottom:
             return
-        p.text(x + 20, y, line, 13.5, "#374151")
+        p.text(x + 20, y, line, 13.5, "#374151", "ko")
         y += 23
+    if y + 24 <= bottom:
+        p.text(x + 20, y + 8, "※ 이어보기 위치는 자동 저장되며, 건너뛴 구간은 진도율에 반영되지 않습니다.", 12, "#8a919c", "ko", w=w - 40)
+        y += 30
     y += 14
     two = w >= 1000
     cw = (w - 56) / 2 if two else w - 40
@@ -316,17 +295,21 @@ def _lecture_page(v, x0, y0, x1, y1):
     y += 16
     if y1 - y >= 150 and cw >= 240:
         room = cw - 124 - min(220, cw * .28) if cw >= 560 else cw
-        p.text(x, y + 12, v.name, 20 if cw >= 420 else 16, "#111827", "ko", True, room)
+        used = p.text(x, y + 12, v.name, 20 if cw >= 420 else 16, "#111827", "ko", True, room)
+        if used + 76 <= room and cw >= 560:
+            p.box(x + used + 12, y + 2, 62, 21, "#fdecea", r=4)
+            p.text(x + used + 12, y + 12.5, "법정 필수", 11.5, "#c0392b", "ko", True, 62, "c")
+        rate = _rate(v)
         if cw >= 560:
-            p.text(x + cw - 100, y + 12, "진도율 42%", 13.5, BLUE, "ko", True, 100, "r")
+            p.text(x + cw - 100, y + 12, f"진도율 {rate}%", 13.5, BLUE, "ko", True, 100, "r")
             bw = min(220, cw * .28)
             p.box(x + cw - 112 - bw, y + 8, bw, 8, "#dde2ea", r=4)
-            p.box(x + cw - 112 - bw, y + 8, bw * .42, 8, BLUE, r=4)
+            p.box(x + cw - 112 - bw, y + 8, bw * rate / 100, 8, BLUE, r=4)
             y += 34
         else:
             p.box(x, y + 31, cw - 90, 8, "#dde2ea", r=4)
-            p.box(x, y + 31, (cw - 90) * .42, 8, BLUE, r=4)
-            p.text(x + cw - 84, y + 35, "진도율 42%", 12.5, BLUE, "ko", True, 84, "r")
+            p.box(x, y + 31, (cw - 90) * rate / 100, 8, BLUE, r=4)
+            p.text(x + cw - 84, y + 35, f"진도율 {rate}%", 12.5, BLUE, "ko", True, 84, "r")
             y += 50
     ph = min(cw * 9 / 16 + 46, max(150, (y1 - y) * (.7 if y1 - y >= 640 else .82)))
     ph = min(ph, y1 - y)
@@ -693,4 +676,4 @@ def dashboard(v):
 
 
 DRAW = {"lecture": lecture, "offline": offline, "dashboard": dashboard}
-STEPS = {"lecture": lambda sec: min(int(sec // 5), (TOTAL - 30 - START) // 5), "dashboard": lambda sec: int(sec // 5)}
+STEPS = {"lecture": int, "dashboard": lambda sec: int(sec // 5)}

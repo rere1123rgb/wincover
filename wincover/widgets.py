@@ -10,7 +10,7 @@ import os
 import re
 import sys
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 from PySide6.QtCore import QEvent, QFileInfo, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontDatabase, QFontInfo, QFontMetrics, QImage, QImageReader, QPainter,
                            QPainterPath, QPen, QPixmap, QTransform)
@@ -537,7 +537,9 @@ class Gallery(QWidget):
 
 
 class DecoyPickerDialog(QDialog):
-    """위장 화면 고르기. [선택]을 누르면 chosen = {"decoy_image", "decoy_exe", "decoy_title", "decoy_name"}."""
+    """위장 화면 고르기. 고르는 대로 changed(값의 이름, 값)로 알려서 바로 보이고, 취소하면 열 때의 값으로 되돌린다.
+    [확인]을 누르면 chosen = {"decoy_image", "decoy_exe", "decoy_title", "decoy_name"}."""
+    changed = Signal(str, str)
     KEYS = ("decoy_exe", "decoy_title", "decoy_name", "decoy_image")
     NOTES = dict(dict.fromkeys(decoys.FULL, "모니터 전체를 가릴 때 어울려요."), program="선택한 프로그램을 계속 켜 두어야 해요.")
     PROGRAM, FILE = "실행 중인 프로그램…", "이미지 파일…"
@@ -546,6 +548,7 @@ class DecoyPickerDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("위장 화면")
         self._v = {k: cur.get(k) or "" for k in self.KEYS}
+        self._was, self._told = dict(self._v), dict(self._v)
         self.chosen = None
         lay = QVBoxLayout(self)
         lay.setContentsMargins(px(16), px(16), px(16), px(14))
@@ -557,12 +560,13 @@ class DecoyPickerDialog(QDialog):
         self.note = label("", "note", wrap=True)
         self.name = ClearEdit(self._v["decoy_name"])
         self.name.setMaxLength(100)
+        self.name.textEdited.connect(self._named)
         self.name_line = form_line("창 이름", 0, self.name)
         foot = QHBoxLayout()
         foot.setSpacing(px(12))
         foot.addWidget(self.name_line, 1)
         foot.addWidget(self.note, 1)
-        self.btn_ok = button("선택", "primary", on_click=self._ok)
+        self.btn_ok = button("확인", "primary", on_click=self._ok)
         self.btn_ok.setDefault(True)
         foot.addWidget(self.btn_ok, 0, Qt.AlignVCenter)
         foot.addWidget(button("취소", on_click=self.reject), 0, Qt.AlignVCenter)
@@ -603,11 +607,29 @@ class DecoyPickerDialog(QDialog):
         else:
             self._v.update(decoy_exe="", decoy_title="", decoy_image=key)
         self._show()
+        self._tell()
+
+    def _named(self, _text=""):
+        self._v["decoy_name"] = " ".join(self.name.text().split())
+        self._tell()
+
+    def _tell(self):
+        """바뀐 값만 알린다. 그림이 프로그램보다 앞서므로, 바뀌는 사이에 다른 화면이 비치지 않게 그림은 맨 먼저나 맨 나중에."""
+        first = bool(self._v["decoy_image"])
+        for k in sorted(self.KEYS, key=lambda k: (k == "decoy_image") != first):
+            if self._v[k] != self._told[k]:
+                self._told[k] = self._v[k]
+                self.changed.emit(k, self._v[k])
 
     def _ok(self):
-        self._v["decoy_name"] = " ".join(self.name.text().split())
+        self._named()
         self.chosen = dict(self._v)
         self.accept()
+
+    def reject(self):
+        self._v = dict(self._was)
+        self._tell()
+        super().reject()
 
 
 class SliderValue(QLineEdit):
@@ -808,6 +830,10 @@ def effect_sample(mode, v):
         im = _cover_picture(decoy_picture(kind) if kind else img) or Image.new("RGB", (_W, _H), (236, 240, 246))
     if mode in ("blur", "mosaic", "decoy") and v.get("gray"):
         im = im.convert("L").convert("RGB")
+    if mode in ("blur", "mosaic", "near") and v.get("two_tone"):
+        im = ImageOps.colorize(im.convert("L"), *eng.LOW_CONTRAST)
+    if mode == "near" and v.get("dim"):
+        im = Image.blend(im, Image.new("RGB", im.size), min(90, int(v["dim"])) / 100)
     return im
 
 
@@ -815,8 +841,8 @@ class EffectTile(PictureTile):
     """가림 효과 하나를 견본 그림으로 보여 주는 단추."""
 
     # 이 효과의 그림에 영향을 주는 값
-    USES = {"blur": ("strength", "gray"), "mosaic": ("strength", "gray"), "near": ("strength",), "solid": ("color",),
-            "image": ("image",), "decoy": ("decoy_image", "gray")}
+    USES = {"blur": ("strength", "gray", "two_tone"), "mosaic": ("strength", "gray", "two_tone"), "near": ("strength", "two_tone", "dim"),
+            "solid": ("color",), "image": ("image",), "decoy": ("decoy_image", "gray")}
 
     def __init__(self, key, text, tip):
         super().__init__(text, tip)
@@ -843,12 +869,12 @@ def paint_swatch(b, color, text=None):
 
 
 class _Recent(TileKeys, QAbstractButton):
-    """전에 쓴 이미지 하나. 누르면 다시 쓰고, 마우스를 올리면 나오는 ×나 Delete 키로 목록에서 지운다."""
+    """이미지 하나(now = 지금 쓰는 것). 누르면 쓰고, 마우스를 올리면 나오는 ×나 Delete 키로 지운다."""
     removed = Signal(str)
 
-    def __init__(self, path):
+    def __init__(self, path, now=False):
         super().__init__()
-        self.path = path
+        self.path, self.now = path, now
         self._pm = None
         name = os.path.basename(path)
         self.setAccessibleName(name)
@@ -883,7 +909,7 @@ class _Recent(TileKeys, QAbstractButton):
 
     def mouseMoveEvent(self, ev):
         super().mouseMoveEvent(ev)
-        self.setToolTip("목록에서 지우기" if self._cross().contains(ev.position()) else self.accessibleName())
+        self.setToolTip(("지우기" if self.now else "목록에서 지우기") if self._cross().contains(ev.position()) else self.accessibleName())
         self.update()
 
     def keyPressEvent(self, ev):
@@ -901,9 +927,11 @@ class _Recent(TileKeys, QAbstractButton):
         p.setClipPath(path)
         if self._pm is not None:
             p.drawPixmap(r, self._pm, QRectF(self._pm.rect()))
+        else:
+            p.fillRect(r, theme.c("hover"))         # 옮기거나 지운 파일
         p.setClipping(False)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(theme.c("accent" if self.hasFocus() or self.underMouse() else "edge"), 1.5 if self.hasFocus() else 1))
+        p.setPen(QPen(theme.c("accent" if self.now or self.hasFocus() or self.underMouse() else "edge"), 1.5 if self.now or self.hasFocus() else 1))
         p.drawRoundedRect(r, px(5), px(5))
         if self.underMouse() or self.hasFocus():
             c = self._cross().adjusted(1, 1, -1, -1)
@@ -979,7 +1007,13 @@ class EffectBar(QWidget):
         self.c_box = form_line("색", width, self.btn_color, stretch=True)
         self.recent = RecentImages()
         self.recent.picked.connect(lambda path: self._emit("image", path))
+        self.now_box, self.now_image = QHBoxLayout(), None      # 지금 쓰는 이미지
+        now = QWidget()
+        now.setLayout(self.now_box)
+        self.now_box.setContentsMargins(0, 0, 0, 0)
+        now.hide()
         self.i_box = form_line("이미지", width, self.lbl_image, self.recent, self.btn_image)
+        self.i_box.layout().insertWidget(1, now)
         self.d_box = form_line("위장 화면", width, self.lbl_decoy, self.btn_decoy)
         for w in (self.c_box, self.i_box, self.d_box):
             lay.addWidget(w)
@@ -1013,8 +1047,25 @@ class EffectBar(QWidget):
         self._show_recent()
 
     def _show_recent(self):
-        if self._v.get("cover_mode") == "image":        # 큰 그림은 읽는 데 오래 걸려서 보일 때만
-            self.recent.set_images(self._recent, self._v.get("image"))
+        if self._v.get("cover_mode") != "image":        # 큰 그림은 읽는 데 오래 걸려서 보일 때만
+            return
+        path, old = self._v.get("image") or "", self.now_image
+        self.recent.set_images(self._recent, path)
+        if path != (old.path if old else ""):
+            if old:
+                self.now_box.removeWidget(old)
+                old.hide()
+                old.deleteLater()
+            self.now_image = _Recent(path, True) if path else None
+            if path:
+                self.now_image.removed.connect(self._drop_image)
+                self.now_box.addWidget(self.now_image)
+            self.now_box.parentWidget().setVisible(bool(path))
+
+    def _drop_image(self, path):
+        """지금 쓰는 이미지를 지운다. 최근 목록에서도 빠진다."""
+        self._emit("image", "")
+        self.recent.removed.emit(path)
 
     def set_compact(self, on):
         for t in self.tiles.values():
@@ -1039,10 +1090,8 @@ class EffectBar(QWidget):
 
     def _pick_decoy(self):
         dlg = DecoyPickerDialog(self._v, self.window())
-        if run(dlg) and dlg.chosen:
-            for k in dlg.KEYS:
-                if (self._v.get(k) or "") != dlg.chosen[k]:
-                    self._emit(k, dlg.chosen[k])
+        dlg.changed.connect(self._emit)
+        run(dlg)
 
 
 TITLE_MODES = (("off", "그대로"), ("clear", "지우기"), ("custom", "바꾸기"))

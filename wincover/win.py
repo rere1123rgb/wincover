@@ -117,3 +117,30 @@ def read_shortcut(path):
         k.call(10, (wt.LPWSTR, ctypes.c_int), b, 1024)
         k.call(16, (wt.LPWSTR, ctypes.c_int, ctypes.c_void_p), c, 1024, ctypes.byref(ctypes.c_int()))
         return a.value, b.value, c.value
+
+
+# ---- 설치된 앱의 아이콘
+class _Bitmap(ctypes.Structure):        # BITMAPINFOHEADER
+    _fields_ = [("size", wt.DWORD), ("w", wt.LONG), ("h", wt.LONG), ("planes", wt.WORD), ("bits", wt.WORD), ("_", wt.DWORD * 6)]
+
+
+def app_picture(name, n):
+    """시작 메뉴에 보이는 앱(AppUserModelID)의 아이콘: n×n 화소의 BGRA(색에 투명도를 곱하지 않은 것). 없으면 None."""
+    gdi, p, h = ctypes.windll.gdi32, ctypes.c_void_p(), wt.HBITMAP()
+    ctypes.windll.ole32.CoInitializeEx(None, 2)
+    try:
+        ctypes.windll.shell32.SHCreateItemFromParsingName("shell:AppsFolder\\" + name, None,
+                                                          _guid("BCC18B79-BA16-442F-80C4-8A59C30C463B"), ctypes.byref(p))
+        if not p:
+            return None
+        with _Com(p) as item:           # IShellItemImageFactory.GetImage, 4 = 아이콘만
+            item.call(3, (wt.SIZE, ctypes.c_int, ctypes.POINTER(wt.HBITMAP)), wt.SIZE(n, n), 4, ctypes.byref(h))
+    except OSError:
+        return None
+    gdi.CreateCompatibleDC.restype = wt.HDC
+    dc, out = wt.HDC(gdi.CreateCompatibleDC(None)), ctypes.create_string_buffer(n * n * 4)
+    info = _Bitmap(ctypes.sizeof(_Bitmap), n, -n, 1, 32)        # 높이가 음수면 위에서부터
+    ok = gdi.GetDIBits(dc, h, 0, n, out, ctypes.byref(info), 0) == n
+    gdi.DeleteDC(dc)
+    gdi.DeleteObject(h)
+    return out.raw if ok else None

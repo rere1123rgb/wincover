@@ -29,8 +29,8 @@ PyInstaller (bootloader)
     https://github.com/pyinstaller/pyinstaller
 
 
-The built-in decoy screens are drawings that resemble common office programs,
-websites and Windows system screens. They contain no images or code from those
-products. All product names, user interfaces and logos are trademarks of their
-respective owners. WinCover is not affiliated with or endorsed by them. The
-people, companies and data shown in the screens are made up.
+The built-in decoy screens and icons are drawings that resemble common office
+programs, websites and system screens. They contain no images or code from
+those products. All product names, user interfaces and logos are trademarks of
+their respective owners. WinCover is not affiliated with or endorsed by them.
+The people, companies and data shown in the screens are made up.

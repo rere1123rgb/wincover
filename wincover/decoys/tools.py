@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
 """작업 관리자·프로그램 설치·도면 프로그램."""
+import bisect
+import functools
+import itertools
 import math
+import random
 
-from PySide6.QtGui import QColor, QLinearGradient, QPen
+from PySide6.QtGui import QColor, QPainterPath, QPen
 
+from . import work
 from .base import ICONS, caption_buttons, scrollbar
 
 
@@ -226,147 +231,284 @@ def _taskmgr_icon(p):
 
 # ───────────────────────── 프로그램 설치 ─────────────────────────
 
-PHASES = (("준비", 0), ("파일 복사", 5), ("구성 요소 등록", 70), ("바로 가기 만들기", 85), ("마무리", 92))
+# (단계, 시작하는 %)
+PHASES = (("준비", 0), ("파일 복사", 3), ("구성 요소 등록", 90), ("바로 가기 만들기", 94), ("마무리", 97))
 ROOT = "C:\\Program Files\\업무 관리 프로그램\\"
-FOLDERS = (("bin", ("dll", "exe", "dll")), ("lib", ("dll", "dat")), ("resources\\ko-KR", ("res", "xml")),
-           ("resources\\images", ("png", "svg")), ("templates", ("xlsx", "docx", "hwpx")), ("help", ("html", "css")),
-           ("plugins\\report", ("dll", "json")), ("data\\forms", ("xml", "json")))
-STEMS = ("core", "report", "print", "export", "sync", "viewer", "config", "common", "schedule", "approval", "grid", "chart",
-         "account", "message", "search", "backup", "layout", "filter", "import", "notice", "form")
-TOTAL = 3860
+# 차례로 설치하는 묶음: (이름, ((폴더, 확장자들), …), 파일 이름들)
+PARTS = (
+    ("업무 관리 프로그램", (("bin", ("dll", "exe", "dll")), ("lib", ("dll", "dat")), ("resources\\ko-KR", ("res", "xml")),
+                    ("plugins\\report", ("dll", "json"))),
+     ("core", "report", "print", "export", "sync", "viewer", "config", "schedule", "approval", "account", "search", "notice")),
+    ("공용 구성 요소", (("common", ("dll", "dat", "dll")), ("common\\runtime", ("dll", "config")), ("lib", ("dll",))),
+     ("runtime", "common", "network", "crypto", "logging", "update", "xml", "cache", "session", "grid", "chart")),
+    ("보고서 서식", (("templates", ("xlsx", "docx", "hwpx")), ("templates\\form", ("xml", "json")), ("data\\forms", ("xml",))),
+     ("report", "summary", "plan", "minutes", "budget", "request", "notice", "approval", "monthly", "weekly")),
+    ("글꼴", (("fonts", ("ttf", "otf", "ttf")), ("fonts\\print", ("fnt", "map"))),
+     ("gothic", "myeongjo", "report_sans", "report_serif", "barcode", "digits", "symbol", "title")),
+    ("도움말", (("help\\ko-KR", ("html", "css", "html")), ("help\\images", ("png", "svg"))),
+     ("index", "start", "account", "search", "print", "backup", "approval", "schedule", "message", "faq")),
+    ("데이터베이스 도구", (("database", ("dll", "sql", "sql")), ("database\\scripts", ("sql", "xml"))),
+     ("schema", "migrate", "backup", "restore", "index", "query", "import", "export", "account", "code")),
+    ("인쇄 모듈", (("print", ("dll", "dat")), ("print\\drivers", ("inf", "dll", "cat")), ("print\\layout", ("xml",))),
+     ("print", "preview", "layout", "page", "label", "spool", "margin", "duplex", "tray")))
+UPDATES = (
+    ("보안 업데이트", (("update\\security", ("dll", "cat", "xml")),), ("crypto", "cert", "auth", "policy", "token", "audit", "session")),
+    ("프로그램 업데이트", (("update\\bin", ("dll", "exe", "dll")), ("update\\lib", ("dll",))),
+     ("core", "report", "viewer", "sync", "export", "schedule", "approval", "search", "filter")),
+    ("서식 업데이트", (("update\\templates", ("xlsx", "docx", "hwpx", "xml")),), ("report", "plan", "minutes", "budget", "request")),
+    ("데이터베이스 업데이트", (("update\\database", ("sql", "xml", "dat")),), ("schema", "migrate", "index", "code", "history")),
+    ("설정 정리", (("config", ("json", "xml", "ini")), ("cache", ("dat", "idx"))), ("config", "layout", "account", "cache", "filter")))
 
 
-def _file(i):
-    folder, exts = FOLDERS[(i // 9) % len(FOLDERS)]
-    stem = STEMS[(i * 8 + i // 21) % len(STEMS)]
-    tail = ("", "_util", "_view", "_model", "_ko", "_service", "_item")[(i * 3 + i // 7) % 7]
-    num = f"_{(i // 147) + 1:02}" if i >= 147 else ""
-    return f"{folder}\\{stem}{tail}{num}.{exts[i % len(exts)]}", 4 + (i * 379 + 113) % 1900
+def _timeline(seed):
+    """한 묶음이 설치되는 동안을 1초마다: (%, 복사한 수, 지금 줄 번호, 남은 시간)들과 복사할 수, 오래 걸린 파일.
+    준비하는 동안의 줄 번호는 -1."""
+    rnd = random.Random(seed)
+    big = {}
+    frames = [(0, 0, -1)] * rnd.randint(5, 9)           # (단계, 복사한 수, 줄 번호)
+    copied = 0
+    goal = len(frames) + rnd.randint(150, 320)
+    while len(frames) < goal:
+        if copied and rnd.random() < .2:                   # 큰 파일 몇 개: %도 함께 머문다
+            for _ in range(rnd.randint(1, 5)):
+                big[copied] = rnd.randrange(18000, 90000)
+                frames += [(1, copied, copied)] * rnd.randint(2, 5)          # 한 파일에 3~6초
+                copied += 1
+                frames.append((1, copied, copied))
+        else:
+            for _ in range(rnd.randint(8, 30)):
+                copied += rnd.choice((1, 2, 2, 3, 4, 5, 6))
+                frames.append((1, copied, copied))
+    lines = copied
+    for phase, lo, hi in ((2, 25, 60), (3, 12, 25), (4, 30, 70)):
+        for _ in range(rnd.randint(lo, hi)):
+            if rnd.random() < .45 or frames[-4][2] == lines:    # 4초 넘게 멈추지 않는다
+                lines += 1
+            frames.append((phase, copied, lines))
+    # %: 복사할 때는 복사한 수를 따라가고, 그 뒤의 단계는 앞쪽에서 오르고 뒤에서 머문다
+    pct = []
+    for t, (phase, n, _lines) in enumerate(frames):
+        lo, hi = PHASES[phase][1], PHASES[phase + 1][1] - 1 if phase < 4 else 99
+        if phase == 1:
+            pct.append(lo + (PHASES[2][1] - lo) * n // copied if n < copied else PHASES[2][1] - 1)
+            continue
+        first = next(i for i, f in enumerate(frames) if f[0] == phase)
+        span = sum(f[0] == phase for f in frames)
+        pct.append(min(hi, lo + int((hi - lo + 1) * (t - first) / (span * .6))))
+    # 남은 시간: Windows 처럼 몇 초마다 오르내린다
+    remain, text, minutes, left = [], "계산하는 중…", rnd.randint(6, 15), rnd.randint(4, 7)
+    for _ in frames:
+        if not left:
+            left, r = rnd.randint(4, 10), rnd.random()
+            if r < .07:
+                text = "계산하는 중…"
+            elif r < .16:
+                text = "1분 미만"
+            else:
+                minutes = rnd.randint(2, 28) if r < .28 else minutes + rnd.choice((-5, -3, -2, -1, 1, 2, 4, 8))
+                minutes = minutes if 2 <= minutes <= 35 else rnd.randint(3, 14)
+                text = f"약 {minutes}분"
+        left -= 1
+        remain.append(text)
+    return tuple((p, n, m, r) for p, (_ph, n, m), r in zip(pct, frames, remain)), copied, big
 
 
-def _banner(p, w, y, h):
-    g = QLinearGradient(0, p.px(y), p.px(w) * .6, p.px(y + h))
-    g.setColorAt(0, QColor("#2557a7"))
-    g.setColorAt(1, QColor("#0b1f46"))
-    p.q.fillRect(p.rect(0, y, w, h), g)
-    _clip(p, 0, y, w, h)
-    for i, r in enumerate((w * .95, w * .7, w * .45)):
-        p.circle(w * .05, y + h * .84, r, line=QColor(255, 255, 255, 26 + i * 12), lw=1.5)
-    # 겹친 입체 상자
-    k = min(w * .2, h * .09)
-    cx, cy = w * .5, y + h * .34
-    for dx, dy, a in ((0, -k * 1.05, 235), (-k, k * .7, 170), (k, k * .7, 120)):
-        x, t = cx + dx, cy + dy
-        top = [(x, t - k), (x + k * .9, t - k * .5), (x, t), (x - k * .9, t - k * .5)]
-        p.path(top, None, fill=QColor(190, 218, 255, a), close=True)
-        p.path([top[3], top[2], (x, t + k), (x - k * .9, t + k * .5)], None, fill=QColor(110, 164, 236, a), close=True)
-        p.path([top[2], top[1], (x + k * .9, t + k * .5), (x, t + k)], None, fill=QColor(68, 122, 204, a), close=True)
-    if w >= 120 and h >= 140:
-        p.text(20, y + h - 46, "업무 지원 도구", 13, "#ffffff", w=w - 40, bold=True)
-        p.text(20, y + h - 24, "버전 4.2.1", 12, "#b9cdf0", w=w - 40)
-    p.q.restore()
+def _install_plan(count, seed):
+    """묶음 count 개의 흐름과 시작 초."""
+    lines = [_timeline(seed + i) for i in range(count)]
+    return lines, list(itertools.accumulate((len(f) for f, _n, _b in lines), initial=0))
+
+
+@functools.lru_cache(None)
+def _plans():
+    return _install_plan(len(PARTS), 100), _install_plan(len(UPDATES), 200)
+
+
+def _state(sec):
+    """sec 초의 상태: 몇 번째 판(0 은 처음 설치, 그 뒤는 새로 찾은 업데이트), 판 안의 묶음 번호, 묶음 안의 초."""
+    first, more = _plans()
+    batch, (_lines, starts) = 0, first
+    if sec >= starts[-1]:
+        batch, sec = divmod(sec - starts[-1], more[1][-1])
+        batch, starts = batch + 1, more[1]
+    i = bisect.bisect_right(starts, sec) - 1
+    return batch, i, sec - starts[i]
+
+
+def _part(batch, i):
+    """(이름, 폴더, 파일 이름들, 흐름, 복사할 수, 오래 걸린 파일, 판의 묶음 수)"""
+    parts, plan = (UPDATES, _plans()[1]) if batch else (PARTS, _plans()[0])
+    return parts[i] + plan[0][i] + (len(parts),)
+
+
+def _entry(batch, i, k):
+    """그 묶음 목록의 k 번째 줄: (한 일, 파일, KB)."""
+    _name, folders, stems, _frames, total, big, _count = _part(batch, i)
+    n = k + i * 37 + batch * 101
+    folder, exts = folders[(k // 14) % len(folders)]
+    stem = stems[(k * 5 + k // len(stems) + i) % len(stems)]
+    tail = ("", "_util", "_view", "_model", "_ko", "_service", "_item")[(n * 3 + n // 7) % 7]
+    num = k // (len(stems) * 7) + 1
+    name = f"{folder}\\{stem}{tail}{f'_{num:02}' if num > 1 else ''}.{exts[k % len(exts)]}"
+    verb = "복사함" if k < total else ("등록함", "확인함", "등록함")[k % 3]
+    return verb, name, big.get(k) or 4 + (n * 379 + 113) % 1900
+
+
+VERSION = "4.2.1"
+WIZARD = 600, 452           # 설치 창의 크기. 이보다 꽤 큰 자리에는 탐색기 위에 띄운다
+DIALOG, DIALOG_LINE = "#f0f0f0", "#d0d0d0"
+DOWNLOADS = (("회의 자료", "powerpoint"), ("거래 명세서", "pdf"), ("견적서", "pdf"), ("현장 사진", "zip"), ("비품 구매 내역", "excel"),
+             ("사내 공지", "pdf"), ("IMG_2041", "picture"), ("업무 협조 요청서", "word"), ("교육 이수증", "pdf"), ("출장비 정산서", "excel"),
+             ("첨부 파일 모음", "zip"), ("사업자 등록증", "pdf"), ("연락망", "excel"), ("영수증", "picture"), ("제품 안내서", "pdf"),
+             ("신규 입사자 안내", "word"), ("재고 실사표", "excel"), ("설문 결과", "excel"), ("납품 확인서", "pdf"), ("행사 일정", "picture"))
+
+
+def _downloads(v):
+    """설치 파일을 받아 둔 다운로드 폴더: 날짜 묶음마다 제목이 있고, 새것부터."""
+    today = work._today(v.now)
+    at = max(0, v.now.tm_hour * 60 + v.now.tm_min - v.step // 60 - 9)       # 설치를 시작하기 조금 전에 받았다
+    items = [(f"{v.name.replace(' ', '')}_설치_{VERSION}.exe", "install", today, at // 60, at % 60, "응용 프로그램", "186,432KB")]
+    ago = 0
+    for k in range(60):
+        name, kind = DOWNLOADS[k * 7 % len(DOWNLOADS)]
+        ago += (0, 1, 0, 3, 1, 2, 0, 5, 3, 1, 8, 4)[k % 12] + (k > 12) * (k % 5)
+        day = work._before(today, ago) if ago else today - work.datetime.timedelta(days=1)
+        name += ("", f"_{day:%Y%m%d}", " (1)", f"({day.month}월)")[(k * 3 + k // 20) % 4]
+        items.append((f"{name}.{work.KINDS_OF[kind][1]}", kind, day, 9 + k * 5 % 9, k * 37 % 60, work.KINDS_OF[kind][0],
+                      f"{(k * 397 + 53) % 2900 + 12:,}KB"))
+    rows, last = [], ""
+    week = today - work.datetime.timedelta(days=today.weekday())
+    for r in items:
+        gone = (today - r[2]).days
+        group = ("오늘" if not gone else "어제" if gone == 1 else "이번 주 초" if r[2] >= week else
+                 "지난 주" if r[2] >= week - work.datetime.timedelta(days=7) else "이번 달 초" if r[2].month == today.month and gone < 32 else
+                 "지난 달" if gone < 62 else "올해 초" if r[2].year == today.year else "오래 전")
+        if group != last:
+            rows.append((group, "group") + (None,) * 5)
+            last = group
+        rows.append(r)
+    return {"path": ("내 PC", "다운로드"), "rows": rows, "sel": 1, "size": "182MB"}
 
 
 def install(v):
     p, W, H = v.p, v.W, v.H
-    ink, sub, line = "#1b1b1b", "#5f5f5f", "#d6d6d6"
-    pct = min(98, 8 + v.step)
-    p.fill(0, 0, W, H, "#ffffff")
-    top = 0
-    if v.caption and H >= 60:
-        bw = caption_buttons(v, 32, ink) if W >= 130 else 0
-        if W >= 190:
-            p.icon("install", 10, 8, 16)
-            p.text(34, 16, f"{v.name} 설치", 12, ink, w=W - bw - 42)
-        p.hline(0, 31, W, "#ececec")
-        top = 32
-    footer = 56 if H - top >= 200 and W >= 200 else 0
-    bottom = H - footer
-    if footer:
-        p.fill(0, bottom, W, footer, "#f0f0f0")
-        p.hline(0, bottom, W, line)
-        x = W - 16
-        for label, on in (("취소", True), ("다음 >", False), ("< 뒤로", False)):
-            x -= 92
-            if x < 8:
-                break
-            p.box(x, bottom + 13, 86, 30, "#fdfdfd" if on else "#f4f4f4", "#b4b4b4" if on else "#d4d4d4", r=4)
-            p.text(x, bottom + 28, label, 12.5, ink if on else "#a0a0a0", w=86, align="c")
-    left = min(320, W * .26) if W >= 560 and bottom - top >= 160 else 0
-    if left:
-        _banner(p, left, top, bottom - top)
-    pad = 36 if W - left >= 560 and H >= 420 else 16
-    x, cw = left + pad, W - left - 2 * pad
-    if cw < 40 or bottom - top < 30:
+    w, h = WIZARD
+    if W < w + 170 or H < h + 100:
+        p.fill(0, 0, W, H, DIALOG)
+        _wizard(v, 0, 0, W, H, v.caption)
         return
-    _clip(p, left, top, W - left, bottom - top)
-    y = top + (24 if H >= 420 else 8)
-    p.text(x, y + 14, "설치하는 중", 22 if cw >= 300 else 16, ink, bold=True, w=cw)
-    y += 36
-    if bottom - y >= 76:
-        p.text(x, y + 10, f"{v.name}을(를) 설치하는 동안 잠시 기다려 주세요.", 13, sub, w=cw)
-        y += 34
-    if bottom - y >= 5 * 24 + 110:
-        current = max(i for i, (_, at) in enumerate(PHASES) if pct >= at)
-        for i, (label, _) in enumerate(PHASES):
-            cy = y + 12 + i * 25
-            if i < current:
-                p.path([(x + 3, cy), (x + 7, cy + 4), (x + 14, cy - 4)], "#2f8a3e", 2)
-            elif i == current:
-                p.path([(x + 5, cy - 5), (x + 13, cy), (x + 5, cy + 5)], None, fill="#1a63c6", close=True)
-            else:
-                p.circle(x + 9, cy, 3, line="#b0b0b0")
-            p.text(x + 26, cy, label, 13, ink if i <= current else "#8a8a8a", bold=i == current, w=cw - 26)
-        y += 5 * 25 + 14
-    copied = min(TOTAL, int(TOTAL * min(pct, 70) / 70))
-    if bottom - y >= 40:
-        bar = cw - 52 if cw >= 160 else cw
-        p.box(x, y + 4, bar, 16, "#e6e6e6", "#c4c4c4", r=3)
-        p.box(x + 1, y + 5, (bar - 2) * pct / 100, 14, "#1a73d9", r=2)
-        if cw >= 160:
-            p.text(x + bar + 8, y + 12, f"{pct}%", 13, ink, w=44, align="r")
-        y += 30
-    if bottom - y >= 24:
-        p.text(x, y + 8, "복사 중: " + ROOT + _file(copied)[0], 12, ink, w=cw)
-        y += 24
-    remain = 26 if bottom - y >= 30 else 0
-    lh = bottom - y - remain - (14 if remain else 4)
-    if lh >= 44 and cw >= 120:
-        _log(p, x, y, cw, lh, copied)
-        y += lh
-    if remain:
-        p.text(x, y + 16, f"남은 시간: 약 {max(1, round((100 - pct) * .13))}분", 12.5, ink, w=cw * .5)
-        if cw >= 360:
-            p.text(x + cw * .5, y + 16, f"파일 {copied:,} / {TOTAL:,}개", 12, sub, w=cw * .5, align="r")
+    v.place, v.idle = _downloads(v), True
+    work.explorer(v)
+    x, y = round((W - w) / 2), round((H - h) * .45)
+    for i in range(16, 0, -1):          # 창의 그림자
+        p.box(x - i * 1.5, y - i * 1.5 + 7, w + i * 3, h + i * 3, QColor(0, 0, 0, 5), r=8 + i)
+    whole = QPainterPath()
+    whole.addRoundedRect(p.rect(x, y, w, h), 8 * p.s, 8 * p.s)
+    p.q.save()
+    p.q.setClipPath(whole)
+    p.fill(x, y, w, h, DIALOG)
+    _wizard(v, x, y, w, h, True)
     p.q.restore()
+    p.box(x, y, w, h, line="#a9a9a9", r=8)
 
 
-def _log(p, x, y, w, h, copied):
-    """복사한 파일 목록. 넓으면 여러 단으로 이어 쓴다."""
-    p.box(x, y, w, h, "#fcfcfc", "#c8c8c8")
-    cols = max(1, int((w - 18) // 620))
-    colw = (w - 18) / cols
-    rows = max(0, int((h - 10) // 18))
-    first = copied - rows * cols + 1
-    for k in range(rows * cols):
-        i = first + k
-        if i < 0:
-            continue
-        cx, cy = x + 1 + k // rows * colw, y + 14 + k % rows * 18
-        name, size = _file(i)
-        room = colw - 16
-        if i == copied:
-            p.fill(cx, cy - 9, colw, 18, "#e3eefb")
-        if room >= 330:
-            p.text(cx + 8, cy, "복사함", 12, "#2f7a3b" if i < copied else "#1a63c6", w=48)
-            p.text(cx + 62, cy, ROOT + name, 12, "#303030", w=room - 130)
-            p.text(cx + room - 60, cy, f"{size:,}KB", 12, "#707070", w=60, align="r")
-        else:
-            p.text(cx + 8, cy, name, 12, "#303030", w=room)
-    for c in range(1, cols):
-        p.vline(x + c * colw, y + 1, h - 2, "#e4e4e4")
-    if w >= 60:
-        scrollbar(p, x + w - 17, y + 1, h - 2, max(.08, rows * cols / max(1, copied)), 1.0)
+def _wizard(v, x, y, w, h, caption):
+    """설치 창. 자리가 좁으면 덜 중요한 것부터 뺀다."""
+    p = v.p
+    ink, sub = "#1b1b1b", "#5f5f5f"
+    batch, part, t = _state(v.step)
+    title, _folders, _stems, frames, total, _big, count = _part(batch, part)
+    pct, copied, lines, remaining = frames[t]
+    phase = max(i for i, (_, at) in enumerate(PHASES) if pct >= at)
+    y1 = y + h
+    if caption and h >= 60:
+        p.fill(x, y, w, 32, "#ffffff")
+        bw = 0
+        if w >= 130:
+            for i, (code, c) in enumerate(((0xE921, ink), (0xE922, "#b8b8b8"), (0xE8BB, ink))):     # 크기는 바꿀 수 없는 창
+                p.glyph(code, x + w - 46 * (3 - i) + 23, y + 16, 10, c)
+            bw = 138
+        if w >= 190:
+            p.icon("install", x + 10, y + 8, 16)
+            p.text(x + 33, y + 16, f"{v.name} {VERSION} 설치", 12, ink, w=w - bw - 40)
+        y += 32
+    if y1 - y >= 190:
+        p.fill(x, y, w, 60, "#ffffff")
+        icon = 36 if w >= 320 else 0
+        p.text(x + 20, y + 20, "업데이트 설치 중" if batch else "설치 중", 13, ink, bold=True, w=w - 50 - icon)
+        p.text(x + 28, y + 41, "추가 업데이트를 설치하는 동안 잠시 기다려 주세요." if batch else
+               f"{v.name}을(를) 설치하는 동안 잠시 기다려 주세요.", 12, "#333333", w=w - 62 - icon)
+        if icon:
+            p.icon("install", x + w - 56, y + 12, icon)
+        p.hline(x, y + 60, w, DIALOG_LINE)
+        y += 61
+    if y1 - y >= 120 and w >= 200:
+        y1 -= 48
+        p.hline(x, y1, w, DIALOG_LINE)
+        p.hline(x, y1 + 1, w, "#ffffff")
+        right = x + w - 14
+        for name, on in (("취소", True), ("다음 >", False), ("< 뒤로", False)):
+            right -= 82
+            if right < x + 8:
+                break
+            p.box(right, y1 + 12, 78, 25, "#fdfdfd" if on else "#f5f5f5", "#bdbdbd" if on else "#dcdcdc", r=4)
+            p.text(right, y1 + 24.5, name, 12, ink if on else "#a3a3a3", w=78, align="c")
+        if right - x >= 150:
+            p.text(x + 14, y1 + 24.5, f"{v.name} {VERSION}", 11.5, "#9a9a9a", w=right - x - 30)
+    pad = 24 if w >= 360 else 10
+    cx, cw = x + pad, w - 2 * pad
+    if cw < 40 or y1 - y < 24:
+        return
+    y += 14 if y1 - y >= 110 else 4
+    verb = ("복사", "등록", "바로 가기 만들기", "정리")[phase - 1]
+    if phase:
+        doing = f"{verb}: {_entry(batch, part, lines)[1]}"
+    else:
+        doing = "준비 중: " + ("디스크 공간 확인", "설치 파일 검사", "이전 설정 백업", "구성 요소 확인", "설치 목록 작성")[(t + 1) // 2 % 5]
+    side = 48 if cw >= 160 else 0
+    p.text(cx, y + 9, doing, 12, ink, w=cw - side)
+    if side:
+        p.text(cx + cw - 44, y + 9, f"{pct}%", 12, ink, w=44, align="r")
+    y += 21
+    if y1 - y >= 22:
+        p.box(cx, y, cw, 17, "#e6e6e6", "#bcbcbc")
+        p.fill(cx + 1, y + 1, (cw - 2) * pct / 100, 15, "#06b025")
+        y += 25
+    if y1 - y >= 24:
+        p.text(cx, y + 8, f"남은 시간: {remaining}", 12, ink, w=cw * .5)
+        if cw >= 330:
+            p.text(cx + cw * .5, y + 8, f"{title} ({part + 1}/{count}) · 파일 {copied:,} / {total:,}개", 12, sub, w=cw * .5, align="r")
+        y += 25
+    if y1 - y >= 56 and cw >= 120:
+        _details(p, cx, y, cw, y1 - y - 14, v.name, batch, part, lines, t)
+
+
+def _details(p, x, y, w, h, name, batch, part, last, t):
+    """설치 기록. 폴더가 바뀔 때마다 출력 폴더를 적고, 맨 아랫줄이 지금 하는 것이다."""
+    p.box(x, y, w, h, "#ffffff", "#a0a0a0")
+    rows = max(1, int((h - 8) // 17))
+    out, b, i, k = [], batch, part, last
+    while len(out) < rows:
+        if k < 0:                                           # 앞 묶음으로
+            if not (b or i):
+                break
+            i, b = (i - 1, b) if i else (len(UPDATES if b > 1 else PARTS) - 1, b - 1)
+            k = _part(b, i)[3][-1][2] - 1
+        verb, file, _size = _entry(b, i, k)
+        folder, _, stem = file.rpartition("\\")
+        now = k == last and (b, i) == (batch, part)
+        verb = {"복사함": "복사", "등록함": "등록", "확인함": "확인"}[verb]
+        out.append(f"{verb}: {stem}... {(t * 37 + k * 11) % 90 + 5 if now else 100}%")
+        if not k or _entry(b, i, k - 1)[1].rpartition("\\")[0] != folder:
+            out.append(f"출력 폴더: C:\\Program Files\\{name}\\{folder}")
+        k -= 1
+    lines = out[:rows][::-1]
+    bar = 17 if w >= 60 else 0
+    for n, line in enumerate(lines):
+        p.text(x + 6, y + 13 + n * 17, line, 12, "#222222", w=w - 12 - bar)
+    if bar:
+        done = sum(_part(batch, j)[3][-1][2] for j in range(part)) + last + 1
+        scrollbar(p, x + w - bar, y + 1, h - 2, max(.08, rows / max(1, done)), 1.0, "#f0f0f0", "#cdcdcd")
 
 
 def _install_icon(p):
@@ -1031,4 +1173,4 @@ def _cad_icon(p):
 
 ICONS.update(taskmgr=_taskmgr_icon, install=_install_icon, cad=_cad_icon)
 DRAW = {"taskmgr": taskmgr, "install": install, "cad": cad}
-STEPS = {"taskmgr": lambda sec: int(sec // 3), "install": lambda sec: int(12 * math.log1p(sec // 3 * 3 / 25))}
+STEPS = {"taskmgr": lambda sec: int(sec // 3), "install": lambda sec: int(sec)}

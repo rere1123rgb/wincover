@@ -21,6 +21,7 @@ from .controls import (HelpDot, NavButton, OnScreen, Page, Row, ScopeCard, Switc
 from .gui import (BOSS_HELP, HOTKEY_LABELS, IDLE_MODES, LOCK_MODES, SCOPES, WITH_TARGETS, FlowLayout, HotkeyEdit, ask, ask_text, build_label,
                   confirm_capture_only, confirm_monitor_cover, icon_pixmap, josa, make_icon, preset_lines, preset_summary,
                   qt_to_hotkey, tell)
+from .iconpick import IconStrip
 from .theme import px
 from .widgets import TITLE_MODES, ProgramPickerDialog, SliderValue, friendly_name, title_choice
 from .win import is_admin
@@ -66,6 +67,9 @@ class Chips(QWidget):
 
 
 # ------------------------------------------------------------------ 단축키 한 줄
+REMOTE_NOTE = "구글 원격 데스크톱, RustDesk, TeamViewer에서 가림이 안 보이면 켜세요."
+MUTE_NOTE = "가린 것이 있는 동안 PC 전체의 소리를 꺼요."
+HIDE_NOTE = "창가리기 프로그램 창이 캡처, 녹화, 화면 공유에 나오지 않게 해요."
 REVEAL_NOTE = "정해 둔 키를 누르고 있는 동안만 가린 내용이 보이고, 손을 떼면 다시 가려져요."
 
 
@@ -373,37 +377,6 @@ class PresetDialog(QDialog):
 
 
 # ------------------------------------------------------------------ 창가리기 창의 이름과 아이콘
-class IconStrip(QWidget):
-    """우리 아이콘 고르기: 그림만 있는 단추들. 마지막은 파일에서 고른 것(있을 때만)."""
-    picked = Signal(str)
-
-    def __init__(self):
-        super().__init__()
-        self.flow = FlowLayout(self, 4, 4)
-        self.flow.setContentsMargins(0, 0, 0, 0)
-        self.group = QButtonGroup(self)
-        self.tiles = {}
-        for key, name in (("app", APP_NAME),) + ownicons.KINDS + (("file", "선택한 파일"),):
-            b = self.tiles[key] = button("", "swatch", tip=name, on_click=lambda k=key: self.picked.emit(k))
-            b.setCheckable(True)
-            self.group.addButton(b)
-            self.flow.addWidget(b)
-        theme.set_icon(self.tiles["none"], "none", "muted", 20)
-
-    def show_state(self, kind, has_file):
-        for key, b in self.tiles.items():
-            if key != "none":
-                b.setIcon(disguise.icon(key))
-            set_checked(b, key == kind)
-        self.tiles["file"].setVisible(has_file)
-        self.rescaled()
-
-    def rescaled(self):
-        for key, b in self.tiles.items():
-            if key != "none":
-                b.setIconSize(QSize(px(24), px(24)))
-
-
 class OwnPreview(QWidget):
     """밖에서 보이는 우리 모습: 제목 표시줄, 작업 표시줄 단추, 트레이(켜졌을 때와 꺼졌을 때)."""
     PARTS = ("제목 표시줄", "작업 표시줄", "트레이")
@@ -567,7 +540,7 @@ class SettingsWindow(QWidget, OnScreen):
             self.stack.addWidget(page)
             getattr(self, "_" + key)(page)
         nav.lay.addStretch(1)
-        self.toast = ToastBar(self, core.undo, lambda: self.height() - px(14))
+        self.toast = ToastBar(self, core.undo, self._toast_area, Qt.AlignRight | Qt.AlignVCenter)
         QShortcut(QKeySequence.Undo, self, activated=core.undo)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.close)
         core.changed.connect(self.refresh)
@@ -582,6 +555,13 @@ class SettingsWindow(QWidget, OnScreen):
         self.fit_to(px(720), px(760), main)
 
     # ---- 창
+    def _toast_area(self):
+        """알림을 띄울 자리: 쪽 이름의 오른쪽. 누를 것이 없다."""
+        at, x = self.stack.geometry(), self.head.geometry().left() + self.head.sizeHint().width() + px(12)
+        if not self.head_help.isHidden():
+            x += self.head_help.width() + px(6)
+        return QRect(x, px(4), at.right() - px(10) - x, at.top() - px(4))
+
     def _set_least(self, screen):
         """왼쪽 메뉴의 너비와 창의 최소 크기를 글에 맞춘다."""
         nav, av = self._nav, screen.availableGeometry()
@@ -659,7 +639,8 @@ class SettingsWindow(QWidget, OnScreen):
         self.title_mode.activated.connect(lambda i: core.set_value("title_mask", self.title_mode.itemData(i)))
         self.title_text.textEdited.connect(lambda t: core.set_value("title_text", t))
         b.add(Row("작업 표시줄 제목", self.title_mode, note="가린 창의 제목을 작업 표시줄과 Alt+Tab에서 지우거나 바꿔요. "
-                  "창마다 다르게 하려면 메인 화면 목록의 [설정]에서 정하세요.")).add_below(self.title_text)
+                  "창마다 다르게 하려면 메인 화면 목록에서 그 창의 [설정]을 누르세요. "
+                  "영역은 창이 아니라서 제목이 없어요.")).add_below(self.title_text)
         b.add(Row("작업 표시줄 미리보기 가리기", self._switch("preview_mask"),
                   note="가린 창은 작업 표시줄과 Alt+Tab의 미리보기에 아이콘만 나와요."))
         b.add(Row("가려도 클릭 가능", self._switch("click_through"), note="새로 추가하는 것부터 적용돼요.",
@@ -667,6 +648,7 @@ class SettingsWindow(QWidget, OnScreen):
                        "꺼짐: 가린 곳을 클릭해도 반응하지 않아요. 잘못 누르는 걸 막고 싶을 때 끄세요.\n\n"
                        "이미 추가한 것은 메인 화면의 목록에서 하나씩 바꾸세요."))
         b.add(Row("페이드 효과", self._switch("fade"), note="가림을 풀 때 서서히 사라져요."))
+        self.r_mute = b.add(Row("가릴 때 소리도 끄기", self._switch("cover_mute"), note=MUTE_NOTE))
         b.add(Row("가린 곳에 테두리 표시", self._switch("share_border"), note="내 화면에만 보여요."))
         b.add(Row("빼거나 삭제할 때 확인하기", self._switch("confirm_remove")))
         b.add(Row("최근 이미지 기억하기", self._switch("keep_images"),
@@ -698,7 +680,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.own_text.textEdited.connect(lambda t: core.set_value("own_name_text", t))
         self.own_icons = b.add(Row("아이콘", button("파일에서…", on_click=self._pick_icon))).add_below(IconStrip())
         self.own_icons.picked.connect(lambda k: core.set_value("own_icon", k))
-        self.r_hide = b.add(Row("캡처·녹화·화면 공유에서 숨기기", self._switch("hide_own_windows")))
+        self.r_hide = b.add(Row("캡처·녹화·화면 공유에서 숨기기", self._switch("hide_own_windows"), note=HIDE_NOTE))
         b.add(Row("창가리기 알림", self._switch("notices"),
                   note="‘이 창을 가렸어요’, ‘회의가 시작돼서 모두 가렸어요’ 같은 안내를 화면 구석에 잠깐 보여 줘요. "
                        "캡처와 화면 공유에는 안 나와요."))
@@ -909,7 +891,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.r_gpu = b.add(GpuRow(core, self._switch("use_gpu")))
         self.r_remote = b.add(Row(
             "원격 접속 호환 모드", self._switch("remote_view"),
-            note="구글 원격 데스크톱, RustDesk, TeamViewer에서 가림이 안 보이면 켜세요.",
+            note=REMOTE_NOTE,
             help="구글(Chrome) 원격 데스크톱, RustDesk, Windows 원격 데스크톱은 접속하면 자동으로 적용돼요.\n"
                  "TeamViewer, AnyDesk는 직접 켜야 해요.\n"
                  "켜 두면 가린 곳의 테두리와 ‘잠깐 보기’로 연 내용이 캡처·녹화·화면 공유에도 보여요."))
@@ -921,7 +903,7 @@ class SettingsWindow(QWidget, OnScreen):
         b = p.box()
         b.add(Row("설정 파일", button("내보내기…", on_click=self._export), button("가져오기…", on_click=self._import),
                   help="프리셋에 저장된 창 제목도 파일에 들어가요."))
-        b.add(Row("설정 초기화", button("초기화", on_click=lambda: core.reset_settings(self))))
+        b.add(Row("설정 초기화", button("초기화", on_click=self._reset)))
         b.add(Row("실험실", button("열기", on_click=self.main.open_lab), note="아직 시험 중인 기능이에요."))
 
     def _about(self, p):
@@ -1024,9 +1006,16 @@ class SettingsWindow(QWidget, OnScreen):
         self._sync_boss()
         self._sync_button()
 
+        self.r_mute.setEnabled(scope != "share")
+        self.r_mute.set_note("‘공유 화면만’ 가릴 때는 끄지 않아요." if scope == "share" else MUTE_NOTE)
+        seen = bool(getattr(core.engine, "remote_on", False)) and not cfg["remote_view"]       # 원격 접속을 알아채서 저절로 켜진 것
+        set_checked(self.sw["remote_view"], cfg["remote_view"] or seen)
+        self.sw["remote_view"].setEnabled(not seen)
+        self.r_remote.set_tag("자동으로 켜짐" if seen else "")
+        self.r_remote.set_note("지금 원격으로 접속 중이라 켜져 있어요. 접속이 끝나면 저절로 꺼져요." if seen else REMOTE_NOTE)
         remote = cfg["hide_own_windows"] and core.remote_now()
         self.r_hide.set_note(("‘원격 접속 호환 모드’가 켜져 있으면" if cfg["remote_view"] else "원격 접속 중에는") + " 숨기지 않아요."
-                             if remote else "", warn=True)
+                             if remote else HIDE_NOTE, warn=remote)
         self._combo(self.title_mode, cfg["title_mask"])
         self.title_text.setVisible(cfg["title_mask"] == "custom")
         if self.title_text.text() != cfg["title_text"]:
@@ -1081,6 +1070,11 @@ class SettingsWindow(QWidget, OnScreen):
         set_quietly(self.idle_n, lambda r: self.idle_n.setRange(*r), (lo, hi))
 
     # ---- 바꾸기
+    def _reset(self):
+        if self.core.reset_settings(self):
+            self._idle_last = 60            # 꺼 둔 ‘자리 비움’ 칸에 보일 시간도 처음 것으로
+            self.refresh()
+
     def _set_scope(self, key):
         if key != self.core.scope() and (key != "share" or confirm_capture_only(self, self.core)):
             self.core.set_scope(key)

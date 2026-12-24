@@ -179,8 +179,10 @@ QFrame#notice { background: @warn_bg; border: 1px solid @warn_edge; border-radiu
 QFrame#notice QLabel { color: @warn; }
 QFrame#toast { background: @tip; border-radius: 9px; }
 QFrame#toast QLabel { color: @tip_text; }
-QFrame#toast QPushButton { background: transparent; border: none; color: #8FB8FF; font-weight: 600; padding: 4px 8px; }
-QFrame#toast QPushButton:hover { text-decoration: underline; }
+QPushButton#toastUndo { background: transparent; border: none; color: #8FB8FF; font-weight: 600; padding: 4px 8px; min-height: 0; }
+QPushButton#toastUndo:hover { text-decoration: underline; }
+QFrame#helpPop { background: @tip; border: 1px solid @tip; }
+QFrame#helpPop QLabel { color: @tip_text; font-size: 12px; }
 QLabel#herotitle { font-size: 18px; font-weight: 700; }
 QPushButton#herosub { border: none; background: transparent; padding: 1px 0; min-height: 0; font-size: 12px;
     color: @muted; text-align: left; }
@@ -206,6 +208,7 @@ QLabel#warn { font-size: 12px; color: @warn; }
 QLabel#tag { background: @hover; color: @muted; border-radius: 5px; padding: 1px 6px; font-size: 11px; }
 QLabel#tag[kind="on"] { background: @soft; color: @accent_text; }
 QLabel#tag[kind="own"] { background: @warn_bg; color: @warn; border: 1px solid @warn_edge; font-weight: 600; }
+QLabel#tag[kind="own"]:hover { border-color: @warn; text-decoration: underline; }
 QLabel#badge { background: #E8833A; color: white; border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
 QLabel#keycap { background: @sunken; color: @muted; border: 1px solid @edge; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
 QMessageBox QLabel#qt_msgbox_label { font-size: 14px; font-weight: 700; }

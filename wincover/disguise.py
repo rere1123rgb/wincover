@@ -13,7 +13,7 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QPlatformSurfaceEvent, QWindow
 from PySide6.QtWidgets import QApplication, QWidget
 
-from . import APP_NAME, config, ownicons, shell
+from . import APP_NAME, config, iconart, iconset, ownicons, shell
 from .win import set_taskbar
 
 KEYS = ("own_name", "own_name_text", "own_icon", "own_icon_file")
@@ -38,9 +38,8 @@ def hidden():
 
 
 def suggested():
-    """바꿀 이름을 적지 않으면 쓰는 이름: 고른 아이콘의 이름."""
-    kind = _get("own_icon")
-    return "" if kind in ("window", "none") else dict(ownicons.KINDS).get(kind, "")
+    """바꿀 이름을 적지 않으면 쓰는 이름: 고른 아이콘에 어울리는 이름."""
+    return iconset.name(_get("own_icon"))
 
 
 def name():
@@ -61,15 +60,22 @@ def _copy():
     return os.path.join(FOLDER, f) if f else ""
 
 
+def _kept(kind):
+    return os.path.join(FOLDER, kind + ".ico")
+
+
 def _images(kind, path):
-    ims = ownicons.load(path) if kind == "file" and path else []
-    return ims or [ownicons.draw(SPARE if kind == "file" else kind, n) for n in ownicons.SIZES]
+    if kind == "file":
+        ims = ownicons.load(path) if path else []
+    else:                               # 앱의 아이콘은 읽는 데 오래 걸려서 저장해 둔 것을 먼저 쓴다
+        ims = ownicons.is_app(kind) and ownicons.load(_kept(kind)) or ownicons.pictures(kind)
+    return ims or ownicons.pictures(SPARE)
 
 
 @functools.lru_cache(32)
 def _icon(kind, path, on):
-    if kind == "app":
-        return ownicons.make_icon(on is not False)
+    if kind in iconart.COLORS:
+        return ownicons.make_icon(on is not False, kind)
     if kind == "none" and on is not None:
         return ownicons.to_icon([ownicons.dot(n, on) for n in ownicons.SIZES])
     ims = _images(kind, path)
@@ -138,11 +144,13 @@ def icon_file():
     kind = _get("own_icon")
     if kind == "app":
         return ""
-    if kind == "file":
-        if os.path.isfile(_copy()):
-            return _copy()
+    if kind == "file" and os.path.isfile(_copy()):
+        return _copy()
+    if ownicons.is_app(kind) and os.path.isfile(_kept(kind)):
+        return _kept(kind)
+    if kind == "file" or not ownicons.pictures(kind):
         kind = SPARE
-    path = os.path.join(FOLDER, kind + ".ico")
+    path = _kept(kind)
     if path not in _saved and _save(path, ownicons.ico(_images(kind, ""))):
         _saved.add(path)
     return path if path in _saved else ""

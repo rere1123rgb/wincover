@@ -112,6 +112,9 @@ gdi32.BitBlt.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctype
 user32.GetDC.argtypes = [wt.HWND]
 user32.GetDC.restype = wt.HDC
 user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+user32.FillRect.argtypes = [wt.HDC, ctypes.POINTER(wt.RECT), wt.HANDLE]
+gdi32.GetStockObject.argtypes = [ctypes.c_int]
+gdi32.GetStockObject.restype = wt.HANDLE
 user32.UpdateLayeredWindowIndirect.argtypes = [wt.HWND, ctypes.c_void_p]
 user32.UpdateLayeredWindow.argtypes = [wt.HWND, wt.HDC, ctypes.POINTER(wt.POINT),
                                        ctypes.POINTER(wt.SIZE), wt.HDC, ctypes.POINTER(wt.POINT),
@@ -210,7 +213,7 @@ GA_ROOT, GA_ROOTOWNER = 2, 3
 # 차례로: 최소화·복원 애니메이션 끄기, 미리보기에 내용 대신 아이콘만, 크게 미리 보기 막기, 다른 창을 크게 미리 볼 때 안 사라지기
 DWMWA_NO_ANIMATION, DWMWA_FORCE_ICONIC, DWMWA_DISALLOW_PEEK, DWMWA_STAY = 3, 7, 11, 12
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
-DWMWA_CLOAKED = 14
+DWMWA_CLOAK, DWMWA_CLOAKED = 13, 14
 DWMWA_CAPTION_BUTTON_BOUNDS = 5
 WM_TIMER, WM_APP, WM_HOTKEY = 0x113, 0x8000, 0x312
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
@@ -222,6 +225,8 @@ EVENT_OBJECT_UNCLOAKED = 0x8018      # 가상 데스크톱을 옮겨 오거나 �
 WM_SETTEXT, SMTO_BLOCK, SMTO_ABORTIFHUNG = 0xC, 0x1, 0x2
 PW_CACHE_MAX = 10            # 합성용 PrintWindow 그림 보관 수(최근에 쓴 것부터)
 PW_CACHE_IDLE = 5.0          # 이만큼 안 쓴 그림은 놓는다(초)
+GATHER_AT = (-32000, 20000)     # Gather 가 있는 곳. 감춰 두지만(cloak) 혹시라도 화면에 걸치지 않게
+SIGN, SIGN_RGB = 4, (18, 171, 94)       # Gather 맨 아랫줄에 함께 비추는 표시의 크기와 색(_gather)
 WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS = 0x0, 0x2
 WDA_NONE, WDA_MONITOR, WDA_EXCLUDEFROMCAPTURE = 0x0, 0x1, 0x11
 SRCCOPY = 0x00CC0020
@@ -653,6 +658,7 @@ class GUITHREADINFO(ctypes.Structure):
 user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 user32.SetLayeredWindowAttributes.argtypes = [wt.HWND, wt.COLORREF, ctypes.c_ubyte, wt.DWORD]
+user32.GetLayeredWindowAttributes.argtypes = [wt.HWND, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
 user32.LoadCursorW.argtypes = [wt.HINSTANCE, ctypes.c_void_p]
 user32.LoadCursorW.restype = wt.HANDLE
 user32.SetCursor.argtypes = [wt.HANDLE]
@@ -692,6 +698,7 @@ MF_STRING, MF_CHECKED, MF_SEPARATOR = 0x0, 0x8, 0x800
 LWA_ALPHA = 2
 VK_ESCAPE = 0x1B
 MODES = ("blur", "mosaic", "solid", "image", "near", "decoy")
+LOW_CONTRAST = (52, 57, 64), (98, 106, 118)     # '저대비'의 가장 어두운 색과 밝은 색(wcgpu.cpp 와 같게)
 ACCENT = (36, 104, 229)         # 화면 위에 그리는 버튼·테두리 색(theme 의 accent 와 같다)
 # 보스 키 화면의 바탕: 가림 효과의 다른 설정(흑백·밝기·문구 등)이 섞이지 않게 한다
 BOSS_PLAIN = {"cover_mode": "decoy", "opacity": 100, "gray": False, "dim": 0, "two_tone": False, "cover_text": "", "image": "",
@@ -1220,12 +1227,12 @@ def monitor_dpi_scale(x, y):
 
 
 def _paint_layered(hwnd, dib, x, y, blend=None):
-    """LAYERED 창에 그림을 올린다(자리와 크기도 그림에 맞춘다). blend 가 없으면 그림의 픽셀마다 투명도를 쓴다."""
+    """LAYERED 창에 그림을 올린다(자리와 크기도 그림에 맞춘다). blend 가 없으면 그림의 픽셀마다 투명도를 쓴다. 되면 True."""
     sdc = user32.GetDC(None)
     try:
-        user32.UpdateLayeredWindow(hwnd, sdc, ctypes.byref(wt.POINT(x, y)), ctypes.byref(wt.SIZE(dib.w, dib.h)),
-                                   dib.dc, ctypes.byref(wt.POINT(0, 0)), 0,
-                                   ctypes.byref(blend or BLENDFUNCTION(0, 0, 255, 1)), ULW_ALPHA)
+        return bool(user32.UpdateLayeredWindow(hwnd, sdc, ctypes.byref(wt.POINT(x, y)), ctypes.byref(wt.SIZE(dib.w, dib.h)),
+                                               dib.dc, ctypes.byref(wt.POINT(0, 0)), 0,
+                                               ctypes.byref(blend or BLENDFUNCTION(0, 0, 255, 1)), ULW_ALPHA))
     finally:
         user32.ReleaseDC(None, sdc)
 
@@ -1258,6 +1265,15 @@ def apps_dark():
             return winreg.QueryValueEx(k, "AppsUseLightTheme")[0] == 0
     except OSError:
         return False
+
+
+def window_alpha(hwnd):
+    """창 전체에 준 불투명도(0~255). 실시간 그림(DWM 미리보기)에는 빠져 있어 따로 맞춰야 한다."""
+    if user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED:
+        key, alpha, flags = wt.DWORD(), ctypes.c_ubyte(), wt.DWORD()
+        if user32.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)) and flags.value & LWA_ALPHA:
+            return alpha.value
+    return 255
 
 
 def _fills(hwnd, frame, rect):
@@ -1322,6 +1338,7 @@ class Overlay:
         self.kind = kind
         self.target = oid if kind == "window" else None
         self.who = None           # 다시 켰을 때 같은 창인지 알아볼 값(window_who)
+        self.auto = None          # '항상 가릴' 목록 때문에 저절로 가렸으면 그 까닭 [설정 키, 값](그것을 목록에서 빼면 함께 푼다)
         self.label = label
         self.first_label = label  # 처음 이름(사용자가 바꾼 이름인지 알아보려고)
         self.rect = rect
@@ -1369,6 +1386,7 @@ class Overlay:
         self.adjust_from = None   # 조절을 시작할 때의 자리(되돌리기용)
         self.lab = None           # 시험용 영역: 지금 보여 주는 실험실 기능, 제목 줄에 적을 이름과 안내
         self.note = self.hint = ""
+        self.gather = None        # 영역 아래의 모습을 모으는 창(Gather)
         self.under = None         # 〃 마지막으로 받은 (넓게 받은 자리, 그 가운데 화면 안, 그림, 그 바이트)
         self.dark = None          # 〃 어두운 화면으로 보고 있는가
         self.tint = None          # 〃 둘레에서 읽은 색, 읽은 때
@@ -1380,7 +1398,8 @@ class Overlay:
         self.decoy = None         # 마지막으로 올린 기본 위장 화면 (이름, QImage)
         self.shot = None          # 위장 화면으로 비춘 프로그램 창의 마지막 모습 (창, 그림, 달라졌는지 볼 키)
         self.corners = None       # 모서리를 맞춘 창과 그 모양 (hwnd, 둥근가)
-        self.ring = ""            # 점들이 도는 위장 화면(decoys.RINGS)이 떠 있으면 그 이름표
+        self.moving = ""          # 일부가 움직이는 위장 화면(decoys.MOVING)이 떠 있으면 그 이름표
+        self.moving_frame = (True, False)     # 그 화면의 (제목 줄을 그리는가, 작업 표시줄이 있는가)
         self.gpu = None           # GPU로 그리는 중이면 gpu.GpuCover(이때 hwnd 는 GPU 창)
         self.gpu_pending = None   # GPU로 바꾸는 중: (GpuCover, 새 창, 시작 시각) — 첫 화면이 나오면 바꿈
         self.gpu_fail = None      # GPU로 못 그린 이유(restyle 전까지 다시 시도하지 않음)
@@ -1415,6 +1434,22 @@ class Peek:
         self.alpha = 1.0
         self.wins = []            # 비추는 창들(맨 아래부터)
         self.thumbs = []          # [창, 미리보기 핸들, 지금 놓은 (자리, 불투명도)]
+
+
+class Gather:
+    """영역 아래의 모습을 모으는, 화면에 나오지 않는 창. 거기 있는 창들의 실시간 그림을 겹쳐 두고 이 창 하나만 받는다:
+    반투명하거나 눈에 안 보이는 창도 화면에서와 같게 겹치고, 다른 프로그램의 답을 기다리지 않는다."""
+
+    def __init__(self, hwnd):
+        self.hwnd = hwnd
+        self.size = None
+        self.sign = None          # 맨 위에 비추는 표시(SIGN)의 미리보기 핸들
+        self.under_sign = None    # 그때의 wins(바뀌면 표시를 다시 맨 위에 놓는다)
+        self.slot = 0             # 표시가 있는 칸(0, 1)
+        self.wide = None          # 끄는 동안 넓게 받아 둔 것 (자리, 그림, 받은 때)
+        self.used = 0.0           # 마지막으로 쓴 때
+        self.wins = []            # Peek 과 같다
+        self.thumbs = []
 
 
 class Mirror:
@@ -1502,12 +1537,15 @@ class Engine:
         self._busy = {}             # 응답이 없던 프로그램의 스레드 -> 다시 물어볼 시각
         self._titles_due = {}       # 바빠서 제목을 아직 되돌리지 못한 창 -> (원래 제목, 우리가 써 넣은 제목)
         self._pw_busy = False       # 방금 그림을 못 받은 까닭이 '바빠서'인가
+        self._sign = None           # 모든 Gather 가 비추는 표시 창
+        self._gather_miss, self._gather_rest = 0, 0.0      # _gather 가 잇따라 안 된 횟수, 이때까지는 해 보지 않는다
         self._name_hook = None      # 제목으로 자동 가리기를 쓰는 동안의 제목 바뀜 알림
         self._shield_owner = None   # 클릭 막이를 부탁한 우리 창
         self._remote_proc = False   # 살펴보는 스레드가 남긴 결과: 원격 접속을 받을 때만 도는 프로그램이 있는가
         self.panic = False          # 보스 키로 가리는 중
         self._boss_front = None     # 보스 키를 누를 때 쓰고 있던 창
         self._muter = sound.Muter(MUTE_STATE)
+        self._quiet = False         # 소리를 끄게 했는가(_sync_mute)
         self._unlock = {}           # [가림 풀기] 버튼: {덮은 모니터의 자리: 버튼}
         self._unlock_out = []       # 서서히 사라지는 중인 [가림 풀기]
         self._boss_try = False      # 설정의 [실행]으로 띄운 보스 키 화면인가
@@ -1522,8 +1560,7 @@ class Engine:
         self._front = (0, False)    # (맨 앞 프로그램의 pid, 우리에게 눌린 키가 안 보이는 관리자 권한 프로그램인가)
         self._hold = None           # 그동안만 단축키로 등록해 둔 '누르는 동안 보기' 키
         self._hold_until = 0.0      # 그 키를 이때까지는 누르고 있는 것으로 본다
-        self._border = {}           # 가리는 곳 테두리 창 {가림막 id: (hwnd, Dib, 사각형)}
-        self._border_sig = None
+        self._border = {}           # 가리는 곳 테두리 창 {가림막 id: (hwnd, Dib, 그림의 (너비, 높이, 배율))}
         self._notify_id = None      # 알림 자리 가림판 id
         self._in_tick = False
         self._draining = False
@@ -1537,7 +1574,7 @@ class Engine:
         self._decoy_cache = None       # (exe, 시각, hwnd)
         self._decoys = decoys.Painter(lambda oid: self.post("decoy", oid), log)
         self._decoy_times = {}         # 위장 화면 이름표 -> (처음 뜬 때, 마지막으로 본 때)
-        self._rings = False            # 도는 점들을 돌리는 타이머가 켜져 있는가
+        self._moving = False           # 위장 화면의 움직이는 부분을 돌리는 타이머가 켜져 있는가
         self._dark = (-1e9, False)     # (확인한 때, Windows 앱 모드가 어두운가)
         self._pw_use = {}              # hwnd -> 마지막으로 쓴 시각
         self.gpu_available = False     # GPU로 그리기를 쓸 수 있는 PC인가(엔진 시작 때 확인)
@@ -1605,7 +1642,7 @@ class Engine:
                          special=o.special, lab=o.lab, tint=o.tint,
                          full_monitor=o.full_monitor, monitor_id=o.monitor_id, monitor_dev=o.monitor_dev, away=o.away,
                          named=o.named, who=o.who, gpu=o.gpu is not None,
-                         spot_ok=o.spot_ok, admin=bool(o.admin), in_use=o.in_use, own_title=o.own_title)
+                         spot_ok=o.spot_ok, admin=bool(o.admin), in_use=o.in_use, own_title=o.own_title, auto=o.auto)
                     for t, o in self.overlays.items() if o.parent is None and o.special != "away"]
 
     def _was(self):
@@ -1626,7 +1663,7 @@ class Engine:
             r = dict(at=at, enabled=o.enabled and o.id not in self._share_on | self._away_on, was=o.id in was, style=o.style)
             if o.kind == "window":      # 제목은 개인 정보일 수 있으니 사용자가 붙인 이름만 적는다
                 out["windows"].append(dict(r, id=o.target, who=o.who, locked=self._click_through(o), in_use=o.in_use,
-                                           own_title=o.own_title, named=o.named, label=o.label if o.named else None))
+                                           own_title=o.own_title, named=o.named, label=o.label if o.named else None, auto=o.auto))
             elif o.full_monitor:
                 out["monitors"].append(dict(r, rect=list(o.rect), named=o.named, label=o.label,
                                             monitor_id=o.monitor_id, monitor_dev=o.monitor_dev))
@@ -1751,7 +1788,7 @@ class Engine:
             except Exception:
                 log("loop error\n" + traceback.format_exc())
         self._watch_quit.set()
-        if self.panic:
+        if self._quiet:
             self._muter.set(False).join(2)
         self._shutdown_restore()
         for t in list(self.overlays):
@@ -1830,7 +1867,8 @@ class Engine:
             self._stage("guard", self._set_guard)
             self._stage("unlock", self._sync_unlock)
             self._stage("border", self._sync_border)
-            self._stage("rings", self._sync_rings)
+            self._stage("moving", self._sync_moving)
+            self._stage("mute", self._sync_mute)
             t1 = time.perf_counter()
             base = (t1 - t0) * 1000
             # 한 번 그리는 데 오래 걸리면 그만큼 쉬었다 그려 CPU를 다 쓰지 않게 한다. 자리와 순서는 그와 상관없이
@@ -1947,21 +1985,33 @@ class Engine:
         """지난번에 가리던 것을 아직 되살리는 중인가. 그동안은 저절로 가리는 일을 미룬다(꺼 두었거나 뺀 창이 잠깐 가려지지 않게)."""
         return not self._ready and time.monotonic() - self._born < 10
 
+    def _rule_of(self, h):
+        """이 창에 맞는 '항상 가릴' 프로그램이나 창 제목 [설정 키, 값]. 없으면 None."""
+        apps, words = self.cfg.get("auto_apps", []), [k for k in self.cfg.get("title_keywords", []) if k]
+        exe = process_name(window_pid(h)).lower() if apps else ""
+        title = self.title_of(h).lower() if words else ""
+        return next((["auto_apps", a] for a in apps if a and a.lower() == exe), None) \
+            or next((["title_keywords", w] for w in words if w.lower() in title), None)
+
     def _ruled(self, h):
         """'항상 가릴' 프로그램이나 창 제목에 맞는 창인가."""
-        apps, words = self.cfg.get("auto_apps", []), [k.lower() for k in self.cfg.get("title_keywords", []) if k]
-        if apps and process_name(window_pid(h)).lower() in {a.lower() for a in apps if a}:
-            return True
-        title = self.title_of(h).lower() if words else ""
-        return any(wd in title for wd in words)
+        return self._rule_of(h) is not None
+
+    def _rule_gone(self, key, values):
+        """'항상 가릴' 목록에서 뺐다: 그 때문에 가린 창도 뺀다. 다른 것에도 맞는 창은 그대로 둔다."""
+        for o in [o for o in self.overlays.values() if o.auto and o.auto[0] == key and o.auto[1] in values]:
+            o.auto = self._rule_of(o.id)
+            if o.auto is None:
+                self._remove(o.id, notify=False)
 
     def _scan_auto_apps(self):
         if not any(self.cfg.get("auto_apps", []) + self.cfg.get("title_keywords", [])) or self._early():
             return
         added = False
         for h, label in list_windows():
-            if h not in self.overlays and h not in self._dismissed and self._ruled(h):
-                added |= self._add(h, label)
+            why = None if h in self.overlays or h in self._dismissed else self._rule_of(h)
+            if why and self._add(h, label):
+                self.overlays[h].auto, added = why, True
         self._dismissed = {h for h in self._dismissed if user32.IsWindow(h)}
         if added:
             self._notify()
@@ -1978,11 +2028,14 @@ class Engine:
             self._name_hook = None
 
     def _title_changed(self, hwnd):
-        words = [k.lower() for k in self.cfg.get("title_keywords", []) if k]
+        words = [k for k in self.cfg.get("title_keywords", []) if k]
         if not words or hwnd in self._dismissed or self._early():
             return
-        title = window_text(hwnd).lower()
-        if any(w in title for w in words) and is_pickable(hwnd) and self._add(hwnd, window_label(hwnd)):
+        title, new = window_text(hwnd).lower(), int(hwnd) not in self.overlays
+        word = next((w for w in words if w.lower() in title), None)
+        if word and is_pickable(hwnd) and self._add(hwnd, window_label(hwnd)):
+            if new:
+                self.overlays[int(hwnd)].auto = ["title_keywords", word]
             self.sync_all()
             self._kick()
             self._notify()
@@ -2140,11 +2193,18 @@ class Engine:
             for o in covers:
                 self._remove(o.id, notify=False)
             self.sync_all()
-        if not on or self.cfg.get("boss_mute", True):
-            self._muter.set(on)
+        self._sync_mute()
         log("panic " + ("on" if on else "off"))
         self._fire("panic", on)
         self._notify()
+
+    def _sync_mute(self):
+        """소리를 끄거나 도로 켠다: 보스 키를 쓰는 동안(boss_mute), 가린 것이 있는 동안(cover_mute). 나에게 열려 있는 것은 치지 않는다."""
+        want = bool(self.panic and self.cfg.get("boss_mute", True) or self.cfg.get("cover_mute", False) and any(
+            o.enabled and not o.open and not o.special and not o.away for o in self.overlays.values()))
+        if want != self._quiet:
+            self._quiet = want
+            self._muter.set(want)
 
     def _reopened(self):
         """창가리기를 또 켰다. [가림 풀기]가 없는 보스 키 화면이 떠 있으면, 단축키를 잊은 것으로 보고 걷는다."""
@@ -2535,15 +2595,31 @@ class Engine:
             p.alpha = min(1.0, (time.monotonic() - p.t0) / FADE_SEC)
         x, y, w, h = rect
         at = at or dict(self._windows_under(o, rect, after))
+        if list(at) != p.wins and not self._guarding:
+            for hw in at:
+                if self._icon_only(hw):
+                    self._set_preview(hw, (False,) + self._previews[hw][1:])
+        moved, old = self._aim(p, rect, at, p.alpha, o.target)
+        if p.rect != tuple(rect):       # 그림을 먼저 맞춰 두면 창이 커질 때 가장자리에 가림막이 비치지 않는다
+            p.rect = tuple(rect)
+            user32.SetWindowPos(p.hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)
+        for t in old:                   # 새것을 위에 올린 뒤에 없애야 깜빡이지 않는다
+            dwmapi.DwmUnregisterThumbnail(t[1])
+        if moved and o.kind == "panel":
+            self._kick()                # 아래의 창이 움직이는 중이다
+
+    @staticmethod
+    def _aim(p, rect, at, alpha=1.0, sure=None):
+        """p(Peek, Gather)에 창들 at {창: 자리}(맨 아래부터)의 실시간 그림을 화면에서와 같게 겹쳐 놓는다. sure 는 그림의
+        크기를 볼 것 없는 창. 돌려주는 것: (바뀐 것이 있는가, 이제 없앨 그림들)."""
+        x, y = rect[:2]
         old, moved = [], False
         if list(at) != p.wins:
             old, p.thumbs, p.wins = p.thumbs, [], list(at)
             for hw in p.wins:
-                if self._icon_only(hw) and not self._guarding:
-                    self._set_preview(hw, (False,) + self._previews[hw][1:])
                 th = ctypes.c_void_p()
                 if dwmapi.DwmRegisterThumbnail(p.hwnd, hw, ctypes.byref(th)) == 0:
-                    p.thumbs.append([hw, th, None, hw != o.target])
+                    p.thumbs.append([hw, th, None, hw != sure])
         for t in p.thumbs:
             fx, fy, fw, fh = at[t[0]]
             if t[3]:                    # 보이는 창이라지만 한 번도 그려지지 않은 창은 엉뚱한 크기의 빈 그림을 준다
@@ -2552,19 +2628,13 @@ class Engine:
                 if abs(size.cx - fw) > 64 or abs(size.cy - fh) > 64:
                     continue
                 t[3] = False
-            now = (fx - x, fy - y, fw, fh, round(255 * p.alpha))
+            now = (fx - x, fy - y, fw, fh, round(window_alpha(t[0]) * alpha))
             if now != t[2]:
                 t[2], moved = now, True
                 pr = THUMBNAIL(flags=0x1 | 0x4 | 0x8 | 0x10, opacity=now[4], visible=True, client_only=False)
                 pr.dest = wt.RECT(now[0], now[1], now[0] + fw, now[1] + fh)
                 dwmapi.DwmUpdateThumbnailProperties(t[1], ctypes.byref(pr))
-        if p.rect != tuple(rect):       # 그림을 먼저 맞춰 두면 창이 커질 때 가장자리에 가림막이 비치지 않는다
-            p.rect = tuple(rect)
-            user32.SetWindowPos(p.hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)
-        for t in old:                   # 새것을 위에 올린 뒤에 없애야 깜빡이지 않는다
-            dwmapi.DwmUnregisterThumbnail(t[1])
-        if moved and o.kind == "panel":
-            self._kick()                # 아래의 창이 움직이는 중이다
+        return moved, old
 
     def _drop_peek(self, o):
         p, o.peek = o.peek, None
@@ -2840,7 +2910,7 @@ class Engine:
             return False
         im = raw.convert("L").convert("RGB") if gray else raw
         if two:
-            im = ImageOps.colorize(im.convert("L"), (52, 57, 64), (98, 106, 118))
+            im = ImageOps.colorize(im.convert("L"), *LOW_CONTRAST)
         if dim > 0:
             im = Image.blend(im, Image.new("RGB", im.size), dim)
         if op < 1.0:
@@ -3205,20 +3275,12 @@ class Engine:
             user32.DestroyWindow(h)
             d.free()
         for oid, o in live.items():
-            r = window_rect(o.hwnd)
-            if r[2] <= 0 or r[3] <= 0:
+            if window_rect(o.hwnd)[2] <= 0 or window_rect(o.hwnd)[3] <= 0:
                 continue
-            ent = self._border.get(oid)
-            if ent is None:
-                ent = (self._make_helper_window("창가리기 표시", WS_EX_TRANSPARENT), None, None)
-            h, d, last = ent
-            if d is None or (d.w, d.h) != (r[2], r[3]):
-                if d:
-                    d.free()
-                d = self._frame_image(r[2], r[3], _dpi_scale(o.hwnd) * 0.6, fill_alpha=0)
-                last = None
-            if last != r:
-                _paint_layered(h, d, r[0], r[1])
+            if oid not in self._border:
+                self._border[oid] = (self._make_helper_window("창가리기 표시", WS_EX_TRANSPARENT), None, None)
+            self._fit_border(oid, o)
+            h = self._border[oid][0]
             # 가림막(과 거기 겹쳐 둔 창) 바로 위에(가림막이 '항상 위'면 테두리도 '항상 위')
             top = self._top_of(o)
             if user32.GetWindow(top, GW_HWNDPREV) != h:
@@ -3230,7 +3292,28 @@ class Engine:
                     self._put_on(h, top)
             if not user32.IsWindowVisible(h):
                 user32.ShowWindow(h, 4)
-            self._border[oid] = (h, d, r)
+
+    def _fit_border(self, oid, o):
+        """테두리를 가림막의 지금 자리와 크기에 맞춘다. 창이 모니터를 오가거나 모니터가 바뀌면 Windows 가 테두리 창을 따로 옮기기도 하고
+        그림을 올리는 것이 안 될 때도 있어서, 지난번에 둔 자리가 아니라 실제로 있는 자리와 견준다."""
+        h, d, was = self._border[oid]
+        r = window_rect(o.hwnd)
+        if not user32.IsWindowVisible(o.hwnd):      # 다음 틱에 치운다
+            user32.ShowWindow(h, 0)
+            return
+        if r[2] <= 0 or r[3] <= 0:
+            return
+        now = (r[2], r[3], _dpi_scale(o.hwnd))
+        if was == now and window_rect(h) == r:
+            return
+        if was != now:
+            if d:
+                d.free()
+            d = self._frame_image(r[2], r[3], now[2] * 0.6, fill_alpha=0)
+        done = _paint_layered(h, d, r[0], r[1])
+        self._border[oid] = (h, d, now if done else None)
+        if not done:                                # 자리라도 맞추고 다음 틱에 다시 그린다
+            user32.SetWindowPos(h, None, r[0], r[1], r[2], r[3], SWP_NOACTIVATE | SWP_NOZORDER)
 
     # ------------------------------------------------- 실행 중인 프로그램 살피기(원격 접속, 방송·회의)
     def _watch(self):
@@ -3543,7 +3626,10 @@ class Engine:
         min_px = round(24 * _dpi_scale())
         created = False
         if ok and rect and rect[2] >= min_px and rect[3] >= min_px:
-            created = bool(self._add_panel(rect, self._click_default()))
+            oid = self._add_panel(rect, self._click_default())
+            created = oid is not None
+            if created:
+                self._set_adjust(self.overlays[oid], True)      # 너무 크게 골랐어도 바로 줄일 수 있게
         if notify and self.on_event:
             try:
                 self.on_event("region_done", created)
@@ -3910,7 +3996,7 @@ class Engine:
                     return 0
                 if msg == WM_TIMER:
                     if wp == 2:
-                        self._ring_step()
+                        self._moving_step()
                     else:
                         self._tick()
                     return 0
@@ -4133,9 +4219,16 @@ class Engine:
             try:
                 if op == "add":
                     self._dismissed.discard(int(cmd[1]))
-                    changed |= self._add(cmd[1], cmd[2])
+                    if self._add(cmd[1], cmd[2]):
+                        self.overlays[int(cmd[1])].auto, changed = None, True       # 직접 골랐다
+                elif op == "rule_gone":
+                    self._rule_gone(cmd[1], cmd[2])
+                    changed = True
                 elif op == "restore":
-                    changed |= self._restore(cmd[1]) is not None
+                    i = self._restore(cmd[1])
+                    changed |= i is not None
+                    if i in self.overlays and cmd[1]["kind"] == "window" and "auto" not in cmd[1]:     # 까닭을 적지 않던 판이 적은 것
+                        self.overlays[i].auto = self._rule_of(i)
                 elif op == "swap":
                     self._swap(*cmd[1:])
                     changed = True
@@ -4405,6 +4498,8 @@ class Engine:
                 o.in_use = how["in_use"]
             if "own_title" in how:
                 o.own_title = how["own_title"]
+            if "auto" in how:
+                o.auto = how["auto"]
             if how.get("locked") is not None:
                 o.click = bool(how["locked"])
                 self._style(o)
@@ -4501,6 +4596,7 @@ class Engine:
         if o.hwnd:
             user32.DestroyWindow(o.hwnd)
         self._drop_views(o)         # 가림막보다 나중에: 연 채로 지울 때 가림막이 잠깐 비치지 않게
+        self._drop_gather(o)
         if o.marker:
             user32.DestroyWindow(o.marker)
         o.free()
@@ -4544,6 +4640,8 @@ class Engine:
                     self._sync(o)
                 if self.overlays.get(o.id) is o:
                     self._sync_views(o)
+                    if o.id in self._border:        # 틱을 기다리지 않고 가림막과 함께 옮긴다
+                        self._fit_border(o.id, o)
             except Exception:
                 log("sync error\n" + traceback.format_exc())
         self._leave_step()
@@ -4827,6 +4925,9 @@ class Engine:
                   if not user32.IsWindow(h) or now - self._pw_use.get(h, 0.0) > PW_CACHE_IDLE]:
             self._pw_cache.pop(h).free()
             self._pw_use.pop(h, None)
+        for o in self.overlays.values():
+            if o.gather and now - o.gather.used > PW_CACHE_IDLE:
+                self._drop_gather(o)
 
     def _screen_grab(self, o, rect):
         x, y, w, h = rect
@@ -4844,32 +4945,106 @@ class Engine:
             return None
         return Image.frombuffer("RGB", (w, h), o.cap.buffer(), "raw", "BGRX", 0, 1)
 
-    def _composite_under(self, rect):
-        """rect 아래에 보이는 창들을 각각 PrintWindow 로 받아 겹쳐 그린다(우리 창 제외).
-        가림막이 캡처에 잡혀도 '가림막 밑 화면'을 얻을 수 있다."""
+    def _gather(self, o, rect):
+        """이 가림막이 없다면 rect 에 보일 모습(PIL RGB). 캡처에서 빠지는 창은 없는 것으로 친다. 못 받으면 None.
+
+        옮긴 그림들은 Windows 가 다음 장면에서야 옮긴다. 그래서 맨 아랫줄의 표시도 마지막에 함께 옮겨, 표시가 새 칸에
+        보일 때까지 다시 받는다. 표시가 어디에도 없으면 실시간 그림이 안 나오는 곳이다."""
         x, y, w, h = rect
-        wins = []
+        p = o.gather
+        if p is None:
+            hw = user32.CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, self.CLASS, "창가리기 영역 아래",
+                                        WS_POPUP, *GATHER_AT, 10, 10, None, None, self.hinst, None)
+            if not hw:
+                return None
+            dwmapi.DwmSetWindowAttribute(hw, DWMWA_CLOAK, ctypes.byref(wt.BOOL(True)), 4)
+            p = o.gather = Gather(hw)
+        p.used = time.monotonic()
+        moved = p.size != (w, h)
+        if moved:
+            p.size = (w, h)
+            user32.SetWindowPos(p.hwnd, None, 0, 0, w, h + SIGN, SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER
+                                | SWP_NOOWNERZORDER | SWP_SHOWWINDOW)
+            dc = user32.GetDC(p.hwnd)
+            user32.FillRect(dc, ctypes.byref(wt.RECT(0, 0, w, h)), gdi32.GetStockObject(2))     # 창이 없는 곳은 회색
+            user32.ReleaseDC(p.hwnd, dc)
+        at = {hw: fr for hw, fr in self._windows_under(o, rect) if window_affinity(hw) != WDA_EXCLUDEFROMCAPTURE}
+        shifted, old = self._aim(p, rect, at)
+        old = [t[1] for t in old]
+        if p.under_sign is not p.wins:
+            old.append(p.sign)
+            p.sign, p.under_sign = ctypes.c_void_p(), p.wins
+            dwmapi.DwmRegisterThumbnail(p.hwnd, self._sign_window(), ctypes.byref(p.sign))
+            moved = True
+        if moved or shifted:
+            p.slot = 1 - p.slot
+            left = p.slot * 2 * SIGN
+            pr = THUMBNAIL(flags=0x1 | 0x4 | 0x8, opacity=255, visible=True, dest=wt.RECT(left, h, left + SIGN, h + SIGN))
+            dwmapi.DwmUpdateThumbnailProperties(p.sign, ctypes.byref(pr))
+        for th in old:
+            dwmapi.DwmUnregisterThumbnail(th)
+        if o.cap is None or (o.cap.w, o.cap.h) != (w, h + SIGN):
+            if o.cap:
+                o.cap.free()
+            o.cap = Dib(w, h + SIGN)
+        for _ in range(4):
+            if not user32.PrintWindow(p.hwnd, o.cap.dc, PW_RENDERFULLCONTENT):
+                return None
+            gdi32.GdiFlush()
+            signs = [max(abs(a - b) for a, b in zip(o.cap.part(i * 2 * SIGN + SIGN // 2, h + SIGN // 2, 1, 1).getpixel((0, 0)), SIGN_RGB)) < 8
+                     for i in (p.slot, 1 - p.slot)]
+            if signs == [True, False]:
+                return o.cap.part(0, 0, w, h)
+        return None
 
-        def cb(hwnd, _):
-            try:
-                if (not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd)
-                        or is_cloaked(hwnd) or window_pid(hwnd) == MY_PID):
-                    return True
-                fr = frame_rect(hwnd)
-                inter = _intersect(fr, rect)
-                if not inter:
-                    return True
-                wins.append((int(hwnd), fr))
-                ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-                if inter == (x, y, w, h) and not (ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT)):
-                    return False  # 이 창이 영역을 다 덮으므로 그 아래는 볼 필요 없음
-            except Exception:
-                pass
-            return True
+    def _gather_dragged(self, o, rect):
+        """영역을 끄는 동안의 _gather: 모니터만큼 넓게 받아 둔 것에서 잘라 쓴다(1초마다 새로). 자리마다 받으면 뚝뚝 끊긴다."""
+        x, y, w, h = rect
+        wide = o.gather and o.gather.wide
+        if not wide or _intersect(rect, wide[0]) != tuple(rect) or time.monotonic() - wide[2] > 1.0:
+            mx, my, mw, mh = m = self._monitor_of(rect)
+            if _intersect(m, rect):
+                left, top = min(x, mx), min(y, my)
+                m = (left, top, max(x + w, mx + mw) - left, max(y + h, my + mh) - top)
+            else:
+                m = tuple(rect)
+            im = self._gather(o, m)
+            if im is None:
+                return None
+            o.gather.wide = wide = (m, im, time.monotonic())
+        left, top = x - wide[0][0], y - wide[0][1]
+        return wide[1].crop((left, top, left + w, top + h))
 
-        user32.EnumWindows(WNDENUMPROC(cb), 0)
+    def _sign_window(self):
+        if self._sign is None:
+            self._sign = user32.CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED, self.CLASS,
+                                                "창가리기 표시", WS_POPUP, *GATHER_AT, SIGN, SIGN, None, None, self.hinst, None)
+            d = Dib(SIGN, SIGN)
+            ctypes.memmove(d.bits, bytes((*SIGN_RGB[::-1], 255)) * SIGN * SIGN, d.nbytes)
+            _paint_layered(self._sign, d, GATHER_AT[0], GATHER_AT[1] - 100)
+            d.free()
+            user32.ShowWindow(self._sign, 8)        # SW_SHOWNA
+        return self._sign
+
+    def _drop_gather(self, o):
+        p, o.gather = o.gather, None
+        if p is None:
+            return
+        user32.DestroyWindow(p.hwnd)
+        for th in [p.sign] + [t[1] for t in p.thumbs]:
+            dwmapi.DwmUnregisterThumbnail(th)
+        if self._sign and not any(v.gather for v in self.overlays.values()):
+            user32.DestroyWindow(self._sign)
+            self._sign = None
+
+    def _composite_under(self, o, rect):
+        """_gather 가 안 될 때: 창들을 하나씩 PrintWindow 로 받아 겹쳐 그린다. 투명한 곳을 알 수 없어, 덧띄운 투명한 창은 뺀다."""
+        x, y, w, h = rect
         canvas = Image.new("RGB", (w, h), (128, 128, 128))
-        for hwnd, fr in reversed(wins):
+        for hwnd, fr in self._windows_under(o, rect):
+            ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+            if window_pid(hwnd) == MY_PID or window_alpha(hwnd) < 128 or ex & WS_EX_LAYERED and ex & WS_EX_TRANSPARENT:
+                continue
             got = self._print_dib(hwnd, 1.0 if self._drag else 0.0)     # 끄는 동안 매번 받으면 뚝뚝 끊긴다
             if not got:
                 if self._pw_busy:
@@ -4890,7 +5065,20 @@ class Engine:
         if not self.window_mode:
             return self._screen_grab(o, rect)
         if o.kind == "panel":
-            return self._composite_under(rect)
+            im = None
+            if self._drag and self._drag[0] is o and time.monotonic() >= self._gather_rest:
+                im = self._gather_dragged(o, rect)
+            elif time.monotonic() >= self._gather_rest:
+                im = self._gather(o, rect)
+                if o.gather:
+                    o.gather.wide = None
+            if im is not None:
+                self._gather_miss = 0
+                return im
+            self._gather_miss += 1
+            if self._gather_miss == 3:          # 안 되는 PC 이거나 화면이 잠겼다: 1분 뒤에 다시
+                self._gather_miss, self._gather_rest = 0, time.monotonic() + 60
+            return self._composite_under(o, rect)
         got = self._print_window(o.target)
         if not got:
             return None
@@ -4935,7 +5123,7 @@ class Engine:
         st = self._st(o)
         mode = st["cover_mode"]
         if mode != "decoy" and (o.decoy or o.shot):
-            o.decoy, o.shot, o.ring = None, None, ""
+            o.decoy, o.shot, o.moving = None, None, ""
             self._decoys.forget(o.id)
         if o.kind == "window" and (o.gpu or o.gpu_pending or self._want_gpu(o, st)):
             r = self._gpu_render(o, rect, st, force)
@@ -5345,7 +5533,7 @@ class Engine:
         if not st.get("two_tone") or o.big is None:
             return
         im = Image.frombuffer("RGB", (o.big.w, o.big.h), o.big.buffer(), "raw", "BGRX", 0, 1)
-        im = ImageOps.colorize(im.convert("L"), (52, 57, 64), (98, 106, 118))
+        im = ImageOps.colorize(im.convert("L"), *LOW_CONTRAST)
         ctypes.memmove(o.big.bits, im.tobytes("raw", "BGRX"), o.big.nbytes)
 
     def _spot_shape(self, o):
@@ -5451,6 +5639,7 @@ class Engine:
         else:
             name, cap = st.get("decoy_name") or "", self._own_caption(o)
             full, dark = bool(o.full_monitor or o.special == "panic"), self._apps_dark()
+        o.moving_frame = (cap, full)
         clock = full or kind == "lock"                              # 작업 표시줄과 잠금 화면에는 시계가 있다
         key = (kind, w, h, sc, name, cap, full, dark, step, now[:5] if clock else now[:3])
         im = self._decoys.get(o.id, key, lambda: decoys.draw(kind, w, h, sc, name, cap, full, dark, now, step))
@@ -5501,7 +5690,7 @@ class Engine:
         def paint(big):
             dst = QImage(big.buffer(), w, h, w * 4, QImage.Format_ARGB32_Premultiplied)
             dst.fill(QColor(*_hex_rgb(st["color"]), 255))
-            o.ring = ""
+            o.moving = ""
             if path:
                 img = _load_image(path)
                 if img is not None and mode == "image":
@@ -5526,10 +5715,10 @@ class Engine:
         else:
             p.drawImage(0, 0, im)
             o.decoy = (kind, im)
-            if kind in decoys.RINGS:
-                self._paint_ring(p, rect, kind)
+            if kind in decoys.MOVING:
+                self._paint_moving(p, rect, kind, o.moving_frame)
         p.end()
-        o.ring = kind if kind in decoys.RINGS else ""
+        o.moving = kind if kind in decoys.MOVING else ""
 
     @staticmethod
     def _draw_shot(dst, img, buttons):
@@ -5545,37 +5734,37 @@ class Engine:
             p.drawImage(QRectF(w - bw * k, 0, bw * k, bh * k), img, QRectF(iw - bw, 0, bw, bh))
         p.end()
 
-    # ---- 업데이트·부팅 화면의 도는 점들
-    def _ring_covers(self):
-        """지금 점들이 도는 위장 화면이 떠 있는 가림막들."""
+    # ---- 위장 화면의 움직이는 부분(도는 점들, 공룡 게임)
+    def _moving_covers(self):
+        """지금 움직이는 위장 화면이 떠 있는 가림막들."""
         return [o for o in self.overlays.values()
-                if o.ring and o.shown and o.gpu is None and o.big is not None and not o.fading_out]
+                if o.moving and o.shown and o.gpu is None and o.big is not None and not o.fading_out]
 
-    def _sync_rings(self):
-        want = bool(self._ring_covers())
-        if want != self._rings:
-            self._rings = want
+    def _sync_moving(self):
+        want = bool(self._moving_covers())
+        if want != self._moving:
+            self._moving = want
             if want:
                 user32.SetTimer(self.msgwnd, 2, 30, None)      # 1초에 32번(타이머는 15.6 ms 단위로 온다)
             else:
                 user32.KillTimer(self.msgwnd, 2)
 
-    def _paint_ring(self, p, rect, kind):
+    def _paint_moving(self, p, rect, kind, frame):
         x, y, w, h = rect
         sc = monitor_dpi_scale(x + w // 2, y + h // 2)
-        decoys.paint_ring(kind, p, w, h, sc, self._decoy_age(kind))
-        r = decoys.ring_rect(kind, w, h, sc)
+        decoys.paint_moving(kind, p, w, h, sc, self._decoy_age(kind), *frame)
+        r = decoys.moving_rect(kind, w, h, sc, *frame)
         return r.x(), r.y(), r.width(), r.height()
 
-    def _ring_step(self):
-        """점들이 있는 자리만 다시 그려 올린다."""
-        for o in self._ring_covers():
+    def _moving_step(self):
+        """움직이는 자리만 다시 그려 올린다."""
+        for o in self._moving_covers():
             rect, part = self._rect_of(o)[:2] + (o.big.w, o.big.h), None
             for d in (o.big, o.base):               # base = 마우스 주변을 볼 때 쓰는 바탕 그림
                 if d is not None and (d.w, d.h) == rect[2:]:
                     img = QImage(d.buffer(), d.w, d.h, d.w * 4, QImage.Format_RGB32)     # (QPainter 는 그림을 붙들어 두지 않는다)
                     p = QPainter(img)
-                    part = self._paint_ring(p, rect, o.ring)
+                    part = self._paint_moving(p, rect, o.moving, o.moving_frame)
                     p.end()
             _paint_part(o.hwnd, o.big, part, self._blend(o))
 

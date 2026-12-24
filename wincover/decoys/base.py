@@ -10,6 +10,8 @@ import threading
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
+from ..config import asset_path
+
 NEW_WINDOWS = getattr(sys, "getwindowsversion", lambda: None)() is None or sys.getwindowsversion().build >= 22000
 FAMILIES = {"ui": "Segoe UI", "ko": "Malgun Gothic", "mono": "Consolas", "emoji": "Segoe UI Emoji", "sign": "Segoe UI Symbol",
             "any": "Malgun Gothic"}
@@ -18,6 +20,7 @@ FAMILIES = {"ui": "Segoe UI", "ko": "Malgun Gothic", "mono": "Consolas", "emoji"
 _local = threading.local()
 _icon_family = []
 _where = {}
+_photos = {}
 
 
 def _icon_font():
@@ -76,6 +79,14 @@ def elide(t, room, fam, px, bold=False, italic=False):
     return t[:n] + "…" if n > 0 else ""
 
 
+def photo(name):
+    """assets/photos 의 사진. 없으면 None."""
+    if name not in _photos:
+        im = QImage(asset_path("assets/photos/%s.jpg" % name))
+        _photos[name] = None if im.isNull() else im.convertToFormat(QImage.Format_RGB32)
+    return _photos[name]
+
+
 class Pen:
     """u 좌표로 그리는 붓."""
 
@@ -110,6 +121,16 @@ class Pen:
             self.q.drawRoundedRect(rc, r * self.s, r * self.s)
         else:
             self.q.drawRect(rc)
+
+    def photo(self, name, x, y, w, h, at=(.5, .5)):
+        """사진을 칸에 꽉 차게. 넘치는 쪽은 at(가로, 세로 0~1) 쪽을 남기고 자른다. 사진이 없으면 False."""
+        im, rc = photo(name), self.rect(x, y, w, h)
+        if im is None or rc.isEmpty():
+            return False
+        k = max(rc.width() / im.width(), rc.height() / im.height())
+        sw, sh = rc.width() / k, rc.height() / k
+        self.q.drawImage(rc, im, QRectF((im.width() - sw) * at[0], (im.height() - sh) * at[1], sw, sh))
+        return True
 
     def circle(self, cx, cy, r, fill=None, line=None, lw=1.0):
         self.box(cx - r, cy - r, r * 2, r * 2, fill, line, r, lw)
@@ -197,6 +218,7 @@ class Win:
     def __init__(self, p, W, H, name="", caption=True, maximized=False, dark=False, now=None, step=0, sec=0.0):
         self.p, self.W, self.H, self.name, self.caption = p, W, H, name, caption
         self.max, self.dark, self.now, self.step, self.sec = maximized, dark, now, step, sec
+        self.place, self.idle = None, False         # 다른 화면의 뒤에 깔리는 탐색기: 보일 폴더(work.explorer), 맨 앞 창이 아닌가
 
 
 def caption_buttons(v, h, c, y=0):

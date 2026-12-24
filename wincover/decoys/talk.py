@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
 """업무 메신저·화상 회의·AI 채팅."""
+import bisect
 import datetime
 import math
+import random
 
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtCore import QBuffer, QIODevice, QRect, Qt
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QTransform
 
+from . import base
 from .base import ICONS, Pen, caption_buttons, wrap
 from .browser import frame
 
@@ -386,17 +390,181 @@ def _messenger_icon(p):
 
 # ───────────────────────── 화상 회의 ─────────────────────────
 
-# (이름, 마이크 켬, 사람 모습, 배경, 원 색)
+# (이름, 마이크 켬, 카메라 켬, 대신 그릴 때의 배경, 원 색)
 GUESTS = (("정하늘 팀장", True, True, "#3a4250", "#6b56a8"), ("김민수 과장", True, False, "#2b3038", "#c2571a"),
           ("이서연 대리", True, True, "#46403b", "#0f7b6c"), ("박지훈 주임", False, False, "#27313a", "#2f6fb5"),
           ("최유진 사원", False, True, "#3b4744", "#a4466f"), ("나", False, False, "#30303a", "#4a6fa5"),
-          ("한도윤 대리", True, True, "#413a47", "#5c7a29"), ("윤지아 주임", False, False, "#2e2f36", "#b3403a"),
+          ("한도윤 대리", True, True, "#413a47", "#5c7a29"), ("3층 회의실", True, True, "#2e2f36", "#b3403a"),
           ("오현석 차장", True, True, "#35434f", "#3d6673"), ("강예린 사원", False, False, "#332f2c", "#8a6116"),
           ("서준호 주임", False, True, "#3f4a3c", "#596780"), ("임수빈 대리", False, False, "#2c333b", "#87527a"))
-MEET_CHAT = (("김민수 과장", "오후 2:01", "화면 잘 보입니다."), ("이서연 대리", "오후 2:04", "자료는 채팅방에도 올려 두겠습니다."),
-             ("박지훈 주임", "오후 2:11", "서버 점검은 금요일 19시 시작입니다."), ("최유진 사원", "오후 2:15", "회의록은 제가 작성하겠습니다."),
-             ("한도윤 대리", "오후 2:19", "3번 안건 수치는 어제 기준인가요?"), ("정하늘 팀장", "오후 2:20", "네, 어제 마감 기준입니다."),
-             ("윤지아 주임", "오후 2:22", "교육 일정은 다음 주 수요일로 확정됐습니다."))
+# 카메라를 켠 사람: GUESTS 번호 -> (사진 이름, 듣는 모습의 수, 말하는 모습의 수, 영상의 너비)
+CAMERAS = {0: ("meet1", 3, 2, 480), 2: ("meet2", 3, 2, 420), 4: ("meet3", 3, 2, 360), 6: ("meet4", 3, 2, 440), 7: ("room", 2, 1, 560),
+           8: ("meet5", 3, 2, 400), 10: ("meet6", 3, 2, 320)}
+NORMAL, SOFT, BROKEN, FROZEN = range(4)     # 영상의 상태: 보통, 흐려짐, 깨짐, 멈춤
+TROUBLES = (((SOFT, 7),), ((BROKEN, 3), (SOFT, 4)), ((FROZEN, 8), (SOFT, 3)), ((SOFT, 2), (BROKEN, 2), (FROZEN, 5), (SOFT, 3)))
+SPAN, MINE, MINE_LONG = 230, 430, 7         # 한 사람의 영상이 한 번 나빠지는 간격, 내 연결이 나빠지는 간격과 그 길이(초)
+# 화면이 뜨기 전의 채팅: (몇 초 전, 이름, 글)
+MEET_CHAT = ((1210, "김민수 과장", "화면 잘 보입니다."), (1020, "이서연 대리", "자료는 채팅방에도 올려 두겠습니다."),
+             (750, "박지훈 주임", "서버 점검은 금요일 19시 시작입니다."), (540, "최유진 사원", "회의록은 제가 작성하겠습니다."),
+             (330, "한도윤 대리", "3번 안건 수치는 어제 기준인가요?"), (265, "정하늘 팀장", "네, 어제 마감 기준입니다."),
+             (95, "강예린 사원", "교육 일정은 다음 주 수요일로 확정됐습니다."))
+NEW_CHAT = (("오현석 차장", "2번 자료 최신본으로 보고 계신 거죠?"), ("이서연 대리", "네, 오늘 오전에 올린 파일입니다."),
+            ("박지훈 주임", "저는 소리 잘 들립니다."), ("강예린 사원", "참석 명단은 회의 후에 공유드리겠습니다."),
+            ("김민수 과장", "일정표도 같이 확인 부탁드립니다."), ("최유진 사원", "방금 말씀하신 내용 회의록에 반영했습니다."),
+            ("한도윤 대리", "3쪽 표는 제가 수정해 두겠습니다."), ("임수빈 대리", "예산 항목은 따로 정리해서 드리겠습니다."),
+            ("강예린 사원", "교육 신청은 금요일까지 받겠습니다."), ("서준호 주임", "현장 점검 결과는 내일 올리겠습니다."),
+            ("이서연 대리", "링크 다시 보내 드립니다."), ("정하늘 팀장", "좋습니다. 그렇게 진행합시다."),
+            ("박지훈 주임", "담당자는 제가 확인해 보겠습니다."), ("오현석 차장", "거래처 회신은 아직 없나요?"),
+            ("김민수 과장", "오전에 받았고 정리해서 공유하겠습니다."), ("최유진 사원", "다음 회의실 예약해 두었습니다."))
+
+
+def _talk_plan():
+    """말하는 차례: (시작 초, 사람) 들과 한 바퀴의 길이. 길게 말하는 사이에 가끔 다른 사람이 짧게 대답한다."""
+    rnd, plan, t, who = random.Random(11), [], 0, 0
+    mics = [i for i, g in enumerate(GUESTS) if g[1]]
+
+    def say(i, lo, hi):
+        nonlocal t
+        plan.append((t, i))
+        t += rnd.randint(lo, hi)
+    while t < 1800:
+        say(who, 5, 20)
+        if rnd.random() < .4:
+            say(rnd.choice([i for i in mics if i != who]), 1, 2)
+            if rnd.random() < .6:
+                say(who, 5, 12)
+        rest = [i for i in mics if i != who]
+        who = rnd.choices(rest, [3 if i == 0 else 1 for i in rest])[0]
+    return [a for a, _i in plan], [i for _a, i in plan], t
+
+
+def _chat_plan():
+    """새 채팅이 뜨는 초(한 바퀴 안)와 한 바퀴의 길이."""
+    rnd, at, t = random.Random(5), [], 0
+    for _ in NEW_CHAT:
+        t += rnd.randint(40, 90)
+        at.append(t)
+    return at, t
+
+
+TALK_AT, TALK_WHO, TALK_LOOP = _talk_plan()
+CHAT_AT, CHAT_LOOP = _chat_plan()
+
+
+def _speaker(sec, n=9):
+    """sec 초에 말하는 사람. 화면의 n 명 가운데 마이크를 켠 사람."""
+    i = TALK_WHO[bisect.bisect_right(TALK_AT, sec % TALK_LOOP) - 1]
+    mics = [j for j in range(n) if GUESTS[j][1]]
+    return i if i in mics else mics[i % len(mics)]
+
+
+def _noise(a, b):
+    return (a * 7919 + b * 104729 + a * a * 31) % 9973
+
+
+def _meet_messages(sec):
+    """새것부터 (몇 초 전, 이름, 글)."""
+    k = sec // CHAT_LOOP * len(NEW_CHAT) + bisect.bisect_right(CHAT_AT, sec % CHAT_LOOP)
+    for j in range(k - 1, -1, -1):
+        loop, i = divmod(j, len(NEW_CHAT))
+        yield (sec - loop * CHAT_LOOP - CHAT_AT[i],) + NEW_CHAT[i]
+    for ago, name, text in reversed(MEET_CHAT):
+        yield sec + ago, name, text
+
+
+# ---- 웹캠 영상
+def _mine(sec):
+    """내 인터넷 연결이 나빠진 동안인가. 그때는 모두의 영상이 흐려진다."""
+    return sec % MINE >= MINE - 40 and sec % MINE < MINE - 40 + MINE_LONG
+
+
+def _signal(i, sec):
+    """그 사람 영상의 (상태, 그 상태가 시작된 초). 사람마다 다른 때에 드물게 나빠진다."""
+    turn, t = divmod(sec + 97 * i, SPAN)
+    t -= 20 + _noise(i + 3, turn) % (SPAN - 45)
+    for state, long in TROUBLES[_noise(turn + 11, i) % len(TROUBLES)]:
+        if 0 <= t < long:
+            return state, sec - t
+        t -= long
+    return (SOFT if _mine(sec) else NORMAL), sec
+
+
+def _squeezed(im, quality):
+    """세게 압축했다 편 그림: 네모난 칸이 보이는 낮은 화질이 된다."""
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    im.save(buf, "JPG", quality)
+    return QImage.fromData(buf.data(), "JPG").convertToFormat(QImage.Format_RGB32)
+
+
+def _grain(im, seed):
+    """어두운 방의 웹캠처럼 지글거리게."""
+    w, h = 160, 90
+    dots = QImage(random.Random(seed).randbytes(w * h), w, h, w, QImage.Format_Grayscale8).copy()
+    q = QPainter(im)
+    q.setOpacity(.032)
+    q.drawImage(im.rect(), dots)
+    q.end()
+
+
+def _torn(im, seed):
+    """데이터가 빠진 영상: 어느 줄부터 아래가 칸째로 밀리거나 흘러내린다."""
+    rnd, b = random.Random(seed), 16
+    cols, rows = im.width() // b + 1, im.height() // b + 1
+    top, out = rnd.randint(rows // 4, rows * 2 // 3), im.copy()
+    q = QPainter(out)
+    for y in range(top, rows):
+        if rnd.random() < .6:
+            x, n = rnd.randrange(cols), rnd.randint(3, cols)
+            q.drawImage(x * b, y * b, im, x * b + rnd.randint(-5, 5) * 8, max(0, y * b - rnd.choice((0, b, 2 * b))), n * b, b)
+    for _ in range(rnd.randint(2, 5)):
+        x, n = rnd.randrange(cols), rnd.randint(1, 4)
+        q.drawImage(QRect(x * b, top * b, n * b, (rows - top) * b), im, QRect(x * b, top * b - 1, n * b, 1))
+    for _ in range(rnd.randint(3, 7)):
+        x, y = rnd.randrange(cols), rnd.randrange(rows // 3, rows)
+        c = im.pixelColor(min(im.width() - 1, x * b), min(im.height() - 1, y * b))
+        q.fillRect(x * b, y * b, b * rnd.choice((1, 1, 2)), b, QColor(c.red() * 3 // 4, min(255, c.green() + 8), c.blue() * 4 // 5))
+    q.end()
+    return out
+
+
+_shots = {}
+
+
+def _shot(i, sec, speaking):
+    """그 사람의 그때 화면(작은 그림). 사진이 없으면 None."""
+    name, calm, talk, wide = CAMERAS[i]
+    state, since = _signal(i, sec)
+    at = since if state == FROZEN else sec
+    k = calm + _noise(at, i) % talk if speaking and _noise(at, 5) % 5 else _noise(at // (4 + i % 3), i) % calm
+    key = name, k, state, at if state == BROKEN else at % 3
+    if key not in _shots:
+        im = base.photo("%s_%d" % (name, k))
+        if im is None:
+            return None
+        im = im.scaledToWidth(wide // 3 if state == SOFT else wide, Qt.SmoothTransformation)
+        _grain(im, at % 3)
+        im = _squeezed(im, 24 if state == SOFT else 48)
+        if state == BROKEN:
+            im = _squeezed(_torn(im, at + i), 30)
+        if len(_shots) > 90:
+            _shots.clear()
+        _shots[key] = im
+    return _shots[key]
+
+
+def _camera(p, x, y, w, h, i, sec, speaking):
+    """웹캠 화면을 칸에 꽉 차게. 사진이 없으면 False."""
+    im, rc = _shot(i, sec, speaking) if i in CAMERAS else None, p.rect(x, y, w, h)
+    if im is None or rc.isEmpty():
+        return False
+    k = max(rc.width() / im.width(), rc.height() / im.height())
+    brush = QBrush(im)
+    brush.setTransform(QTransform(k, 0, 0, k, rc.center().x() - im.width() * k / 2, rc.top() - (im.height() * k - rc.height()) * .3))
+    p.q.setPen(Qt.NoPen)
+    p.q.setBrush(brush)
+    p.q.drawRoundedRect(rc, 8 * p.s, 8 * p.s)
+    return True
 
 
 def _person(p, x, y, w, h, i):
@@ -432,27 +600,43 @@ def _figure(p, x, y, w, h, i):
     p.q.restore()
 
 
-def _tile(p, x, y, w, h, g, i, speaking, step):
-    name, mic, person, bg, color = g
+def _slash(p, cx, cy, c="#ff7a70"):
+    p.path([(cx - 6, cy - 7), (cx + 7, cy + 6)], c, 1.4)
+
+
+def _tile(p, x, y, w, h, i, speaking, sec, blip, react):
+    name, mic, camera, bg, color = GUESTS[i]
     _clip(p, x, y, w, h)
-    p.box(x, y, w, h, bg, r=8)
-    if person:
-        _person(p, x, y, w, h, i)
-    else:
-        r = min(w, h) * .22
-        _avatar(p, x + w / 2, y + h / 2 - (6 if h < 160 else 0), r, name.split(" ")[0], color)
+    state, since = _signal(i, sec) if camera else (NORMAL, sec)
+    if not (camera and _camera(p, x, y, w, h, i, sec, speaking)):
+        p.box(x, y, w, h, bg if camera else "#2a2b31", r=8)
+        if camera:
+            _person(p, x, y, w, h, i)
+        else:
+            r = min(w, h) * .22
+            _avatar(p, x + w / 2, y + h / 2 - (6 if h < 160 else 0), r, name.split(" ")[0], color)
     if h >= 46 and w >= 70:
-        tw = min(w - 12, p.width(name, 12) + 38)
-        p.box(x + 6, y + h - 30, tw, 24, "#b0101012", r=4)
-        p.glyph(0xE720 if mic else 0xEC54, x + 19, y + h - 18, 12, "#ffffff" if mic else "#ff7a70")
-        p.text(x + 30, y + h - 18, name, 12, "#ffffff", w=tw - 34)
+        weak = 18 if state != NORMAL else 0
+        tw = min(w - 12, p.width(name, 12) + 34 + weak)
+        p.box(x + 6, y + h - 28, tw, 22, "#a8101012", r=4)
+        for n in range(3 if weak else 0):       # 약한 신호
+            p.fill(x + tw - 12 + n * 4, y + h - 13 - n * 3, 3, 3 + n * 3, "#ff8a4c" if not n else "#66ffffff")
+        p.glyph(0xE720 if mic else 0xEC54, x + 18, y + h - 17, 12, "#ff7a70" if not mic else
+                "#6bd36b" if speaking or blip else "#ffffff")
+        p.text(x + 28, y + h - 17, name, 12, "#ffffff", w=tw - 30 - weak)
+    if state == FROZEN and sec - since >= 3 and w >= 120 and h >= 70:
+        p.box(x, y, w, h, "#8c101014", r=8)
+        p.text(x, y + h / 2, "다시 연결하는 중…", 12.5, "#e8e8ee", w=w, align="c")
+    if react and w >= 90 and h >= 70:
+        p.box(x + 8, y + 8, 40, 30, "#c0101012", r=15)
+        p.text(x + 8, y + 23, "👍", 16, "#ffd34d", "emoji", w=40, align="c")
     p.q.restore()
     if speaking:
         p.box(x, y, w, h, line="#6bd36b", r=8, lw=3)
         if w >= 90 and h >= 60:
             p.box(x + w - 36, y + 8, 28, 22, "#b0101012", r=4)
             for k in range(3):
-                bh = (5, 12, 8, 10)[(step + k * 3) % 4] if k != 1 else (12, 8, 14, 10)[step % 4]
+                bh = 4 + _noise(sec, k) % (13 if k == 1 else 9)
                 p.fill(x + w - 30 + k * 6, y + 19 - bh / 2, 4, bh, "#6bd36b")
 
 
@@ -474,13 +658,22 @@ def _grid(v, x, y, w, h):
         tw, th = w, h
     rows = math.ceil(n / cols)
     top = y + (h - rows * th - (rows - 1) * gap) / 2
-    talkers = [i for i in range(n) if GUESTS[i][1]]
-    speaker = talkers[(v.step // 2) % len(talkers)]
+    sec = v.step
+    speaker = _speaker(sec, n)
+    # 가끔 누가 '좋아요'를 누른다
+    liked = (sec // 47 * 5 + 2) % n if 20 <= sec % 47 < 25 else -1
     for i in range(n):
         r, c = divmod(i, cols)
         inrow = min(cols, n - r * cols)
         left = x + (w - inrow * tw - (inrow - 1) * gap) / 2
-        _tile(p, left + c * (tw + gap), top + r * (th + gap), tw, th, GUESTS[i], i, i == speaker, v.step)
+        _tile(p, left + c * (tw + gap), top + r * (th + gap), tw, th, i, i == speaker, sec,
+              GUESTS[i][1] and _noise(sec, i + 3) % 19 == 0, i == liked)
+    if _mine(sec) and w >= 330 and h >= 120:
+        text = "내 인터넷 연결이 불안정합니다."
+        bw = p.width(text, 12.5) + 52
+        p.box(x + (w - bw) / 2, y + 10, bw, 32, "#f0303038", "#55555f", r=6)
+        p.glyph(0xE7BA, x + (w - bw) / 2 + 20, y + 26, 14, "#ffc24a")
+        p.text(x + (w - bw) / 2 + 36, y + 26, text, 12.5, "#ffffff")
     return total
 
 
@@ -494,11 +687,15 @@ def _side(v, x, y, w, bottom, total):
     y += 46
     h = bottom - y + 46
     shown = total if h >= 800 else 6 if h >= 520 else 3
-    for name, mic, _person_, _bg, color in GUESTS[:shown]:
+    speaker = _speaker(v.step, total)
+    for i, (name, mic, camera, _bg, color) in enumerate(GUESTS[:shown]):
         _avatar(p, x + 29, y + 16, 13, name.split(" ")[0], color)
-        p.text(x + 50, y + 16, name + (" (호스트)" if name.startswith("정하늘") else ""), 12.5, "#e8e8ee", w=w - 130)
-        p.glyph(0xE720 if mic else 0xEC54, x + w - 56, y + 16, 13, "#c8c8d0" if mic else "#ff7a70")
-        p.glyph(0xE714, x + w - 26, y + 16, 13, "#c8c8d0")
+        p.text(x + 50, y + 16, name + (" (호스트)" if i == 0 else " (본인)" if name == ME else ""), 12.5, "#e8e8ee", w=w - 130)
+        p.glyph(0xE720 if mic else 0xEC54, x + w - 56, y + 16, 13,
+                "#ff7a70" if not mic else "#6bd36b" if i == speaker else "#c8c8d0")
+        p.glyph(0xE714, x + w - 26, y + 16, 13, "#c8c8d0" if camera else "#ff7a70")
+        if not camera:
+            _slash(p, x + w - 26, y + 16)
         y += 34
     y += 8
     p.hline(x, y, w, "#38383f")
@@ -508,17 +705,20 @@ def _side(v, x, y, w, bottom, total):
     if end - y >= 40:
         maxw = w - 32
         _clip(p, x, y, w, end - y)
-        cy, k = end - 4, 0
-        while cy > y:
-            name, when, text = MEET_CHAT[::-1][k % len(MEET_CHAT)]
+        cy = end - 4
+        clock = datetime.datetime(*v.now[:6])
+        for ago, name, text in _meet_messages(v.step):
             lines = wrap(p, text, maxw - 20, 12.5)
             bh = len(lines) * 19 + 12
             cy -= bh + 30
+            sent = clock - datetime.timedelta(seconds=ago)
+            when = f"{'오후' if sent.hour >= 12 else '오전'} {sent.hour % 12 or 12}:{sent.minute:02d}"
             p.text(x + 16, cy + 12, f"{name}  {when}", 11.5, "#a4a4ae", w=maxw)
             p.box(x + 16, cy + 22, max(p.width(t, 12.5) for t in lines) + 20, bh, "#33333b", r=6)
             for j, t in enumerate(lines):
                 p.text(x + 26, cy + 38 + j * 19, t, 12.5, "#f0f0f4", w=maxw - 16)
-            k += 1
+            if cy <= y:
+                break
         p.q.restore()
         p.box(x + 14, bottom - 50, w - 28, 36, "#2b2b32", "#4a4a53", r=6)
         p.text(x + 26, bottom - 32, "메시지 보내기", 12.5, "#94949e", w=w - 80)
@@ -534,7 +734,7 @@ def _controls(v, y, total):
     if leave:
         p.box(W - leave - 14, y + 18, leave, 36, "#d83b3b", r=8)
         p.text(W - leave - 14, y + 36, "나가기", 13, "#ffffff", bold=True, w=leave, align="c")
-    buttons = [("음소거", 0xE720), ("비디오 중지", 0xE714), (f"참가자 {total}", 0xE716), ("채팅", 0xE8BD),
+    buttons = [("음소거 해제", 0xEC54), ("비디오 시작", 0xE714), (f"참가자 {total}", 0xE716), ("채팅", 0xE8BD),
                ("화면 공유", 0xE72D), ("반응", 0xE76E), ("더 보기", 0xE712)]
     room = W - (leave + 28 if leave else 8) - 8
     bw = 84
@@ -542,7 +742,10 @@ def _controls(v, y, total):
         buttons.pop(-2 if len(buttons) > 1 else 0)
     x = max(8, min((W - len(buttons) * bw) / 2, 8 + room - len(buttons) * bw))
     for label, code in buttons:
-        p.glyph(code, x + bw / 2, y + 27, 19, "#6bd36b" if label == "화면 공유" else "#f0f0f4")
+        off = label in ("음소거 해제", "비디오 시작")          # 내 마이크와 카메라는 꺼져 있다
+        p.glyph(code, x + bw / 2, y + 27, 19, "#ff7a70" if off else "#6bd36b" if label == "화면 공유" else "#f0f0f4")
+        if label == "비디오 시작":
+            p.path([(x + bw / 2 - 9, y + 18), (x + bw / 2 + 10, y + 37)], "#ff7a70", 1.6)
         p.text(x, y + 52, label, 11.5, "#d0d0d8", w=bw, align="c")
         x += bw
 
@@ -563,7 +766,7 @@ def meeting(v):
         p.hline(0, y + 43, W, "#303036")
         cy = y + 22
         p.glyph(0xEA18, 22, cy, 16, "#5fd068")
-        sec = 24 * 60 + 12 + 4 * v.step
+        sec = 24 * 60 + 12 + v.step
         clock = f"{sec // 3600:02d}:{sec // 60 % 60:02d}:{sec % 60:02d}"
         rx = W - 16
         if W >= 640:
@@ -823,4 +1026,4 @@ def ai(v):
 ICONS["messenger"] = _messenger_icon
 ICONS["meeting"] = _meeting_icon
 DRAW = {"messenger": messenger, "meeting": meeting, "ai": ai}
-STEPS = {"meeting": lambda sec: int(sec // 4), "ai": lambda sec: min(25, int(sec // 3))}
+STEPS = {"meeting": lambda sec: int(sec), "ai": lambda sec: min(25, int(sec // 3))}
