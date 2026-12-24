@@ -6,7 +6,7 @@
 
 ## 다운로드
 
-1. [최신 릴리스](https://github.com/rere1123rgb/wincover/releases/latest)에서 `WinCover-app.zip`을 받아 압축을 풀어요.
+1. [최신 릴리스](https://github.com/rere1123rgb/wincover/releases/latest)에서 `WinCover-날짜.zip`을 받아 압축을 풀어요.
 2. `WinCover` 폴더의 `WinCover.exe`를 실행해요. "Windows의 PC 보호" 창이 뜨면 [추가 정보] → [실행]을 눌러요.
 
 Windows 10(2004 이상)과 Windows 11에서 동작해요. ‘스마트 앱 컨트롤’이 켜진 Windows 11에서는 실행이 막힐 수 있어요.
@@ -29,4 +29,4 @@ MIT. 함께 들어 있는 오픈 소스의 라이선스는 [licenses](licenses) 
 
 WinCover hides chosen windows or parts of the screen behind a blur, mosaic, solid color and more, while you keep using what is underneath. The UI is Korean only.
 
-Download `WinCover-app.zip` from the [latest release](https://github.com/rere1123rgb/wincover/releases/latest), unzip it and run `WinCover.exe`. When sharing your screen, share the **entire screen**: covers do not appear if you share a single window or tab.
+Download `WinCover-<date>.zip` from the [latest release](https://github.com/rere1123rgb/wincover/releases/latest), unzip it and run `WinCover.exe`. When sharing your screen, share the **entire screen**: covers do not appear if you share a single window or tab.

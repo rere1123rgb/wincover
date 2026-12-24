@@ -18,11 +18,13 @@
 #
 # -Repo      : GitHub "owner/name". Sets the update address to
 #              https://github.com/<Repo>/releases/latest/download/version.json
-#              and pins the zip address to this build's tag (v<stamp>), so a
-#              client never mixes a new version.json with an older zip.
-# -Publish   : (needs -Repo) build, then create GitHub release v<stamp> with
-#              WinCover-app.zip and version.json via gh. It is created as a draft
-#              with both files attached, then published and marked latest in one
+#              and pins the zip address to this build's tag, so a client never
+#              mixes a new version.json with an older zip.
+#              The tag is v2026.12.24, the next ones of the same day v2026.12.24.2 ...
+# -Publish   : (needs -Repo) build, then create the GitHub release via gh with
+#              WinCover-<date>.zip (for people), WinCover-app.zip (the same file, for
+#              updates) and version.json. It is created as a draft
+#              with all files attached, then published and marked latest in one
 #              step, so "latest/download/version.json" switches only when the zip
 #              is there.
 # -PublishOnly : (needs -Repo) publish the build that is already in dist\, so that
@@ -72,16 +74,19 @@ $productName = [regex]::Unescape('\uCC3D\uAC00\uB9AC\uAE30')
 # Release what is in dist\ under the tag that version.json points to.
 function Publish-Dist {
   $m = [IO.File]::ReadAllText($jsonPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-  $tag = "v$($m.version)"
-  $title = "$productName $($m.date) ($($tag.Substring(9, 2)):$($tag.Substring(11, 2)))"      # as the app shows its version
+  $stamp = "$($m.version)"
+  $title = "$productName $($m.date) ($($stamp.Substring(8, 2)):$($stamp.Substring(10, 2)))"      # as the app shows its version
   if ((Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower() -ne $m.app.sha256) { throw "dist\version.json does not belong to dist\$appName-app.zip" }
-  if ($m.app.url -ne "https://github.com/$Repo/releases/download/$tag/$appName-app.zip") { throw "this build was not made for ${Repo}: $($m.app.url)" }
+  if ($m.app.url -notmatch ('^https://github\.com/' + [regex]::Escape($Repo) + '/releases/download/(v[0-9.]+)/' + "$appName-app\.zip$")) { throw "this build was not made for ${Repo}: $($m.app.url)" }
+  $tag = $Matches[1]
+  $named = Join-Path $dist "$appName-$($tag.Substring(1)).zip"
+  Copy-Item -LiteralPath $zipPath -Destination $named -Force
   Write-Output "[publish] GitHub release $tag on $Repo..."
   $notesFile = Join-Path $dist "release_notes.md"
   $changes = (@($m.note) + @($m.items | ForEach-Object { "- $_" }) | Where-Object { $_ -and $_ -ne "- " }) -join "`n"
-  $body = [IO.File]::ReadAllText((Join-Path $src "release\github.md"), [Text.Encoding]::UTF8).Replace("{changes}", $changes)
+  $body = [IO.File]::ReadAllText((Join-Path $src "release\github.md"), [Text.Encoding]::UTF8).Replace("{changes}", $changes).Replace("{file}", (Split-Path -Leaf $named))
   [IO.File]::WriteAllText($notesFile, $body, (New-Object Text.UTF8Encoding($false)))
-  & gh release create $tag $zipPath $jsonPath --repo $Repo --title $title --notes-file $notesFile --draft
+  & gh release create $tag $named $zipPath $jsonPath --repo $Repo --title $title --notes-file $notesFile --draft
   if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
   & gh release edit $tag --repo $Repo --draft=false --latest
   if ($LASTEXITCODE -ne 0) { throw "gh release publish failed (draft $tag left on GitHub)" }
@@ -89,6 +94,20 @@ function Publish-Dist {
   Write-Output "      published: https://github.com/$Repo/releases/tag/$tag"
 }
 if ($PublishOnly) { Publish-Dist; return }
+
+# 2026.12.24, or 2026.12.24.2, .3 ... when that day already has releases.
+function Get-ReleaseName([string]$day) {
+  $tags = @(& gh api "repos/$Repo/releases?per_page=100" --jq '.[].tag_name')
+  if ($LASTEXITCODE -ne 0) { throw "cannot read the releases of $Repo" }
+  $last = 0
+  foreach ($t in $tags) {
+    if ($t -match ('^v' + [regex]::Escape($day) + '(?:\.(\d+))?$')) {
+      $n = if ($Matches[1]) { [int]$Matches[1] } else { 1 }
+      if ($n -gt $last) { $last = $n }
+    }
+  }
+  if ($last) { "$day.$($last + 1)" } else { $day }
+}
 
 # Helper python script (zip + privacy scan), written to TEMP and removed at the end.
 $helperPy = Join-Path $env:TEMP ("wincover_build_helper_" + [guid]::NewGuid().ToString("N") + ".py")
@@ -244,8 +263,8 @@ if (-not (Test-Path $env:WC_PRIVATE_WORDS)) { Write-Output "note   : no private_
 
 # Build stamp (yyyyMMddHHmm) = the update version number of this build.
 $stamp = Get-Date -Format 'yyyyMMddHHmm'
-$tag = "v$stamp"
-if ($Repo -and -not $ZipUrl) { $ZipUrl = "https://github.com/$Repo/releases/download/$tag/$appName-app.zip" }
+$day = [datetime]::ParseExact($stamp, 'yyyyMMddHHmm', $null).ToString('yyyy.MM.dd')
+if ($Repo -and -not $ZipUrl) { $ZipUrl = "https://github.com/$Repo/releases/download/v$(Get-ReleaseName $day)/$appName-app.zip" }
 Write-Output "source : $src"
 Write-Output "stamp  : $stamp"
 if ($UpdateUrl) { Write-Output "update : $UpdateUrl" } else { Write-Output "update : (none, dev build: the app will not check for updates)" }
@@ -356,7 +375,7 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=$nums, prodvers=$nums, mask=0x3f, flags
       $items10 = @($Items | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim() } | Select-Object -First 10)
       $manifest = [ordered]@{
         version = [int64]$stamp
-        date    = (Get-Date -Format 'yyyy.MM.dd')
+        date    = $day
         note    = $notes[$Note]
         items   = $items10
         app     = [ordered]@{ url = $ZipUrl; size = $zipSize; sha256 = $zipSha }
