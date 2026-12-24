@@ -619,6 +619,7 @@ class FollowTest(Case):
     def test_waits_until_the_name_is_written(self):
         """이름을 적는 동안에는 시작 메뉴를 건드리지 않고, 다음에 켤 때 안 쓰는 아이콘을 지운다."""
         self.addCleanup(setattr, disguise, "_later", None)
+        self.addCleanup(setattr, disguise, "_told", None)
         self.addCleanup(shutil.rmtree, shell.MENU, True)
         with mock.patch.object(shell, "_shown", (shell.APP_NAME, "")):
             shell.register_start_menu()
@@ -634,6 +635,36 @@ class FollowTest(Case):
             disguise.follow_start_menu()
             self.assertEqual(os.listdir(disguise.FOLDER), [new])
             self.assertEqual(shell._shown, ("회의록", disguise._copy()))
+
+    def test_taskbar_is_told_of_every_look(self):
+        """Windows 는 묶는 단위마다 아이콘과 이름을 기억한다. 아이콘은 바로, 이름은 다 적었을 때 단위가 바뀌어야 새 것이 나온다."""
+        self.addCleanup(setattr, disguise, "_later", None)
+        self.addCleanup(setattr, disguise, "_told", None)
+        told = []
+        with mock.patch.object(disguise, "set_taskbar", lambda h, *spec: told.append(spec)), \
+                mock.patch.object(disguise.QGuiApplication, "platformName", lambda: "windows"), \
+                mock.patch.object(shell, "show_as") as menu:
+            win = gui.MainWindow(self.core)
+            self.addCleanup(win.close)
+            win.show()
+            disguise.follow_start_menu()
+            seen = []
+            for kind in ("doc", "memo", "doc", "calc"):
+                self.set(own_icon=kind)
+                seen.append(told[-1][0])
+                self.assertIn(kind + ".ico", told[-1][2])
+            self.assertEqual((len(set(seen)), seen[0] == seen[2]), (3, True))
+            self.assertTrue(all(i.startswith("WinCover.Plain.") for i in seen))
+            n = len(told)
+            for t in ("회", "회의", "회의록"):
+                self.set(own_name="custom", own_name_text=t)
+            self.assertEqual(len(told), n)
+            disguise._later.timeout.emit()
+            self.assertEqual((told[-1][3], len({x[0] for x in told})), ("회의록", 4))
+            self.assertEqual(menu.call_args[0][0], "회의록")
+            self.set(own_name="off", own_icon="app")
+            self.assertEqual(told[-1], ())                  # 본래 모습이면 아무것도 알려 주지 않는다
+        self.assertEqual(shell.taskbar_id("창가리기", ""), "WinCover.App")
 
 
 if __name__ == "__main__":

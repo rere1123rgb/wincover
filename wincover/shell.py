@@ -6,6 +6,7 @@
 둘 다 이 사용자에게만 적용되고 관리자 권한이 필요 없다.
 """
 import glob
+import hashlib
 import os
 import re
 import sys
@@ -17,8 +18,15 @@ from .win import read_shortcut, write_shortcut
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 MENU = os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs")
-TASKBAR_IDS = ("WinCover.App", "WinCover.Plain")     # 작업 표시줄에서 묶는 단위: 본래 모습 / 이름이나 아이콘을 바꿨을 때
+TASKBAR_IDS = ("WinCover.App", "WinCover.Plain")     # 작업 표시줄에서 묶는 단위: 본래 모습 / 이름이나 아이콘을 바꿨을 때(taskbar_id)
 _shown = (APP_NAME, "")         # 시작 메뉴에 보일 이름과 아이콘 파일("" = 프로그램의 것)
+
+
+def taskbar_id(name, icon):
+    """작업 표시줄에서 묶는 단위. Windows 는 단위마다 아이콘과 이름을 기억해 두고 쓰므로, 모습이 바뀌면 단위도 바뀌어야 한다."""
+    if (name, icon) == (APP_NAME, ""):
+        return TASKBAR_IDS[0]
+    return "%s.%s" % (TASKBAR_IDS[1], hashlib.sha1(("%s|%s" % (name, icon)).encode("utf-8")).hexdigest()[:8])
 
 
 def target():
@@ -120,7 +128,7 @@ def register_start_menu():
         for p in mine:
             if p != path and _same([p], [path]):        # 대소문자만 다르면 Windows 는 있던 파일의 이름을 그대로 둔다
                 os.rename(p, path)
-        write_shortcut(path, exe, args, folder, _shown[1] or icon_path(exe), _shown[0], TASKBAR_IDS[_shown != (APP_NAME, "")])
+        write_shortcut(path, exe, args, folder, _shown[1] or icon_path(exe), _shown[0], taskbar_id(*_shown))
         for p in mine:
             if not _same([p], [path]):
                 os.remove(p)

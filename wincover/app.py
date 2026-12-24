@@ -171,6 +171,7 @@ def main(argv=None):
         c.waitForReadyRead(200)
         msg = bytes(c.readAll())
         if msg.startswith(b"show"):
+            engine.post("reopened")
             win.show_and_raise()
         elif msg.startswith(b"restart") and not getattr(sys, "frozen", False):
             # 개발용: 코드를 고친 뒤 "pythonw wincover_main.pyw --restart" 로 가리던 창을 지킨 채 다시 켠다

@@ -128,7 +128,7 @@ class InCaptureTest(unittest.TestCase):
         self.assertFalse(e._spot_on(o))
         self.assertEqual(e._spots(o, (-9999, -9999, 99999, 99999)), [])
         e.cfg["capture_only_all"] = False
-        e.idle = True
+        e.idle, e.away = True, "solid"
         self.assertFalse(e._spot_on(o) or e._want_gpu(o, e._st(o)))
 
     def test_picture_is_redrawn_only_when_it_changes(self):

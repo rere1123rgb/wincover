@@ -38,11 +38,19 @@ class FileTest(unittest.TestCase):
                            monitor_id="M2", monitor_dev="D2")])
 
     def test_round_trip(self):
+        self.cfg["windows"][0]["style"] = dict({k: self.cfg[k] for k in config.STYLE_KEYS}, cover_mode="solid")
         config.save(self.cfg)
         new = config.load()
         self.assertEqual((new["panels"], new["monitors"], new["windows"][0]),
                          (self.cfg["panels"], self.cfg["monitors"], self.cfg["windows"][0]))
         self.assertEqual((new["windows"][1]["id"], new["windows"][1]["out"]), (8, True))
+
+    def test_own_style_is_made_whole(self):
+        """개별 설정에 빠진 값이 있으면 그때의 공통 효과로 채운다. 그 뒤로는 공통 효과를 바꿔도 그대로다."""
+        self.cfg.update(strength=66, gray=True)
+        config.save(self.cfg)
+        st = config.load()["windows"][0]["style"]
+        self.assertEqual((set(st), st["cover_mode"], st["strength"], st["gray"]), (set(config.STYLE_KEYS), "solid", 66, True))
 
     def test_broken_rows_are_dropped(self):
         bad = dict(self.cfg, windows=[7, {}, win("x", 0), win(7, 0, who="x"), win(9, "?", style=5, label=3)],

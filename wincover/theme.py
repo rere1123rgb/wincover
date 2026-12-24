@@ -74,6 +74,11 @@ QPushButton#chip { min-height: 16px; padding: 3px 10px; border-radius: @half(16,
     color: @accent_text; font-size: 12px; }
 QPushButton#chip:hover { background: @warn_bg; border-color: @warn_edge; color: @warn; }
 QPushButton#choice { min-height: 0; padding: 0; border: 1px solid @line; border-radius: 11px; }
+QPushButton#tab { min-height: 18px; padding: 4px 11px; border-radius: @half(18,4,4,1,1)px; border: 1px solid transparent;
+    background: transparent; color: @muted; }
+QPushButton#tab:hover { background: @hover; color: @text; }
+QPushButton#tab:checked { background: @soft; color: @accent_text; font-weight: 600; }
+QPushButton#tab:focus { border-color: @accent; }
 QPushButton#pill { min-height: 15px; padding: 2px 9px; border-radius: @half(15,2,2,1,1)px; border: 1px solid @line; background: @sunken;
     color: @faint; font-size: 12px; }
 QPushButton#pill:hover { border-color: @edge_hover; color: @muted; }
@@ -200,6 +205,7 @@ QLabel#note { font-size: 12px; color: @muted; }
 QLabel#warn { font-size: 12px; color: @warn; }
 QLabel#tag { background: @hover; color: @muted; border-radius: 5px; padding: 1px 6px; font-size: 11px; }
 QLabel#tag[kind="on"] { background: @soft; color: @accent_text; }
+QLabel#tag[kind="own"] { background: @warn_bg; color: @warn; border: 1px solid @warn_edge; font-weight: 600; }
 QLabel#badge { background: #E8833A; color: white; border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
 QLabel#keycap { background: @sunken; color: @muted; border: 1px solid @edge; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
 QMessageBox QLabel#qt_msgbox_label { font-size: 14px; font-weight: 700; }

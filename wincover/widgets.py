@@ -5,14 +5,15 @@ gui.py 에서 쓰며, gui.py 를 다시 불러오지 않는다(순환 방지). c
 core.cfg, core.changed, core.target(id), core.set_target_style(id, dict|None),
 core.share_apps(), core.set_share_apps(list), core.share_apps_is_default().
 """
-import re
+import math
 import os
+import re
 import sys
 
 from PIL import Image, ImageDraw, ImageFilter
-from PySide6.QtCore import QEvent, QFileInfo, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontInfo, QFontMetrics, QImage, QImageReader, QPainter,
-                           QPen, QPixmap, QTransform)
+from PySide6.QtCore import QEvent, QFileInfo, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontDatabase, QFontInfo, QFontMetrics, QImage, QImageReader, QPainter,
+                           QPainterPath, QPen, QPixmap, QTransform)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog,
                                QFileDialog, QFileIconProvider, QFontComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
                                QLineEdit, QScrollArea, QSizePolicy, QSlider, QSpinBox, QTreeWidget, QTreeWidgetItem,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QColorD
 
 from . import config, decoys, theme
 from . import engine as eng
+from .config import STYLE_KEYS
 from .controls import (TAB_FOCUS, Box, ClearEdit, ElidedLabel, HelpDot, Row, Switch, TileKeys, button, label, run,
                        set_checked, set_quietly)
 from .theme import px
@@ -32,12 +34,9 @@ MODE_DESC = {"near": "가까이서는 글자가 읽히고, 멀어지면 회색�
              "decoy": "다른 화면이 떠 있는 것처럼 보여요."}
 FITS = (("cover", "꽉 채우기"), ("contain", "전체 보이기"), ("stretch", "늘이기"),
         ("tile", "바둑판식"))
-STYLE_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "image_fit",
-              "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline",
-              "text_align",
-              "decoy_exe", "dim", "two_tone", "decoy_title", "decoy_image", "decoy_name")
 STYLE_DEFAULT_EMPTY = ("decoy_exe", "decoy_title", "decoy_image", "decoy_name", "text_font")   # 설정에 없으면 ''(안 고름)
-IMG_FILTER = "이미지 (*.png *.jpg *.jpeg *.bmp *.gif);;모든 파일 (*.*)"
+CLICK_NOTE = "켜짐: 가려진 채로 평소처럼 클릭할 수 있어요.\n꺼짐: 가린 곳은 클릭되지 않아요."
+IMG_FILTER = "이미지 (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;모든 파일 (*.*)"
 
 
 def normalize_exe(text):
@@ -59,6 +58,11 @@ def any_hwnd():
 def decoy_picture(kind):
     """기본 위장 화면의 작은 그림(dev/make_decoys.py 가 만든다)."""
     return config.asset_path("assets/ui/decoy_%s.png" % kind)
+
+
+def decoy_groups():
+    """기본 위장 화면을 Gallery 에 넣는 모양으로."""
+    return [(name, [(k, text, decoy_picture(k)) for k, text in kinds]) for name, kinds in decoys.GROUPS]
 
 
 _FRIENDLY = {}   # exe 이름 -> 보기 좋은 이름 (실행 중인 창에서 읽은 것만)
@@ -333,6 +337,9 @@ class PictureTile(QAbstractButton):
         self._scaled = None
         self.update()
 
+    def picture(self):
+        return self._glyph or self._pm
+
     def set_compact(self, on):
         """자리가 모자라면 그림 없이 이름만."""
         if on != self._compact:
@@ -421,30 +428,79 @@ class PictureTile(QAbstractButton):
 
 
 class _GalleryTile(TileKeys, PictureTile):
-    TALL, WIDE, LEAST = 108, 132, 92
+    TALL, WIDE, LEAST = 92, 108, 84
 
 
 class Gallery(QWidget):
-    """그림을 보고 하나를 고르는 판. items = [(이름표, 보이는 이름, 그림 파일이나 QPixmap 이나 아이콘 이름)]"""
+    """그림을 보고 하나를 고르는 판. 위에서 묶음을 고르면 그 묶음의 것만 보인다.
+    groups = [(묶음 이름, [(이름표, 보이는 이름, 그림 파일이나 QPixmap 이나 아이콘 이름)])], always = 어느 묶음에서나 끝에 보이는 것."""
     picked = Signal(str)
     activated = Signal(str)         # 두 번 눌렀다
     OPENS = ("program", "file")     # 누를 때마다 고르는 창이 열리는 것
+    COLUMNS = 5
 
-    def __init__(self, items, columns=4):
+    def __init__(self, groups, always=()):
         super().__init__()
-        grid = QGridLayout(self)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(px(8))
-        self.tiles, self.key = {}, ""
-        for i, (key, text, pic) in enumerate(items):
+        self.tiles, self.key, self._files, self._off, self._last = {}, "", {}, set(), ""
+        self._groups, self._always, self._shown = [[i[0] for i in items] for _name, items in groups], [i[0] for i in always], None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(px(10))
+        head = QWidget()
+        line = QHBoxLayout(head)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(px(2))
+        self.tabs = []
+        for i, (name, _items) in enumerate(groups):
+            b = button(name, "tab", on_click=lambda _=False, n=i: self.show_group(n))
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            self.tabs.append(b)
+            line.addWidget(b)
+        line.addStretch(1)
+        lay.addWidget(head)
+        board = QWidget()
+        self._grid = QGridLayout(board)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setSpacing(px(8))
+        for c in range(self.COLUMNS):
+            self._grid.setColumnStretch(c, 1)
+        for key, text, pic in [i for _name, items in groups for i in items] + list(always):
             t = self.tiles[key] = _GalleryTile(text)
+            t.setParent(board)
+            t.hide()
             t.opens = key in self.OPENS
-            t.set_picture(QPixmap(pic) if isinstance(pic, str) and os.path.isabs(pic) else pic)
+            if isinstance(pic, str) and os.path.isabs(pic):
+                self._files[key] = pic          # 그 묶음을 처음 볼 때 읽는다
+            else:
+                t.set_picture(pic)
             t.clicked.connect(lambda _=False, k=key: self._click(k))
             t.installEventFilter(self)
-            grid.addWidget(t, i // columns, i % columns)
-        for c in range(columns):
-            grid.setColumnStretch(c, 1)
+        rows = max(math.ceil((len(g) + len(always)) / self.COLUMNS) for g in self._groups)
+        board.setMinimumHeight(rows * px(_GalleryTile.TALL) + (rows - 1) * px(8))      # 묶음을 바꿔도 창 크기가 그대로이게
+        lay.addWidget(board)
+        lay.addStretch(1)
+        self.show_group(0)
+
+    def show_group(self, n):
+        keys = [k for k in self._groups[n] + self._always if k not in self._off]
+        self.tabs[n].setChecked(True)
+        self._shown = n
+        for t in self.tiles.values():
+            self._grid.removeWidget(t)
+        for i, k in enumerate(keys):
+            t = self.tiles[k]
+            if k in self._files:
+                t.set_picture(QPixmap(self._files.pop(k)))
+            self._grid.addWidget(t, i // self.COLUMNS, i % self.COLUMNS, Qt.AlignTop)
+        for k, t in self.tiles.items():
+            t.setVisible(k in keys)
+
+    def offer(self, key, on):
+        """그것을 고를 수 있게 보일지."""
+        if on == (key in self._off):
+            self._off ^= {key}
+            self.show_group(self._shown)
 
     def eventFilter(self, o, ev):
         if ev.type() == QEvent.MouseButtonDblClick and ev.button() == Qt.LeftButton:
@@ -456,8 +512,12 @@ class Gallery(QWidget):
         self.picked.emit(key)
 
     def select(self, key):
-        """신호 없이 고른다. 없는 이름표면 아무것도 고르지 않은 모습."""
+        """신호 없이 고른다. 없는 이름표면 아무것도 고르지 않은 모습. 고른 것이 바뀌었으면 그 묶음을 보인다."""
         self.key = key if key in self.tiles else ""
+        n = next((i for i, g in enumerate(self._groups) if key in g), self._shown)
+        if key != self._last and n != self._shown:
+            self.show_group(n)
+        self._last = key
         for k, t in self.tiles.items():
             on = k == self.key
             if t.isChecked() != on:
@@ -479,7 +539,7 @@ class Gallery(QWidget):
 class DecoyPickerDialog(QDialog):
     """위장 화면 고르기. [선택]을 누르면 chosen = {"decoy_image", "decoy_exe", "decoy_title", "decoy_name"}."""
     KEYS = ("decoy_exe", "decoy_title", "decoy_name", "decoy_image")
-    NOTES = {"update": "모니터 전체를 가릴 때 어울려요.", "program": "선택한 프로그램을 계속 켜 두어야 해요."}
+    NOTES = dict(dict.fromkeys(decoys.FULL, "모니터 전체를 가릴 때 어울려요."), program="선택한 프로그램을 계속 켜 두어야 해요.")
     PROGRAM, FILE = "실행 중인 프로그램…", "이미지 파일…"
 
     def __init__(self, cur, parent=None):
@@ -490,8 +550,7 @@ class DecoyPickerDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(px(16), px(16), px(16), px(14))
         lay.setSpacing(px(12))
-        self.gallery = Gallery([(k, name, decoy_picture(k)) for k, name in decoys.KINDS]
-                               + [("program", self.PROGRAM, "window"), ("file", self.FILE, "picture")])
+        self.gallery = Gallery(decoy_groups() + [("직접 고르기", [("program", self.PROGRAM, "window"), ("file", self.FILE, "picture")])])
         self.gallery.picked.connect(self._pick)
         self.gallery.activated.connect(lambda k: self._ok() if k in decoys.LABELS else None)
         lay.addWidget(self.gallery)
@@ -783,6 +842,112 @@ def paint_swatch(b, color, text=None):
                     % (c.name(), "#000" if c.lightness() > 140 else "#fff", theme.hex_("edge_hover")))
 
 
+class _Recent(TileKeys, QAbstractButton):
+    """전에 쓴 이미지 하나. 누르면 다시 쓰고, 마우스를 올리면 나오는 ×나 Delete 키로 목록에서 지운다."""
+    removed = Signal(str)
+
+    def __init__(self, path):
+        super().__init__()
+        self.path = path
+        self._pm = None
+        name = os.path.basename(path)
+        self.setAccessibleName(name)
+        self.setToolTip(name)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setAttribute(Qt.WA_Hover)
+        self.setMouseTracking(True)
+        im = _cover_picture(path)
+        if im is not None:
+            im = im.convert("RGBA")
+            self._pm = QPixmap.fromImage(QImage(im.tobytes(), im.width, im.height, im.width * 4, QImage.Format_RGBA8888).copy())
+
+    def usable(self):
+        return self._pm is not None
+
+    def sizeHint(self):
+        return QSize(px(46), px(30))
+
+    minimumSizeHint = sizeHint
+
+    def _cross(self):
+        d = px(15)
+        return QRectF(self.width() - d, 0, d, d)
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.LeftButton and self.isDown() and self._cross().contains(ev.position()):
+            self.setDown(False)
+            self.removed.emit(self.path)
+            return
+        super().mouseReleaseEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        super().mouseMoveEvent(ev)
+        self.setToolTip("목록에서 지우기" if self._cross().contains(ev.position()) else self.accessibleName())
+        self.update()
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            self.removed.emit(self.path)
+        else:
+            super().keyPressEvent(ev)
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        path = QPainterPath()
+        path.addRoundedRect(r, px(5), px(5))
+        p.setClipPath(path)
+        if self._pm is not None:
+            p.drawPixmap(r, self._pm, QRectF(self._pm.rect()))
+        p.setClipping(False)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(theme.c("accent" if self.hasFocus() or self.underMouse() else "edge"), 1.5 if self.hasFocus() else 1))
+        p.drawRoundedRect(r, px(5), px(5))
+        if self.underMouse() or self.hasFocus():
+            c = self._cross().adjusted(1, 1, -1, -1)
+            over = self._cross().contains(self.mapFromGlobal(QCursor.pos()))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#d92d20") if over else QColor(20, 24, 33, 200))
+            p.drawEllipse(c)
+            k = c.width() * .2
+            p.setPen(QPen(Qt.white, max(1.0, px(13) / 10), Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(c.center() + QPointF(-k, -k), c.center() + QPointF(k, k))
+            p.drawLine(c.center() + QPointF(-k, k), c.center() + QPointF(k, -k))
+
+
+class RecentImages(QWidget):
+    """이미지 효과에서 전에 쓴 이미지들(지금 쓰는 것은 뺀다)."""
+    picked = Signal(str)
+    removed = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self._lay = QHBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(px(5))
+        self._lay.addWidget(label("최근", "note"))
+        self._paths, self.thumbs = None, []
+        self.hide()
+
+    def set_images(self, paths, now):
+        paths = [p for p in paths if p != now][:config.RECENT_IMAGES - 1]
+        if paths == self._paths:
+            return
+        self._paths = paths
+        for t in self.thumbs:
+            self._lay.removeWidget(t)
+            t.hide()
+            t.deleteLater()
+        self.thumbs = [t for t in map(_Recent, paths) if t.usable()]        # 옮기거나 지운 파일은 보이지 않는다
+        for t in self.thumbs:
+            t.clicked.connect(lambda _=False, p=t.path: self.picked.emit(p))
+            t.removed.connect(self.removed)
+            self._lay.addWidget(t)
+        self.setVisible(bool(self.thumbs))
+
+
 class EffectBar(QWidget):
     """효과 그림 단추들 + 고른 효과의 주된 값 한 줄(강도 / 색 / 이미지 / 위장 화면). 메인 창과 효과 창이 함께 쓴다."""
     edited = Signal(str, object)
@@ -790,7 +955,7 @@ class EffectBar(QWidget):
     def __init__(self, parent=None, width=0):
         """width = 아랫줄 이름 칸 너비(FormLabel)."""
         super().__init__(parent)
-        self._v = {}
+        self._v, self._recent = {}, []
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(px(8))
@@ -812,10 +977,14 @@ class EffectBar(QWidget):
         self.lbl_image = ElidedLabel()
         self.lbl_decoy = ElidedLabel()
         self.c_box = form_line("색", width, self.btn_color, stretch=True)
-        self.i_box = form_line("이미지", width, self.lbl_image, self.btn_image)
+        self.recent = RecentImages()
+        self.recent.picked.connect(lambda path: self._emit("image", path))
+        self.i_box = form_line("이미지", width, self.lbl_image, self.recent, self.btn_image)
         self.d_box = form_line("위장 화면", width, self.lbl_decoy, self.btn_decoy)
         for w in (self.c_box, self.i_box, self.d_box):
             lay.addWidget(w)
+        for w in (self.strength, self.c_box, self.i_box, self.d_box):       # 어느 효과를 골라도 높이가 같게
+            w.setMinimumHeight(px(32))
 
     def set_values(self, v):
         """설정에 맞춘다(신호 없이)."""
@@ -834,8 +1003,18 @@ class EffectBar(QWidget):
         paint_swatch(self.btn_color, v.get("color") or "#505a64", "바꾸기")
         path = v.get("image") or ""
         self.lbl_image.setFullText(os.path.basename(path) if path else "선택 안 함")
+        self._show_recent()
         if mode == "decoy":
             self.lbl_decoy.setFullText(decoy_summary(v))
+
+    def set_recent(self, paths):
+        """전에 쓴 이미지들(지금 쓰는 것이 들어 있어도 된다)."""
+        self._recent = paths
+        self._show_recent()
+
+    def _show_recent(self):
+        if self._v.get("cover_mode") == "image":        # 큰 그림은 읽는 데 오래 걸려서 보일 때만
+            self.recent.set_images(self._recent, self._v.get("image"))
 
     def set_compact(self, on):
         for t in self.tiles.values():
@@ -864,6 +1043,22 @@ class EffectBar(QWidget):
             for k in dlg.KEYS:
                 if (self._v.get(k) or "") != dlg.chosen[k]:
                     self._emit(k, dlg.chosen[k])
+
+
+TITLE_MODES = (("off", "그대로"), ("clear", "지우기"), ("custom", "바꾸기"))
+
+
+def title_choice(modes):
+    """'작업 표시줄 제목'을 고르는 칸과, '바꾸기'일 때 쓸 제목을 적는 칸."""
+    box, edit = QComboBox(), QLineEdit()
+    for key, text in modes:
+        box.addItem(text, key)
+    box.setAccessibleName("작업 표시줄 제목")
+    edit.setPlaceholderText("바꿀 제목")
+    edit.setAccessibleName("바꿀 제목")
+    edit.setMaxLength(100)
+    edit.setMinimumWidth(px(110))
+    return box, edit
 
 
 class FontBox(QFontComboBox):
@@ -896,7 +1091,6 @@ class FontBox(QFontComboBox):
 class StyleEditor(QWidget):
     """가림 효과 한 벌(효과·강도·색·이미지·글·흑백…). 사용자가 바꾸면 edited(key, value)."""
     edited = Signal(str, object)
-    layoutChanged = Signal()       # 필요한 높이가 달라졌다(창이 크기를 다시 맞추게)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -905,7 +1099,6 @@ class StyleEditor(QWidget):
                    "text_font": "", "text_size": 0, "text_color": "#ffffff", "text_shadow": True,
                    "text_underline": False, "text_align": "center", "decoy_exe": "", "dim": 0, "two_tone": False,
                    "decoy_title": "", "decoy_image": "", "decoy_name": ""}
-        self._height_for = None
         cw = 66                                            # 이름 칸 너비(FormLabel)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -919,7 +1112,9 @@ class StyleEditor(QWidget):
             self.fit.addItem(text, key)
         self.fit.setAccessibleName("이미지 맞춤")
         self.fit.activated.connect(lambda i: self._emit("image_fit", self.fit.itemData(i)))
-        self.fit_box = form_line("맞춤", cw, self.fit, stretch=True)
+        self.keep = QCheckBox("최근 이미지 기억하기")
+        self.keep.toggled.connect(lambda v: self.edited.emit("keep_images", bool(v)))
+        self.fit_box = form_line("맞춤", cw, self.fit, self.keep, stretch=True)
         self.dim = SliderRow("밝기", 10, 100, cw)          # 저장값 dim = 100 - 밝기
         self.dim.moved.connect(lambda v: self._emit("dim", 100 - v))
         self.opacity = SliderRow("투명도", 0, 95, cw, "높이면 가린 내용이 비쳐 보여요.")    # 저장값 opacity = 100 - 투명도
@@ -1009,23 +1204,26 @@ class StyleEditor(QWidget):
         """고른 효과에 쓰이는 것만 보인다."""
         v = self._v
         mode = v["cover_mode"]
-        plain = mode in ("solid", "image")
         typed = bool((v.get("cover_text") or "").strip())
-        self.fit_box.setVisible(mode == "image")
-        self.dim.setVisible(mode == "near")
-        self.t_box.setVisible(plain)
-        for w in (self.tf_box, self.tx_box):            # 글을 적은 뒤에만
-            w.setVisible(plain and typed)
-        self.g_box.setVisible(not plain)
+        shown = self._rows(mode, typed)
+        for w in (self.fit_box, self.dim, self.t_box, self.tf_box, self.tx_box, self.g_box, self.desc):
+            w.setVisible(w in shown)
         self.two_tone.setVisible(mode in ("blur", "mosaic", "near"))
         self.desc.setText(MODE_DESC.get(mode, ""))
-        self.desc.setVisible(mode in MODE_DESC)
         paint_swatch(self.btn_tcolor, v.get("text_color") or "#ffffff", "글자 색")
-        now = (mode, typed)
-        if now != self._height_for:
-            self._height_for = now
-            self.updateGeometry()
-            self.layoutChanged.emit()
+
+    def _rows(self, mode, typed=True):
+        """효과 그림 아래에 보일 줄들. typed = 화면에 표시할 문구를 적었는가."""
+        plain = mode in ("solid", "image")
+        return [w for w, on in ((self.fit_box, mode == "image"), (self.dim, mode == "near"), (self.t_box, plain),
+                                (self.tf_box, plain and typed), (self.tx_box, plain and typed), (self.g_box, not plain),
+                                (self.opacity, True), (self.desc, mode in MODE_DESC)) if on]
+
+    def tallest(self):
+        """어느 효과를 고르고 무엇을 적어도 들어가는 높이. 이만큼 잡아 두면 고를 때마다 창이 커졌다 작아졌다 하지 않는다."""
+        gap = self.layout().spacing()
+        self.bar.layout().activate()
+        return self.bar.sizeHint().height() + max(sum(w.sizeHint().height() + gap for w in self._rows(m)) for m, _name in MODES)
 
     # ---- 사용자가 바꿈
     def _emit(self, key, value):
@@ -1117,6 +1315,7 @@ class StyleDialog(QDialog):
         self._ov = dict(t.get("style") or {})               # 이 대상만의 효과(작업 사본)
         self._c_name = eng.strip_exe_suffix(t.get("label") or "")
         self._was = {}                                      # 기본 효과: 여기서 바꾼 값의 {키: (처음 값, 바꾼 값)}
+        self._strengths = core.cfg["mode_strength"]         # 취소하면 되돌릴 것
         self._force = False
         self.setWindowTitle("가림 효과" if tid is None else "‘%s’ 설정" % self._c_name)
         lay = self._lay = QVBoxLayout(self)
@@ -1124,9 +1323,9 @@ class StyleDialog(QDialog):
         lay.setSpacing(px(12))
         self.editor = StyleEditor()
         self.editor.edited.connect(self._edited)
-        self.editor.layoutChanged.connect(lambda: QTimer.singleShot(0, self._fit_size))
+        self.editor.bar.recent.removed.connect(core.forget_image)
         body = Box()
-        self.name = self.sw_own = self.size = self.pos = self._sent = None
+        self.name = self.sw_own = self.size = self.pos = self._sent = self.title_cb = None
         self.rows = {}                                      # {키: 스위치 줄}
         if tid is not None:
             if not t.get("special"):
@@ -1148,10 +1347,16 @@ class StyleDialog(QDialog):
                 sw = Switch(small=True)
                 sw.toggled.connect(lambda on, f=put: f(tid, on))
                 self.rows[key] = body.add(Row(title, sw, note=note))
+            if t.get("kind") == "window":
+                self.title_cb, self.title_ed = title_choice([("", "")] + list(TITLE_MODES))
+                self.title_cb.activated.connect(self._title_edited)
+                self.title_ed.textEdited.connect(self._title_edited)
+                body.add(Row("작업 표시줄 제목", self.title_ed, self.title_cb))
             self.sw_own = Switch(small=True)
             self.sw_own.setChecked(bool(self._ov))
             self.sw_own.toggled.connect(self._own_toggled)
-            body.add(Row("다른 효과 쓰기", self.sw_own, note="끄면 메인 화면에서 정한 효과를 써요."))
+            self.r_own = body.add(Row("개별 설정 쓰기", self.sw_own,
+                                      note="켜짐: 메인 화면에서 가림 효과를 바꿔도 이 항목은 바뀌지 않아요.\n꺼짐: 메인 화면에서 정한 가림 효과를 따라가요."))
         self.ed_box = QFrame()
         el = QVBoxLayout(self.ed_box)
         el.setContentsMargins(px(16), px(12), px(16), px(12))
@@ -1185,7 +1390,7 @@ class StyleDialog(QDialog):
         """(키, 이름, 설명, 바꾸는 함수)"""
         if t.get("special") or t.get("full_monitor"):
             return ()
-        lock = ("locked", "가려도 클릭 가능", "끄면 가린 곳을 클릭할 수 없어요.", self.core.set_lock)
+        lock = ("locked", "가려도 클릭 가능", CLICK_NOTE, self.core.set_lock)
         if self._is_region(t):
             return (lock,)
         return lock, ("in_use", "사용 중에는 보기", "이 창을 쓰는 동안 보이고, 다른 창으로 옮겨 가면 다시 가려요.", self.core.set_in_use)
@@ -1202,6 +1407,11 @@ class StyleDialog(QDialog):
         self._late.start()
         self.core.set_rect(self.tid, self._sent)
 
+    def _title_edited(self, *_):
+        mode = self.title_cb.currentData()
+        self.title_ed.setEnabled(mode == "custom")
+        self.core.set_own_title(self.tid, mode, self.title_ed.text())
+
     def _working_style(self):
         return dict(self._ov) or None
 
@@ -1212,7 +1422,7 @@ class StyleDialog(QDialog):
         """여기서 바꾼 것들의 바꾸기 전 값(이름은 [확인]을 눌러야 바뀐다)."""
         now = self.core.target(self.tid) or self._row
         same = lambda a, b: a == b or a in (None, {}) and b in (None, {})        # noqa: E731
-        out = {k: self._row.get(k) for k in ("style", "locked", "in_use") if not same(now.get(k), self._row.get(k))}
+        out = {k: self._row.get(k) for k in ("style", "locked", "in_use", "own_title") if not same(now.get(k), self._row.get(k))}
         was = list(self._row.get("rect") or ())
         if self.size and (list(now["rect"]) != was or self._sent not in (None, was)):       # 방금 보낸 것은 아직 안 바뀌었을 수 있다
             out["rect"] = self._row["rect"]
@@ -1236,9 +1446,9 @@ class StyleDialog(QDialog):
         """취소·X·Esc: 미리 보인 것을 원래대로 되돌리고 닫는다."""
         if not self._force:
             if self.tid is None:
-                for k, (old, new) in self._was.items():
-                    if self.core.cfg.get(k) == new:         # 그 사이 다른 곳에서 바꾼 것은 그대로 둔다
-                        self.core.set_value(k, old)
+                back = {k: old for k, (old, new) in self._was.items() if self.core.cfg.get(k) == new}   # 그 사이 다른 곳에서 바꾼 것은 그대로
+                if back:
+                    self.core.set_values(dict(back, mode_strength=self._strengths))
             elif self._before():
                 self.core.put_back(self.tid, self._before())
         self._force = True
@@ -1246,13 +1456,15 @@ class StyleDialog(QDialog):
 
     # ---- 크기
     def _fit_size(self):
-        """창 높이를 내용에 맞추되 화면 작업 영역 안에서만. 넘치면 스크롤."""
+        """창 높이를 가장 긴 내용에 맞추되 화면 작업 영역 안에서만. 넘치면 스크롤."""
         try:
             scr = (self.screen() if self.isVisible() else None) or QApplication.primaryScreen()
             av = scr.availableGeometry()
             w = min(max(self.width() if self.isVisible() else 0, self.minimumWidth()), av.width())
             host = self.sa.widget()
-            host.layout().activate()
+            self.editor.setMinimumHeight(self.editor.tallest())
+            for x in (self.ed_box, self.ed_box.parentWidget(), host):       # 안쪽에서 바뀐 높이가 바깥에 닿게
+                x.layout().activate()
             m = self._lay.contentsMargins()
             need = host.layout().totalHeightForWidth(w - m.left() - m.right())
             if need <= 0:
@@ -1272,7 +1484,9 @@ class StyleDialog(QDialog):
         return {k: self.core.cfg.get(k, "" if k in STYLE_DEFAULT_EMPTY else None) for k in STYLE_KEYS}
 
     def _sync(self):
-        vals = self._global()
+        vals, cfg = self._global(), self.core.cfg
+        set_checked(self.editor.keep, cfg["keep_images"])
+        self.editor.bar.set_recent(cfg["recent_images"])
         if self.tid is None:
             self.editor.set_values(vals)
             return
@@ -1293,27 +1507,45 @@ class StyleDialog(QDialog):
                     set_quietly(b, b.setValue, v)
                     if whole:
                         b.selectAll()
+        if self.title_cb is not None:
+            now = t.get("own_title") or {"mode": "", "text": self.title_ed.text()}
+            self.title_cb.setItemText(0, "설정대로 (%s)" % dict(TITLE_MODES)[cfg["title_mask"]])
+            i = self.title_cb.findData(now["mode"])
+            if i != self.title_cb.currentIndex():
+                set_quietly(self.title_cb, self.title_cb.setCurrentIndex, i)
+            if self.title_ed.text() != now["text"]:
+                set_quietly(self.title_ed, self.title_ed.setText, now["text"])
+            self.title_ed.setEnabled(now["mode"] == "custom")
         own = self.sw_own.isChecked()
         if own:
             vals.update(self._ov)
         self.editor.set_values(vals)
-        if self.ed_box.isHidden() == own:
-            self.ed_box.setVisible(own)
-            QTimer.singleShot(0, self._fit_size)
+        self.ed_box.setEnabled(own)
 
     def _own_toggled(self, on):
-        if on:                          # 켜는 순간에는 기본 효과와 같다. 바꾸는 값만 따로 저장된다
-            self._ov = {"cover_mode": self.core.cfg["cover_mode"]}
+        if on:                          # 지금의 공통 효과를 통째로 받아 둔다: 그 뒤에 공통 효과를 바꿔도 그대로이게
+            self._ov = self._global()
         else:
             self._ov = {}
         self.core.set_target_style(self.tid, self._working_style())     # 미리보기
         self._sync()
 
     def _edited(self, key, value):
-        if self.tid is None:
-            self._was[key] = (self._was[key][0] if key in self._was else self.core.cfg.get(key), value)
-            self.core.set_value(key, value)
+        if key == "keep_images":
+            self.core.set_option(key, value)
             return
+        if self.tid is None:
+            was = self._global()
+            self.core.set_value(key, value)
+            for k, now in self._global().items():           # 효과를 바꾸면 강도도 바뀔 수 있다
+                if now != was[k]:
+                    self._was[k] = (self._was[k][0] if k in self._was else was[k], now)
+            return
+        now = dict(self._global(), **self._ov)
+        if key == "cover_mode":
+            self._ov["strength"] = self.core.strength_of(value, now)
+        elif key == "image":
+            self.core.remember_image(value, now["image"])
         self._ov[key] = value
         self.core.set_target_style(self.tid, dict(self._ov))            # 미리보기
 

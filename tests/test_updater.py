@@ -18,6 +18,7 @@ from unittest import mock
 import sandbox  # noqa: E402,F401
 from wincover import installer as I  # noqa: E402
 from wincover import updater as U  # noqa: E402
+from wincover import winhttp  # noqa: E402
 
 SHA = "a" * 64
 
@@ -206,6 +207,12 @@ class DownloadTests(ServerCase):
         with open(path, "rb") as f:
             self.assertEqual(f.read(), self.data)
 
+    def test_bad_certificate(self):
+        with mock.patch.object(winhttp, "Response", side_effect=winhttp.NetError(winhttp.SECURE_FAILURE)), \
+                self.assertRaises(U.UpdateError) as cm:
+            self.upd().download(self.pkg())
+        self.assertEqual(str(cm.exception), U.CERT_FAIL_REASON)
+
     def test_disk_full(self):
         with mock.patch.object(U.os, "replace", side_effect=OSError(28, "No space left on device")), \
                 self.assertRaises(U.UpdateError) as cm:
@@ -255,6 +262,48 @@ class CheckTests(ServerCase):
         self.assertEqual(self.upd().check().kind, "failed")
         u = U.Updater(build=1, url="http://127.0.0.1:1/v.json", work_dir=self.tmp)
         self.assertEqual(u.check().kind, "failed")
+
+    def test_only_from_safe_addresses(self):
+        self.frozen()
+        u = U.Updater(build=1, url="http://example.com/v.json", work_dir=self.tmp)
+        with mock.patch.object(winhttp, "Response") as r:
+            self.assertEqual(u.check().kind, "failed")
+        r.assert_not_called()
+        moved = mock.Mock(status=200, url="http://example.com/v.json")
+        with mock.patch.object(winhttp, "Response", return_value=moved):        # 받는 도중에 다른 곳으로 넘겨졌다
+            self.assertEqual(self.upd().check().kind, "failed")
+        moved.close.assert_called_once()
+
+    def test_bad_certificate(self):
+        self.frozen()
+        with mock.patch.object(winhttp, "Response", side_effect=winhttp.NetError(winhttp.SECURE_FAILURE)):
+            r = self.upd().check()
+        self.assertEqual((r.kind, r.reason), ("failed", U.CERT_FAIL_REASON))
+
+
+class ResponseTests(ServerCase):
+    def get(self, path="/a.zip", start=0):
+        r = winhttp.Response(self.base + path, 5, start)
+        self.addCleanup(r.close)
+        return r
+
+    def test_whole_and_part(self):
+        for start in (0, 299000):
+            r, got = self.get(start=start), b""
+            self.assertEqual((r.status, r.left, r.url), (206 if start else 200, 300000 - start, self.base + "/a.zip"))
+            while True:
+                chunk = r.read(4096)
+                if not chunk:
+                    break
+                got += chunk
+            self.assertEqual((got, r.left), (self.data[start:], 0))
+
+    def test_not_found(self):
+        self.assertEqual(self.get("/none").status, 404)
+
+    def test_nobody_there(self):
+        with self.assertRaises(winhttp.NetError):
+            winhttp.Response("http://127.0.0.1:1/", 5)
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))

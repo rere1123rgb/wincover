@@ -15,7 +15,7 @@ Qt 6, Qt for Python (PySide6, shiboken6)
 
 Python
     License: Python Software Foundation License (Python.txt)
-    Python.txt also covers OpenSSL and the other software included in Python.
+    Python.txt also covers the other software included in Python.
     https://www.python.org/
 
 Pillow
@@ -29,7 +29,8 @@ PyInstaller (bootloader)
     https://github.com/pyinstaller/pyinstaller
 
 
-The built-in decoy screens are screenshots of empty windows of Microsoft Excel,
-Microsoft Word, Windows Notepad, Google Chrome and Visual Studio Code. These
-product names, user interfaces and logos are trademarks of their respective
-owners. WinCover is not affiliated with or endorsed by them.
+The built-in decoy screens are drawings that resemble common office programs,
+websites and Windows system screens. They contain no images or code from those
+products. All product names, user interfaces and logos are trademarks of their
+respective owners. WinCover is not affiliated with or endorsed by them. The
+people, companies and data shown in the screens are made up.

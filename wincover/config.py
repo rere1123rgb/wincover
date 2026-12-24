@@ -27,7 +27,7 @@ def _situation(**more):
     """상황 하나에 맞춘 설정. 다른 상황에서 넘어와도 섞이지 않게, 어느 하나라도 바꾸는 것은 모두 적는다."""
     return dict({"capture_blur": True, "capture_only_all": False, "opacity": 100, "gray": False, "dim": 0, "two_tone": False,
                  "spot_mouse": False, "reveal_when_active": False, "reveal_typing": False, "share_auto": False,
-                 "notify_cover": False, "idle_cover_sec": 0, "title_mask": "off"}, **more)
+                 "notify_cover": False, "idle_cover_sec": 0, "lock_cover": False, "title_mask": "off"}, **more)
 
 
 # 처음부터 들어 있는 프리셋(고치거나 지울 수 있다). 여기에 없는 설정과 가릴 대상은 그대로 둔다
@@ -39,7 +39,7 @@ START_PRESETS = {
     "업무 화면으로 위장": _situation(cover_mode="decoy", decoy_image="excel", decoy_exe="", decoy_title="", decoy_name="",
                              reveal_when_active=True, title_mask="custom", title_text="매출 현황.xlsx - Excel"),
     "자리를 자주 비울 때": _situation(cover_mode="blur", strength=55, reveal_when_active=True, idle_cover_sec=60,
-                              idle_after_lock=True),
+                              lock_cover=True),
 }
 
 DEFAULTS = {
@@ -60,7 +60,8 @@ DEFAULTS = {
     "text_underline": False,    # 글 밑줄
     "text_align": "center",     # left / center / right
     "cover_text": "",           # 단색·이미지 가림막 가운데 글(기본 없음)
-    "spot_mouse": False,        # 마우스·글자 입력 위치 주변은 덜 가리기
+    "spot_mouse": False,        # 마우스 주변은 덜 가리기
+    "spot_caret": True,         # 그때 글자를 입력하는 곳 주변도
     "spot_radius": 70,          # 그 범위(96 DPI 기준 픽셀)
     "spot_strength": 55,        # 그 자리를 얼마나 덜 가릴지(10~100, 100 = 원본 그대로)
     "spot_shape": "circle",     # circle(원) / band(가로 띠)
@@ -71,9 +72,10 @@ DEFAULTS = {
     "share_border": False,      # 가리개가 켜져 있으면 화면 가장자리에 테두리(캡처엔 안 찍힘)
     "panic_hotkey": "",         # 보스 키(기본 없음)
     "boss_style": {"cover_mode": "decoy", "decoy_image": "update"},     # 보스 키를 누르면 띄울 화면
-    "boss_monitors": {},        # {모니터 고유 이름: "black"(까만 화면) / "off"(가리지 않기)}. 없으면 위의 화면
+    "boss_monitors": {},        # 따로 정한 모니터 {고유 이름: 화면(boss_style 과 같은 모양) / "black" / "off"(가리지 않기)}
     "boss_mute": True,          # 보스 키를 누르면 소리도 끄기
     "boss_click": False,        # 보스 키 화면을 클릭하면 아래 창이 눌린다
+    "boss_button": True,        # 보스 키 화면에 [가림 풀기] 버튼이 나온다. 끄면 단축키로만 닫는다
     "region_size": [1200, 600],  # 크기를 입력해서 추가할 때 마지막으로 쓴 가로·세로
     "window_hotkey": "",        # 지금 쓰는(맨 앞) 창을 가리는 단축키(기본 없음)
     "decoy_exe": "",            # 위장 화면으로 보여 줄 다른 프로그램(실행 파일 이름)
@@ -81,8 +83,13 @@ DEFAULTS = {
     "decoy_image": "",          # 기본 위장 화면의 이름(decoys.KINDS)이나 그림 파일(있으면 프로그램보다 먼저)
     "decoy_name": "",           # 기본 위장 화면의 제목 줄에 보일 이름
     "dim": 0,                   # 어둡게 0~100(옆·뒤에서 덜 보이게)
-    "idle_cover_sec": 0,        # 이만큼 입력이 없으면 단색으로 가림(0 = 안 씀)
-    "idle_after_lock": True,    # 잠금(Win+L)했다 풀어도 계속 가림([가림 풀기]로 직접 풂)
+    "idle_cover_sec": 0,        # 이만큼 입력이 없으면 가림(0 = 안 씀)
+    "idle_mode": "solid",       # 그때: solid(가리는 중인 것을 단색으로) / all(목록에 있는 것을 모두 켜기)
+    "lock_cover": False,        # 화면이 잠기면(Win+L, 절전) 잠금을 푼 뒤에도 가려 둔다([가림 풀기]로 직접 풂)
+    "lock_mode": "solid",       # 그때: solid(화면 전체를 단색으로) / all(목록에 있는 것을 모두 켜기)
+    "mode_strength": {},        # 효과마다 마지막에 쓴 강도 {cover_mode: 0~100}. 효과를 바꿨다 돌아오면 그 강도로
+    "recent_images": [],        # 이미지 효과에서 고른 그림 파일. 최근 것부터(지금 쓰는 것도 든다)
+    "keep_images": True,        # 그것을 기억하기
     "presets": START_PRESETS,
     "preset_set": 1,            # START_PRESETS 를 넣어 준 적이 있는가(지운 것을 다시 넣지 않게)
     "two_tone": False,          # 저대비(색을 빼고 비슷한 밝기의 어두운 회색으로)
@@ -113,7 +120,7 @@ DEFAULTS = {
     "notify_cover": False,      # 알림이 뜨는 화면 귀퉁이 가리기
     "notify_only_sharing": True,  # share_auto 가 켜져 있으면 공유 중에만 알림 자리 가리기
     "reveal_when_active": False,  # 사용 중에는 보기: 가린 창을 쓰는 동안 보이기(창마다 따로 정할 수도 있다)
-    "hotkey": "Ctrl+Alt+B",     # 전체 켜기/끄기 단축키("" = 안 씀)
+    "hotkey": "Ctrl+Alt+Shift+Space",       # 전체 켜기/끄기 단축키("" = 안 씀). 다른 프로그램이 쓸 만하지 않은 것으로
     "auto_apps": [],            # 이 앱의 창은 뜨면 자동으로 가림(실행 파일 이름, 소문자)
     "update_no_popup": False,   # 켤 때 업데이트 알림 띄우지 않기
     "update_auto": False,       # 자동으로 업데이트하기
@@ -131,8 +138,15 @@ CHOICES = {"cover_mode": ("blur", "mosaic", "solid", "image", "near", "decoy"),
            "title_mask": ("off", "clear", "custom"), "spot_shape": ("circle", "band"),
            "own_name": ("off", "clear", "custom"),
            "own_icon": ("app", "memo", "doc", "folder", "calc", "calendar", "gear", "window", "none", "file"),
-           "usage": ("", "share", "near", "both")}
-LOCAL_KEYS = ("first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors",
+           "usage": ("", "share", "near", "both"), "idle_mode": ("solid", "all"), "lock_mode": ("solid", "all")}
+STRENGTH_MODES = ("blur", "mosaic", "near")      # 강도가 있는 효과
+RECENT_IMAGES = 4           # 지금 쓰는 그림까지 이만큼 기억한다
+# 가림 효과 하나를 이루는 값. 개별 설정은 이것을 통째로 따로 가진다
+STYLE_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "image_fit",
+              "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline",
+              "text_align",
+              "decoy_exe", "dim", "two_tone", "decoy_title", "decoy_image", "decoy_name")
+LOCAL_KEYS = ("first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors", "recent_images",
               "boss_monitors", "preset_set", "own_name", "own_name_text", "own_icon", "own_icon_file",
               "ui_scale")   # 이 PC에서만 뜻이 있는 값
 PANELS_MAX = 100
@@ -141,11 +155,11 @@ IMPORT_MAX = 8 * 1024 * 1024
 
 # 프리셋에 담는 설정(가릴 대상 목록은 따로 "targets" 로 담는다. "panels" 는 옛 프리셋의 영역)
 PRESET_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "image_fit",
-               "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline", "text_align", "decoy_exe", "decoy_title", "decoy_image", "decoy_name", "dim", "two_tone", "spot_mouse", "spot_radius", "spot_strength", "spot_shape", "capture_blur",
+               "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline", "text_align", "decoy_exe", "decoy_title", "decoy_image", "decoy_name", "dim", "two_tone", "spot_mouse", "spot_caret", "spot_radius", "spot_strength", "spot_shape", "capture_blur",
                "cover_titlebar", "click_through", "reveal_when_active", "auto_apps",
                "title_keywords", "share_border", "notify_cover", "notify_only_sharing",
-               "share_auto", "share_apps", "idle_cover_sec", "idle_after_lock", "reveal_typing", "reveal_typing_sec", "fade",
-               "title_mask", "title_text", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "panels")
+               "share_auto", "share_apps", "idle_cover_sec", "idle_mode", "lock_cover", "lock_mode", "reveal_typing", "reveal_typing_sec", "fade",
+               "title_mask", "title_text", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "boss_button", "panels")
 BOSS_KEYS = ("cover_mode", "color", "image", "decoy_exe", "decoy_title", "decoy_image", "decoy_name")
 
 
@@ -205,9 +219,18 @@ def _style_ok(st):
     return fit_all(st) or None if isinstance(st, dict) else None
 
 
+def _title_ok(v):
+    """창 하나에 따로 정한 '작업 표시줄 제목'. 없으면 None(설정을 따른다)."""
+    if not isinstance(v, dict) or v.get("mode") not in CHOICES["title_mask"]:
+        return None
+    return {"mode": v["mode"], "text": str(v.get("text") or "")[:100]}
+
+
 def _row_ok(p):
     """목록에 있던 것 하나의 공통 부분."""
     p = dict(p, style=_style_ok(p.get("style")), at=_num(p.get("at")) or 0)
+    if "own_title" in p:
+        p["own_title"] = _title_ok(p["own_title"])
     for k in ("locked", "enabled", "named", "was", "out"):
         if k in p:
             p[k] = p[k] is True
@@ -249,7 +272,8 @@ def _preset_ok(p):
     out = {k: v for k, v in p.items() if k not in DEFAULTS and k != "targets"}
     out.update(fit_all(p, [k for k in DEFAULTS if k != "presets"]))
     if isinstance(p.get("targets"), list):
-        out["targets"] = [dict(t, style=_style_ok(t.get("style"))) for t in p["targets"] if isinstance(t, dict)]
+        out["targets"] = [dict(t, style=_style_ok(t.get("style")), **{"own_title": _title_ok(t["own_title"])} if "own_title" in t else {})
+                          for t in p["targets"] if isinstance(t, dict)]
     return out
 
 
@@ -266,6 +290,10 @@ def fit(key, v):
     if key == "decoy_image" and "decoys" in v:     # 옛 설정에는 기본 위장 화면도 그림 파일의 경로로 적혀 있다
         from . import decoys
         return decoys.kind_of(v) or v
+    if key == "mode_strength":
+        return {m: max(0, min(100, _num(n))) for m, n in v.items() if m in STRENGTH_MODES and _num(n) is not None}
+    if key == "recent_images":
+        return list(dict.fromkeys(p for p in v if isinstance(p, str) and p))[:RECENT_IMAGES]
     if key == "region_size":
         n = [_num(x) or 0 for x in v]
         return n if len(n) == 2 and all(REGION_MIN <= x <= REGION_MAX for x in n) else _BAD
@@ -279,7 +307,8 @@ def fit(key, v):
         st = fit_all(v, BOSS_KEYS)
         return st if st.get("cover_mode") in ("decoy", "solid", "image") else _BAD
     if key == "boss_monitors":
-        return {str(k): x for k, x in v.items() if x in ("black", "off")}
+        out = {str(k): x if x in ("black", "off") else fit("boss_style", x) for k, x in v.items()}
+        return {k: x for k, x in out.items() if x is not _BAD}
     if key == "own_name_text":
         return "".join(c for c in v if c.isprintable())[:60]
     if key == "own_icon_file":      # 경로는 받지 않는다: 우리 폴더에 있는 것만
@@ -300,6 +329,20 @@ def fit_all(raw, keys=DEFAULTS):
     return out
 
 
+def _renew(cfg):
+    """예전 판이 저장한 것을 지금의 뜻에 맞춘다."""
+    rows = [(r, cfg) for k in _ROWS for r in cfg[k]]
+    for name, p in cfg["presets"].items():
+        p.pop("idle_after_lock", None)
+        new = START_PRESETS.get(name)
+        if new and p == {k: v for k, v in new.items() if k != "lock_cover"}:        # 고치지 않은 기본 프리셋
+            p["lock_cover"] = new["lock_cover"]
+        rows += [(t, p) for t in p.get("targets") or ()]
+    for row, common in rows:            # 개별 설정은 공통 효과와 다른 값만 적혀 있었다
+        if row.get("style"):
+            row["style"] = dict({k: common.get(k, cfg[k]) for k in STYLE_KEYS}, **row["style"])
+
+
 def load():
     cfg = copy.deepcopy(DEFAULTS)
     raw = None
@@ -316,6 +359,7 @@ def load():
         cfg.update(fit_all(raw))
         if "preset_set" not in raw:
             cfg["presets"] = {**{n: p for n, p in copy.deepcopy(START_PRESETS).items() if n not in cfg["presets"]}, **cfg["presets"]}
+        _renew(cfg)
     return cfg
 
 
@@ -395,6 +439,7 @@ def import_settings(path):
             raise ValueError("not our settings")
         out = fit_all(raw, [k for k in DEFAULTS if k not in LOCAL_KEYS])
         _drop_network_images(out)
+        _renew(dict(DEFAULTS, **out))
     except RecursionError:          # 일부러 깊게 겹쳐 만든 파일
         raise ValueError("too deep")
     return out

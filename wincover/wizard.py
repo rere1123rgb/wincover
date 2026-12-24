@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QDialog, QFrame, Q
 from . import decoys, theme
 from .boss import screen_name
 from .controls import TAB_FOCUS, Box, OnScreen, Row, Switch, button, label
-from .settings_window import HotkeyRow
+from .settings_window import GpuRow, HotkeyRow
 from .theme import px
 from .widgets import MODE_DESC, MODE_SHORT, MODES, STYLE_KEYS, EffectTile
 
@@ -45,7 +45,7 @@ class ChoiceCard(QAbstractButton):
         self.setAccessibleDescription(desc)
 
     def sizeHint(self):
-        return QSize(px(300), px(80))
+        return QSize(px(300), px(94))
 
     minimumSizeHint = sizeHint
 
@@ -159,31 +159,32 @@ class Wizard(QDialog, OnScreen):
         self.setMinimumWidth(px(440))
         self.resize(px(520), px(420))
         self._go(0)
-        self.fit_to(px(520), self._need(), parent)
+        self._tall = self._longest() / theme.factor()
+        self.fit_to(px(520), px(self._tall), parent)
 
-    # ---- 크기: 내용에 맞추되 작업 영역 안에서만(넘치면 스크롤)
-    def _need(self):
+    # ---- 크기: 쪽을 넘겨도 그대로이게 처음부터 긴 쪽에 맞추되 작업 영역 안에서만(넘치면 스크롤)
+    def _longest(self):
+        out = [self._page_height(0)]
+        for u in ("share", "near"):     # '둘 다'는 줄이 많아서 스크롤한다
+            self._populate(u)
+            out.append(self._page_height(1))
+        return max(out)
+
+    def _page_height(self, i):
         w = self.width() - px(48)
         for x in (self.title, self.sub):
             x.ensurePolished()          # 아직 띄우기 전이면 글꼴이 정해지지 않았다
-        lay = self.stack.currentWidget().widget().layout()
+        lay = self.stack.widget(i).widget().layout()
         lay.activate()
         inside = lay.totalHeightForWidth(w - px(4)) if lay.hasHeightForWidth() else lay.totalSizeHint().height()
         head = sum(x.heightForWidth(w) if x.hasHeightForWidth() else x.sizeHint().height()
                    for x in (self.title, self.sub)) + px(4) * 6
         return inside + head + px(60) + self.btn_next.sizeHint().height()
 
-    def _fit_page(self):
+    def rescaled(self):
+        self.resize(self.width(), min(px(self._tall), int(self.screen().availableGeometry().height() * 0.9)))
         if self.isVisible():
-            c = self.frameGeometry().center()
-            av = self.screen().availableGeometry()
-            h = min(self._need(), int(av.height() * 0.9))
-            if h != self.height():
-                self.resize(self.width(), h)
-                self.move(self.x(), c.y() - self.frameGeometry().height() // 2)
-                self.ensure_on_screen()
-
-    rescaled = _fit_page
+            self.ensure_on_screen()
 
     def _page(self):
         host = QWidget()
@@ -261,7 +262,8 @@ class Wizard(QDialog, OnScreen):
         self.idle_min.setSuffix("분")
         self.idle_min.setAccessibleName("자리 비움으로 볼 시간")
         self.sw["idle"].toggled.connect(self.idle_min.setEnabled)
-        self.boss = HotkeyRow(self.core, "panic_hotkey", "누르면 %s이 떠요. 한 번 더 누르면 닫혀요." % screen_name(self.cfg["boss_style"]),
+        self.boss = HotkeyRow(self.core, "panic_hotkey", "누르면 %s이 떠요. 한 번 더 누르면 닫혀요."
+                              % ("모니터마다 정한 화면" if self.cfg["boss_monitors"] else screen_name(self.cfg["boss_style"])),
                               held=self.cfg.get("panic_hotkey", ""))
         self.rows = {
             "share": [Row("방송·회의 중 자동 가리기", self.sw["share_auto"]),
@@ -269,9 +271,10 @@ class Wizard(QDialog, OnScreen):
                       Row("창가리기 창 숨기기", self.sw["hide_own_windows"], note="캡처·녹화·화면 공유에 보이지 않아요.")],
             "near": [Row("마우스 주변만 보기", self.sw["spot_mouse"]),
                      Row("자리 비움 시 가리기", self.idle_min, self.sw["idle"],
-                         note="마우스·키보드를 쓰지 않으면 가린 곳을 단색으로 바꿔요."), self.boss]}
-        for r in self.rows["share"] + self.rows["near"] + [
-                Row("하드웨어 가속 (GPU)", self.sw["use_gpu"], note="더 부드럽게 보여요. 화면이 이상하게 나오면 끄세요.")]:
+                         note="마우스와 키보드를 쓰지 않으면 %s, 다시 쓰면 원래대로 돌아와요."
+                              % ("목록에 있는 것을 모두 가리고" if self.cfg["idle_mode"] == "all" else "가리는 중인 곳을 단색으로 바꾸고")), self.boss]}
+        self.r_gpu = GpuRow(self.core, self.sw["use_gpu"])
+        for r in self.rows["share"] + self.rows["near"] + [self.r_gpu]:
             box.add(r)
         lay.addStretch(1)
         self.sw["use_gpu"].setChecked(bool(self.cfg.get("use_gpu", True)))
@@ -298,13 +301,11 @@ class Wizard(QDialog, OnScreen):
             for r in self.rows[part]:
                 r.setVisible(usage in (part, "both"))
         self.boss.refresh()
+        self.r_gpu.refresh()
         self._sync_rows()
 
     def _sync_rows(self, *_):
-        mode = self.effect()
-        self.mode_note.setText(MODE_DESC.get(mode, ""))
-        self.mode_note.setVisible(mode in MODE_DESC)
-        self._fit_page()
+        self.mode_note.setText(MODE_DESC.get(self.effect(), " "))      # 비어 있어도 한 줄을 차지해서 아래가 움직이지 않게
 
     # ---- 값 모으기
     def changes(self):
@@ -344,7 +345,6 @@ class Wizard(QDialog, OnScreen):
         self.btn_prev.setVisible(i > 0)
         self.btn_next.setText("다음" if i == 0 else "시작하기" if self.first_run else "적용")
         self._sync_buttons()
-        self._fit_page()
 
     def _sync_buttons(self, *_):
         self.btn_next.setEnabled(self.stack.currentIndex() > 0 or bool(self.usage()))

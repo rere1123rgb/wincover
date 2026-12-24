@@ -261,8 +261,8 @@ class PreviewWindow(QWidget):
         remote = self._remote_was = bool(self._remote())
         ok = exclude_from_capture(self, not remote)     # 창이 다시 만들어져도 매번 건다
         self.excluded = ok and not remote
-        self.note.setText("캡처·녹화·화면 공유에 나가는 모습이에요. " +
-                          ("원격으로 접속 중이라 이 창(회색 부분)도 함께 나가요." if remote else "이 창은 나가지 않아요."))
+        self.note.setText("캡처·녹화·화면 공유에서 상대방에게 보이는 모습이에요.\n" +
+                          ("원격으로 접속 중이라 이 미리보기 창(회색 부분)도 함께 공유돼요." if remote else "이 미리보기 창은 공유되지 않아요."))
 
     def showEvent(self, ev):
         super().showEvent(ev)

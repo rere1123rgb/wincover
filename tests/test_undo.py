@@ -46,8 +46,8 @@ class FakeEngine:
             self._set_up(self.rows[a[1]], a[2])
         elif a[0] == "in_use":
             self.rows[a[1]]["in_use"] = a[2]
-        elif a[0] == "lock":
-            self.rows[a[1]]["locked"] = a[2]
+        elif a[0] in ("lock", "own_title"):
+            self.rows[a[1]][{"lock": "locked"}.get(a[0], a[0])] = a[2]
         elif a[0] == "rename":
             self.rows[a[1]].update(label=a[2], named=True)
         elif a[0] == "rect":

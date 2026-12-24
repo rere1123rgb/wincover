@@ -30,7 +30,9 @@ class SettingsTest(unittest.TestCase):
                          {"cover_mode": "decoy", "decoy_image": "word"})
         for bad in ({}, {"cover_mode": "blur"}, {"decoy_image": "word"}, "x"):
             self.assertIs(fit("boss_style", bad), config._BAD, bad)
-        self.assertEqual(fit("boss_monitors", {"a": "black", "b": "off", "c": "", "d": 3}), {"a": "black", "b": "off"})
+        word = {"cover_mode": "decoy", "decoy_image": "word"}
+        self.assertEqual(fit("boss_monitors", {"a": "black", "b": "off", "c": "", "d": 3, "e": dict(word, x=1), "f": {"cover_mode": "blur"}}),
+                         {"a": "black", "b": "off", "e": word})
         self.assertEqual(json.loads(json.dumps(config.DEFAULTS["boss_style"])), config.DEFAULTS["boss_style"])
 
     def test_names(self):
@@ -56,6 +58,8 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.styles(boss_monitors={"D1": "off"}), {"D2": "update"})                # 고유 이름을 모르는 모니터
         self.assertEqual(self.styles(boss_monitors={"id1": "off", "id2": "off"}), {"D1": "update", "D2": "update"})
         self.assertEqual(self.styles(boss_monitors={"gone": "off"}), {"D1": "update", "D2": "update"})
+        self.assertEqual(self.styles(boss_monitors={"id1": {"cover_mode": "decoy", "decoy_image": "word"},
+                                                    "id2": {"cover_mode": "solid", "color": "#112233"}}), {"D1": "word", "D2": "#112233"})
 
     def test_usual_effect_is_not_mixed_in(self):
         e = eng.Engine(dict(config.DEFAULTS, opacity=30, gray=True, dim=50, cover_text="비공개"))
@@ -171,7 +175,7 @@ class PageTest(unittest.TestCase):
         self.assertEqual(config.fit("boss_style", self.cfg["boss_style"]), self.cfg["boss_style"])
 
     def test_keyboard(self):
-        """방향키로는 옮겨 다니기만 한다. 고르는 창과 모니터의 메뉴는 스페이스나 엔터로 연다."""
+        """방향키로는 옮겨 다니기만 한다. 고르는 창을 열고 모니터를 고르는 것은 스페이스나 엔터로 한다."""
         g, opened = self.page.boss.gallery, []
         self.page.activateWindow()
         app.processEvents()
@@ -179,10 +183,14 @@ class PageTest(unittest.TestCase):
         g.tiles["black"].setFocus()
         was = dict(self.cfg["boss_style"])
         with mock.patch.object(boss.ProgramPickerDialog, "exec", lambda _s: opened.append("program")), \
-                mock.patch.object(boss.QFileDialog, "getOpenFileName", lambda *_a: (opened.append("file"), ("", ""))[1]), \
-                mock.patch.object(self.page.boss_map, "_menu", opened.append):
+                mock.patch.object(boss.QFileDialog, "getOpenFileName", lambda *_a: (opened.append("file"), ("", ""))[1]):
+            QTest.keyClick(app.focusWidget(), Qt.Key_Right)
+            self.assertEqual((app.focusWidget(), self.cfg["boss_style"]), (g.tiles["off"], was))
+            g.tabs[-1].click()                                  # 고르다 취소해도 이 묶음에 머문다
             for name in ("program", "file"):
-                QTest.keyClick(app.focusWidget(), Qt.Key_Right)
+                g.tiles["program"].setFocus()
+                if name == "file":
+                    QTest.keyClick(app.focusWidget(), Qt.Key_Right)
                 self.assertEqual((app.focusWidget(), opened), (g.tiles[name], []))
                 for key in (Qt.Key_Space, Qt.Key_Return):
                     QTest.keyClick(g.tiles[name], key)
@@ -190,29 +198,136 @@ class PageTest(unittest.TestCase):
                 opened.clear()
             self.page.boss_map.tiles[1].setFocus()
             QTest.keyClick(app.focusWidget(), Qt.Key_Right)
-            self.assertEqual((app.focusWidget(), opened), (self.page.boss_map.tiles[2], []))
+            self.assertEqual((app.focusWidget(), self.page.boss_map.chosen), (self.page.boss_map.tiles[2], None))
             QTest.keyClick(app.focusWidget(), Qt.Key_Return)
-            self.assertEqual(opened, [2])
+            self.assertEqual(self.page.boss_map.chosen, 2)
 
-    def menu(self, no):
-        """모니터 그림을 눌렀을 때 뜨는 메뉴: {글: 항목}."""
-        self.opened = self.page.boss_map.menu_for(no)
-        return {a.text(): a for a in self.opened.actions()}
+    def test_screen_of_one_monitor(self):
+        p, g, m = self.page, self.page.boss.gallery, self.page.boss_map
+        self.assertEqual((set(m.tiles), m.chosen, p.boss_all.isHidden(), p.boss_shown.title.text()), ({1, 2}, None, True, "보여 줄 화면 · 모든 모니터"))
+        m.tiles[2].click()
+        self.assertEqual((m.chosen, p.boss_all.isHidden(), g.key, p.boss_shown.title.text()), (2, False, "update", "보여 줄 화면 · 모니터 2"))
+        g.tiles["black"].click()
+        self.assertEqual((self.cfg["boss_monitors"], self.cfg["boss_style"]["decoy_image"]), ({"id2": "black"}, "update"))
+        m.tiles[1].click()
+        self.assertEqual(g.key, "update")
+        g.tiles["excel"].click()
+        p.boss.name.textEdited.emit("주간 보고")
+        self.assertEqual(self.cfg["boss_monitors"], {"id2": "black", "id1": {"cover_mode": "decoy", "decoy_image": "excel", "decoy_name": "주간 보고"}})
+        self.assertEqual((m.tiles[1].name, m.tiles[2].name), ("엑셀", "검은 화면"))
+        g.tiles["update"].click()
+        self.assertEqual(self.cfg["boss_monitors"], {"id2": "black"})           # 모두 같은 화면으로 돌아왔으니 따로 적지 않는다
+        m.tiles[1].click()                                                      # 고른 것을 다시 누르면 모두
+        self.assertEqual((m.chosen, g.key, p.boss.note.isHidden()), (None, "", False))      # 모니터마다 다르다
+        self.cfg["boss_monitors"]["집"] = "off"
+        g.tiles["word"].click()
+        self.assertEqual((self.cfg["boss_style"]["decoy_image"], self.cfg["boss_monitors"], g.key), ("word", {"집": "off"}, "word"))     # 지금 없는 모니터의 것은 남긴다
 
-    def test_monitors(self):
-        self.assertEqual(set(self.page.boss_map.tiles), {1, 2})
-        m = self.menu(2)
-        self.assertEqual([(t, a.isChecked(), a.isEnabled()) for t, a in m.items()],
-                         [("Windows 업데이트 화면", True, True), ("검은 화면", False, True), ("가리지 않기", False, True)])
-        m["가리지 않기"].trigger()
-        self.assertEqual(self.cfg["boss_monitors"], {"id2": "off"})
-        self.assertTrue(self.page.boss_map.tiles[2].off)
-        self.assertFalse(self.menu(1)["가리지 않기"].isEnabled())       # 하나는 가려야 한다
-        self.menu(1)["검은 화면"].trigger()
-        self.menu(2)["Windows 업데이트 화면"].trigger()
-        self.assertEqual(self.cfg["boss_monitors"], {"id1": "black"})
+    def test_one_is_always_covered(self):
+        p, g, m = self.page, self.page.boss.gallery, self.page.boss_map
+        g.tiles["off"].click()
+        self.assertEqual((self.cfg["boss_monitors"], g.key), ({}, "update"))
+        self.assertIn("먼저", p.toast.text.text())
+        m.tiles[1].click()
+        g.tiles["off"].click()
+        self.assertEqual((self.cfg["boss_monitors"], g.key, m.tiles[1].what), ({"id1": "off"}, "off", "off"))
+        m.tiles[2].click()
+        g.tiles["off"].click()
+        self.assertEqual((self.cfg["boss_monitors"], g.key), ({"id1": "off"}, "update"))
+        self.assertIn("하나는", p.toast.text.text())
+
+    def test_monitor_comes_and_goes(self):
+        """설정 창이 열린 채로 모니터를 빼면 그림도 따라간다."""
+        p, mons = self.page, self.core.monitors()
+        self.assertEqual(len(p.boss_map.tiles), len(mons))
+        with mock.patch.object(self.core, "monitors", lambda: mons[:1]):
+            p._screens_soon()
+            self.assertTrue(p._screens.isActive())
+            p._screens.timeout.emit()
+            self.assertEqual((len(p.boss_map.tiles), p.boss_box.isHidden(), p.boss.gallery.tiles["off"].isHidden()), (1, True, True))
+        p._screens_changed()
+        self.assertEqual((len(p.boss_map.tiles), p.boss_box.isHidden()), (len(mons), False))
+
+    def test_words_without_the_button(self):
+        """[가림 풀기]를 꺼 두었으면 단축키로만 닫는다고 말한다."""
+        said = []
+        with mock.patch.object(gui, "ask", lambda _p, _t, _q, text, *a: (said.append(text), (True, False))[1]):
+            for on in (True, False):
+                gui.confirm_monitor_cover(None, self.core, "?", "설정", "Ctrl+Alt+Q", on)
+            gui.confirm_monitor_cover(None, self.core, "?", "설정", "", False)
+        self.assertEqual(["[가림 풀기]" in t for t in said], [True, False, True])
+        self.assertIn("Ctrl+Alt+Q", said[1])
+
+    def drag(self, key, target, drop=True):
+        """갤러리의 화면을 target(위젯)의 가운데로 끈다."""
+        g = self.page.boss.gallery
+        for i, keys in enumerate(g._groups):
+            if key in keys:
+                g.show_group(i)
+        app.processEvents()
+        t = g.tiles[key]
+        a, b = t.rect().center(), t.mapFromGlobal(target.mapToGlobal(target.rect().center()))
+        QTest.mousePress(t, Qt.LeftButton, Qt.NoModifier, a)
+        for i in range(1, 5):
+            QTest.mouseMove(t, a + (b - a) * i / 4)
+        if drop:
+            QTest.mouseRelease(t, Qt.LeftButton, Qt.NoModifier, b)
+        return t, b
+
+    def test_drag_to_a_monitor(self):
+        m, style = self.page.boss_map, dict(self.cfg["boss_style"])
+        self.drag("excel", m.tiles[2])
+        excel = {"cover_mode": "decoy", "decoy_image": "excel"}
+        self.assertEqual((self.cfg["boss_monitors"], self.cfg["boss_style"], m.chosen), ({"id2": excel}, style, 2))
+        self.drag("off", m.tiles[1])
+        self.assertEqual(self.cfg["boss_monitors"], {"id2": excel, "id1": "off"})
+        self.drag("black", self.page.boss.gallery.tiles["word"])                # 모니터가 아닌 곳에 놓았다
+        self.assertEqual((self.cfg["boss_monitors"], self.cfg["boss_style"]), ({"id2": excel, "id1": "off"}, style))
+        with mock.patch.object(boss.QFileDialog, "getOpenFileName", return_value=("", "")):
+            self.drag("file", m.tiles[2])                                       # 고르다 취소했다
+        self.assertEqual(self.cfg["boss_monitors"]["id2"], excel)
+        self.assertIsNone(app.overrideCursor())
+
+    def test_drag_is_shown_and_can_be_cancelled(self):
+        m = self.page.boss_map
+        self.page.activateWindow()                                              # 앞에 있는 창에서는 Esc 가 닫기 단축키다
+        t, b = self.drag("excel", m.tiles[2], drop=False)
+        self.assertEqual((m.tiles[1].aimed, m.tiles[2].aimed, m.tiles[2].name), (False, True, "엑셀"))
+        self.assertTrue(any(isinstance(w, boss._Ghost) and w.isVisible() for w in self.page.children()))
+        QTest.keyClick(self.page, Qt.Key_Escape)
+        self.assertEqual((m.tiles[2].aimed, m.tiles[2].name, app.overrideCursor()), (False, "Windows 업데이트", None))
+        QTest.mouseRelease(t, Qt.LeftButton, Qt.NoModifier, b)
+        self.assertEqual((self.cfg["boss_monitors"], self.page.isVisible()), ({}, True))
+        self.page.boss.gallery.tiles["word"].click()                            # 그 뒤에도 눌러서 고른다
+        self.assertEqual(self.cfg["boss_style"]["decoy_image"], "word")
+
+    def test_pictures(self):
         self.assertIsInstance(boss.screen_picture({"cover_mode": "solid"}), QPixmap)
         self.assertEqual(boss.screen_picture({"cover_mode": "solid"}).toImage().pixelColor(1, 1), Qt.black)
+
+    def test_without_the_button(self):
+        """[가림 풀기]는 단축키로 풀 수 있을 때만, 경고하고 나서 없앤다."""
+        p = self.page
+        self.assertEqual((p.r_button.isEnabled(), p.sw_button.isChecked()), (False, True))
+        self.cfg["panic_hotkey"] = "Ctrl+Alt+Q"
+        self.core.changed.emit()
+        self.assertTrue(p.r_button.isEnabled())
+        with mock.patch("wincover.settings_window.ask", return_value=(False, False)) as ask:
+            p.sw_button.click()
+        self.assertIn("Ctrl+Alt+Q", ask.call_args[0][3])
+        self.assertEqual((self.cfg["boss_button"], p.sw_button.isChecked()), (True, True))
+        with mock.patch("wincover.settings_window.ask", return_value=(True, False)):
+            p.sw_button.click()
+        self.assertEqual((self.cfg["boss_button"], p.sw_button.isChecked()), (False, False))
+        self.eng.panic_hotkey_ok = False                                        # 다른 프로그램이 그 단축키를 쓰고 있다
+        self.core.changed.emit()
+        self.assertEqual((p.r_button.isEnabled(), p.sw_button.isChecked()), (False, True))
+        self.eng.panic_hotkey_ok = True
+        self.core.changed.emit()
+        with mock.patch("wincover.settings_window.ask") as ask:
+            p.sw_button.click()                                                 # 다시 켜는 것은 묻지 않는다
+        ask.assert_not_called()
+        self.assertTrue(self.cfg["boss_button"])
 
     def test_one_monitor(self):
         with mock.patch.object(eng, "list_monitors", lambda: MONITORS[:1]):
@@ -231,6 +346,18 @@ class PageTest(unittest.TestCase):
         self.page.sw["boss_mute"].click()
         self.page.sw["boss_click"].click()
         self.assertEqual((self.cfg["boss_mute"], self.cfg["boss_click"]), (False, True))
+
+
+class TaskbarTest(unittest.TestCase):
+    def test_looks_like_this_windows(self):
+        """모니터 전체를 덮는 위장 화면의 작업 표시줄: Windows 11 은 밝고 높고, 10 은 어둡고 낮다."""
+        for new, tall in ((True, 48), (False, 40)):
+            with mock.patch.object(decoys, "NEW_WINDOWS", new):
+                for w in (120, 500, 900, 1366, 3840):
+                    im = decoys.draw("excel", w, 400, taskbar=True)
+                    above, bar = (im.pixelColor(2, 400 - tall + dy).lightness() for dy in (-3, 3))
+                    self.assertGreater(above, 200, (new, w))
+                    self.assertEqual(bar < 60, not new, (new, w, bar))
 
 
 if __name__ == "__main__":

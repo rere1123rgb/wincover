@@ -7,22 +7,22 @@ import os
 import time
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, QStandardPaths, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontMetrics, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtGui import QFont, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFrame,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QScrollArea, QSlider, QSpinBox, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout,
                                QWidget)
 
-from . import APP_NAME, config, disguise, meeting, ownicons, shell, theme
+from . import APP_NAME, config, disguise, meeting, ownicons, report, shell, theme
 from . import version as _version
-from .boss import BossScreen, MonitorMap
-from .controls import (NavButton, OnScreen, Page, Row, ScopeCard, Switch, ToastBar, button, icon_button, label, rich_tip,
-                       run, screen_at_cursor, set_checked, set_quietly)
-from .gui import (HOTKEY_LABELS, SCOPES, WITH_TARGETS, FlowLayout, HotkeyEdit, ask, ask_text, build_label,
+from . import boss
+from .controls import (HelpDot, NavButton, OnScreen, Page, Row, ScopeCard, Switch, ToastBar, button, icon_button, label, rich_tip,
+                       run, screen_at_cursor, set_checked, set_quietly, show_if)
+from .gui import (BOSS_HELP, HOTKEY_LABELS, IDLE_MODES, LOCK_MODES, SCOPES, WITH_TARGETS, FlowLayout, HotkeyEdit, ask, ask_text, build_label,
                   confirm_capture_only, confirm_monitor_cover, icon_pixmap, josa, make_icon, preset_lines, preset_summary,
                   qt_to_hotkey, tell)
 from .theme import px
-from .widgets import ProgramPickerDialog, SliderValue, friendly_name
+from .widgets import TITLE_MODES, ProgramPickerDialog, SliderValue, friendly_name, title_choice
 from .win import is_admin
 
 
@@ -66,6 +66,23 @@ class Chips(QWidget):
 
 
 # ------------------------------------------------------------------ 단축키 한 줄
+REVEAL_NOTE = "정해 둔 키를 누르고 있는 동안만 가린 내용이 보이고, 손을 떼면 다시 가려져요."
+
+
+class GpuRow(Row):
+    """하드웨어 가속 스위치. 이 PC에서 쓸 수 없으면 흐리게."""
+
+    def __init__(self, core, switch):
+        super().__init__("하드웨어 가속 (GPU)", switch)
+        self.core = core
+        self.refresh()
+
+    def refresh(self):
+        ok = self.core.gpu_usable()
+        self.setEnabled(ok)
+        self.set_note("더 부드럽게 보여요. 화면이 이상하게 나오면 끄세요." if ok else "이 PC에서는 쓸 수 없어요.")
+
+
 class HotkeyRow(Row):
     """단축키 하나: 이름 + 입력칸 + 지우기 + 경고. key = cfg 키.
     held(글)를 주면 바로 저장하지 않고 self.held 에만 담아 둔다(간단 설정)."""
@@ -93,7 +110,7 @@ class HotkeyRow(Row):
         text = qt_to_hotkey(self.edit.keySequence())
         self._msg = self.core.hotkey_problem(text, self.key)
         if not self._msg and (self.key != "panic_hotkey" or text in ("", self.value())
-                              or confirm_monitor_cover(self, self.core, "보스 키를 설정할까요?", "설정", text)):
+                              or confirm_monitor_cover(self, self.core, "보스 키를 설정할까요?", "설정", text, self.core.cfg["boss_button"])):
             self._put(text)
         self.edit.set_hotkey(self.value())
         self.edit.clearFocus()
@@ -517,6 +534,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.core, self.cfg, self.main = core, core.cfg, main
         self.setWindowTitle("설정")
         self.sw = {}                    # 켬/끔 설정: cfg 키 -> 스위치
+        self.ways = {}                  # 가리는 방법: cfg 키 -> 고르는 칸
         self.keys = []
         self.marks = {}                 # 바로 가기로 올 수 있는 상자
         root = QHBoxLayout(self)
@@ -530,7 +548,13 @@ class SettingsWindow(QWidget, OnScreen):
         root.addLayout(right, 1)
         self.head = label("", "title")
         self.head.setContentsMargins(px(4), 0, 0, 0)
-        right.addWidget(self.head)
+        self.head_help = HelpDot("")
+        line = QHBoxLayout()
+        line.setSpacing(px(6))
+        line.addWidget(self.head)
+        line.addWidget(self.head_help)
+        line.addStretch(1)
+        right.addLayout(line)
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
         self.nav, self._names = {}, {}
@@ -548,6 +572,11 @@ class SettingsWindow(QWidget, OnScreen):
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.close)
         core.changed.connect(self.refresh)
         core.undo_changed.connect(self._undo_changed)
+        self._screens = QTimer(self, singleShot=True, interval=700)     # 모니터를 꽂거나 빼면 신호가 여러 번 온다
+        self._screens.timeout.connect(self._screens_changed)
+        app = QApplication.instance()
+        for signal in (app.screenAdded, app.screenRemoved, app.primaryScreenChanged):
+            signal.connect(self._screens_soon)
         self.show_page("general")
         self._set_least(screen_at_cursor())
         self.fit_to(px(720), px(760), main)
@@ -574,6 +603,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.nav[key].setChecked(True)
         self._nav.area.ensureWidgetVisible(self.nav[key])
         self.head.setText(self._names[key])
+        self.head_help.set_text(BOSS_HELP if key == "boss" else "")
         if mark:
             QTimer.singleShot(0, self, lambda: self.stack.widget(i).go_to(self.marks[mark]))
 
@@ -603,6 +633,7 @@ class SettingsWindow(QWidget, OnScreen):
         return s
 
     def _general(self, p):
+        core = self.core
         b = self.marks["scope"] = p.box("가릴 화면")
         w = QWidget()
         v = QVBoxLayout(w)
@@ -624,11 +655,23 @@ class SettingsWindow(QWidget, OnScreen):
         b.add(w)
         b = p.box("가리기")
         b.add(Row("제목 표시줄도 가리기", self._switch("cover_titlebar")))
+        self.title_mode, self.title_text = title_choice(TITLE_MODES)
+        self.title_mode.activated.connect(lambda i: core.set_value("title_mask", self.title_mode.itemData(i)))
+        self.title_text.textEdited.connect(lambda t: core.set_value("title_text", t))
+        b.add(Row("작업 표시줄 제목", self.title_mode, note="가린 창의 제목을 작업 표시줄과 Alt+Tab에서 지우거나 바꿔요. "
+                  "창마다 다르게 하려면 메인 화면 목록의 [설정]에서 정하세요.")).add_below(self.title_text)
+        b.add(Row("작업 표시줄 미리보기 가리기", self._switch("preview_mask"),
+                  note="가린 창은 작업 표시줄과 Alt+Tab의 미리보기에 아이콘만 나와요.",
+                  help="‘공유 화면만’일 때와, ‘잠깐 보기’로 보고 있는 창은 미리보기에 내용이 그대로 나와요."))
         b.add(Row("가려도 클릭 가능", self._switch("click_through"), note="새로 추가하는 것부터 적용돼요.",
-                  help="가린 채로 아래 창을 클릭할 수 있어요.\n이미 추가한 것은 메인 화면의 목록에서 하나씩 바꾸세요."))
+                  help="켜짐: 흐리게 가려져 있어도 그 창을 평소처럼 클릭해서 쓸 수 있어요.\n"
+                       "꺼짐: 가린 곳을 클릭해도 반응하지 않아요. 잘못 누르는 걸 막고 싶을 때 끄세요.\n\n"
+                       "이미 추가한 것은 메인 화면의 목록에서 하나씩 바꾸세요."))
         b.add(Row("페이드 효과", self._switch("fade"), note="가림을 풀 때 서서히 사라져요."))
         b.add(Row("가린 곳에 테두리 표시", self._switch("share_border"), note="내 화면에만 보여요."))
         b.add(Row("빼거나 삭제할 때 확인하기", self._switch("confirm_remove")))
+        b.add(Row("최근 이미지 기억하기", self._switch("keep_images"),
+                  note="‘이미지’ 효과에서 고른 이미지를 3개까지 기억해요. 끄면 기록도 지워져요."))
         b = p.box("시작")
         self.sw_auto = Switch(small=True)
         self.sw_auto.toggled.connect(self._set_autostart)
@@ -657,8 +700,11 @@ class SettingsWindow(QWidget, OnScreen):
         self.own_icons = b.add(Row("아이콘", button("파일에서…", on_click=self._pick_icon))).add_below(IconStrip())
         self.own_icons.picked.connect(lambda k: core.set_value("own_icon", k))
         self.r_hide = b.add(Row("캡처·녹화·화면 공유에서 숨기기", self._switch("hide_own_windows")))
-        b.add(Row("알림 표시", self._switch("notices"), note="내 화면에만 보여요."))
-        b.add(Row("가리기 대상에 포함", self._switch("pick_own_windows")))
+        b.add(Row("창가리기 알림", self._switch("notices"),
+                  note="‘이 창을 가렸어요’, ‘회의가 시작돼서 모두 가렸어요’ 같은 안내를 화면 구석에 잠깐 보여 줘요. "
+                       "캡처와 화면 공유에는 안 나와요."))
+        b.add(Row("창가리기 창도 가리기 대상에 포함", self._switch("pick_own_windows"),
+                  note="가릴 창을 고를 때 창가리기 창도 목록에 나와요."))
 
     def _auto(self, p):
         core = self.core
@@ -682,10 +728,14 @@ class SettingsWindow(QWidget, OnScreen):
         self.sw_idle = Switch(small=True)
         self.sw_idle.toggled.connect(lambda on: core.set_value("idle_cover_sec", self._idle_last if on else 0))
         self._idle_last = 60
-        b.add(Row("자리 비움 시 가리기", self.sw_idle, note="마우스·키보드를 쓰지 않으면 가린 곳을 단색으로 바꿔요."))
+        b.add(Row("자리 비움 시 가리기", self.sw_idle, note="마우스와 키보드를 쓰지 않으면 아래 방법으로 가려요. 다시 쓰면 원래대로 돌아와요."))
         self.r_idle = b.add(Row("자리 비움으로 볼 시간", self.idle_n, self.idle_unit, sub=True))
-        b.add(Row("화면 잠금 후에도 계속 가리기", self._switch("idle_after_lock"),
-                  note="잠금을 풀어도 [가림 풀기]를 누를 때까지 단색으로 가려요."))
+        self.r_idle_mode = b.add(self._ways("idle_mode", IDLE_MODES))
+        b = p.box("화면 잠금")
+        b.add(Row("화면 잠금 후에도 가려 두기", self._switch("lock_cover"),
+                  note="깜빡 잊고 가리지 않은 채 자리를 비웠다가 PC가 잠겼을 때(Win+L, 절전) 도움이 돼요. "
+                       "잠금을 풀어도 [가림 풀기]를 누를 때까지 가려 둬요."))
+        self.r_lock_mode = b.add(self._ways("lock_mode", LOCK_MODES))
         b = p.box("항상 가리기")
         r = b.add(Row("항상 가릴 프로그램", button("추가…", on_click=self._add_auto_app),
                       note="창이 열리면 자동으로 가려요."))
@@ -706,11 +756,20 @@ class SettingsWindow(QWidget, OnScreen):
         self.kw_chips = r.add_below(Chips())
         self.kw_chips.removed.connect(lambda v, name: core.take_out("title_keywords", v, name))
 
+    def _ways(self, key, ways):
+        """가리는 방법을 고르는 줄."""
+        cb = self.ways[key] = QComboBox()
+        for k, text in ways.items():
+            cb.addItem(text, k)
+        cb.setAccessibleName("가리는 방법")
+        cb.activated.connect(lambda i: self.core.set_value(key, cb.itemData(i)))
+        return Row("가리는 방법", cb, sub=True)
+
     def _peek(self, p):
         self.peek_note = p.add(label("", "note", wrap=True))        # 공유 화면에서는 어떻게 되는지
         self.peek_note.setContentsMargins(px(4), 0, px(4), px(3))
         b = p.box()
-        self.keys.append(b.add(HotkeyRow(self.core, "reveal_key")))
+        self.keys.append(b.add(HotkeyRow(self.core, "reveal_key", REVEAL_NOTE)))
         b.add(Row("사용 중에는 보기", self._switch("reveal_when_active"),
                   note="가린 창을 쓰는 동안 보이고, 다른 창으로 옮겨 가면 다시 가려요."))
         self.r_type = b.add(Row("입력 중에는 보기", self._switch("reveal_typing")))
@@ -722,9 +781,10 @@ class SettingsWindow(QWidget, OnScreen):
         self.typing.valueChanged.connect(lambda v: self.core.set_value("reveal_typing_sec", round(float(v), 1)))
         self.r_typing = b.add(Row("입력을 멈춘 뒤 다시 가리기까지", self.typing, sub=True))
         b = p.box()
-        b.add(Row("마우스 주변만 보기", self._switch("spot_mouse"), note="글자를 입력하는 곳 주변도 보여요."))
+        b.add(Row("마우스 주변만 보기", self._switch("spot_mouse"), note="가린 채로 마우스가 있는 곳 주변만 보여요."))
         self.spot = {}
-        self.spot_rows = []
+        self.spot_rows = [b.add(Row("글자 입력하는 곳도 보기", self._switch("spot_caret"), sub=True,
+                                    note="키보드로 글을 쓰는 동안, 쓰고 있는 자리 주변도 보여요."))]
         for key, name, lo, hi in (("spot_radius", "범위", 30, 200), ("spot_strength", "선명도", 10, 100)):
             sl = QSlider(Qt.Horizontal)
             sl.setRange(lo, hi)
@@ -749,17 +809,90 @@ class SettingsWindow(QWidget, OnScreen):
         self.keys.append(b.add(HotkeyRow(core, "panic_hotkey", title="단축키")))
         b.add(Row("지금 해 보기", button("실행", on_click=self._try_boss),
                   note="단축키를 한 번 더 누르거나, 마우스를 화면 오른쪽 아래로 옮기면 나오는 [가림 풀기]로 닫아요."))
-        self.boss = p.box("보여 줄 화면").add(BossScreen())
-        self.boss.edited.connect(lambda st: core.set_value("boss_style", st))
         self.boss_box = p.box("모니터")
-        self.boss_map = self.boss_box.add(MonitorMap())
-        self.boss_map.edited.connect(lambda v: core.set_value("boss_monitors", v))
-        hint = label("그림의 모니터를 눌러서 하나씩 바꿀 수 있어요.", "note", wrap=True)
-        hint.setContentsMargins(px(14), 0, px(14), px(12))
-        self.boss_box.add(hint)
+        self.boss_map = self.boss_box.add(boss.MonitorMap())
+        self.boss_map.picked.connect(self._pick_monitor)
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(px(14), 0, px(14), px(12))
+        h.setSpacing(px(12))
+        h.addWidget(label("모니터를 누르면 그 모니터의 화면만 바꿔요. 아래 화면을 모니터로 끌어다 놓아도 돼요.", "note", wrap=True), 1)
+        self.boss_all = button("모든 모니터", on_click=lambda: self._pick_monitor(None))
+        keep = self.boss_all.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)      # 나왔다 들어가도 옆의 글이 움직이지 않게
+        self.boss_all.setSizePolicy(keep)
+        h.addWidget(self.boss_all, 0, Qt.AlignVCenter)
+        self.boss_box.add(w)
+        self.boss_shown = p.box("보여 줄 화면")
+        self.boss = self.boss_shown.add(boss.BossScreen())
+        self.boss.edited.connect(lambda what: self._set_boss(what, self.boss_map.chosen))
+        self._drag = boss.DragScreens(self.boss.gallery, self.boss_map, p)
+        self._drag.dropped.connect(self._drop_boss)
         b = p.box()
         b.add(Row("소리도 끄기", self._switch("boss_mute")))
-        b.add(Row("가려도 클릭 가능", self._switch("boss_click"), note="끄면 마우스와 키보드 입력이 가린 창으로 가지 않아요."))
+        b.add(Row("가려도 클릭 가능", self._switch("boss_click"),
+                  note="켜짐: 화면만 가려요. 클릭과 키보드 입력은 뒤에 있는 창에 그대로 들어가요.\n꺼짐: 클릭과 키보드 입력도 막아요."))
+        self.sw_button = Switch(small=True)
+        self.sw_button.toggled.connect(self._boss_button)
+        self.r_button = b.add(Row("가림 풀기 버튼", self.sw_button))
+
+    def _screens_soon(self, *_):
+        self._screens.start()
+
+    def _screens_changed(self):
+        self.boss_map.forget()
+        self._sync_boss()
+
+    def _pick_monitor(self, no):
+        self.boss_map.chosen = no
+        self._sync_boss()
+
+    def _set_boss(self, what, no):
+        """모니터 no(None = 모두)에 보일 것을 정한다."""
+        new = boss.with_screen(self.cfg, self.boss_map.keys, no, what)
+        if new is None:
+            self.toast.show_text("모니터 하나는 가려야 해요" if no else "가리지 않을 모니터를 먼저 누르세요")
+        else:
+            self.core.set_value("boss_style", new[0])
+            self.core.set_value("boss_monitors", new[1])
+        self._sync_boss()
+
+    def _drop_boss(self, key, no):
+        what = self.boss.make(key)
+        if what is not None:
+            self.boss_map.chosen = no
+            self._set_boss(what, no)
+
+    def _sync_boss(self):
+        m, mons = self.boss_map, self.core.monitors()
+        m.show_monitors(mons, self.core.monitor_keys)
+        now = boss.screens(self.cfg, m.keys)
+        m.show_screens(now)
+        shown = [now[m.chosen]] if m.chosen else list(now.values()) or [self.cfg["boss_style"]]
+        self.boss.show_style(shown[0] if all(x == shown[0] for x in shown) else None)
+        many = len(mons) > 1
+        for w in (self.boss_box, self.boss_box.title):
+            show_if(w, many)
+        self.boss.gallery.offer(boss.OFF, many)
+        show_if(self.boss_all, m.chosen is not None)
+        self.boss_shown.title.setText("보여 줄 화면" + (" · 모니터 %d" % m.chosen if m.chosen else " · 모든 모니터" if many else ""))
+
+    def _boss_button(self, on):
+        hk = self.core.hotkey_value("panic_hotkey")
+        if on or ask(self, "보스 키", "가림 풀기 버튼을 없앨까요?",
+                     "보스 키 화면을 단축키(%s)로만 닫을 수 있어요.\n단축키를 잊으면 %sPC에서 로그아웃해야 풀려요."
+                     % (hk, "시작 메뉴에서 창가리기를 다시 실행하거나, " if shell.start_menu_registered() else ""),
+                     "없애기", icon=QMessageBox.Warning, careful=True)[0]:
+            self.core.set_value("boss_button", on)
+        self._sync_button()
+
+    def _sync_button(self):
+        """단축키로 풀 수 없으면 버튼을 없앨 수 없다."""
+        on, can = self.cfg["boss_button"], bool(self.core.hotkey_value("panic_hotkey")) and self.core.hotkey_ok("panic_hotkey") is not False
+        set_checked(self.sw_button, on or not can)
+        self.r_button.setEnabled(can)
+        self.r_button.set_note("켜짐: 마우스를 화면 오른쪽 아래로 옮기면 버튼이 나와요.\n꺼짐: 버튼 없이 단축키로만 닫아요." if can else
+                               "보스 키 단축키를 정하면 끌 수 있어요.")
 
     def _try_boss(self):
         if confirm_monitor_cover(self, self.core, "보스 키를 실행할까요?", "실행", self.core.hotkey_value("panic_hotkey")):
@@ -768,33 +901,19 @@ class SettingsWindow(QWidget, OnScreen):
     def _keys(self, p):
         b = p.box()
         for key, note in (("hotkey", ""), ("window_hotkey", "한 번 더 누르면 풀려요."),
-                          ("panic_hotkey", "‘보스 키’에서 정한 화면을 바로 띄워요. 한 번 더 누르면 닫혀요."), ("reveal_key", "")):
+                          ("panic_hotkey", "‘보스 키’에서 정한 화면을 바로 띄워요. 한 번 더 누르면 닫혀요."), ("reveal_key", REVEAL_NOTE)):
             self.keys.append(b.add(HotkeyRow(self.core, key, note)))
 
     def _advanced(self, p):
         core = self.core
         b = p.box()
-        b.add(Row("하드웨어 가속 (GPU)", self._switch("use_gpu"), note="더 부드럽게 보여요. 화면이 이상하게 나오면 끄세요."))
+        self.r_gpu = b.add(GpuRow(core, self._switch("use_gpu")))
         self.r_remote = b.add(Row(
             "원격 접속 호환 모드", self._switch("remote_view"),
             note="구글 원격 데스크톱, RustDesk, TeamViewer에서 가림이 안 보이면 켜세요.",
             help="구글(Chrome) 원격 데스크톱, RustDesk, Windows 원격 데스크톱은 접속하면 자동으로 적용돼요.\n"
                  "TeamViewer, AnyDesk는 직접 켜야 해요.\n"
                  "켜 두면 가린 곳의 테두리와 ‘잠깐 보기’로 연 내용이 캡처·녹화·화면 공유에도 보여요."))
-        self.title_mode = QComboBox()
-        for key, text in (("off", "그대로"), ("clear", "지우기"), ("custom", "바꾸기")):
-            self.title_mode.addItem(text, key)
-        self.title_mode.setAccessibleName("작업 표시줄 제목")
-        self.title_mode.activated.connect(lambda i: core.set_value("title_mask", self.title_mode.itemData(i)))
-        r = b.add(Row("작업 표시줄 제목", self.title_mode, note="가린 창의 제목을 작업 표시줄과 Alt+Tab에서 지우거나 바꿔요."))
-        self.title_text = QLineEdit()
-        self.title_text.setPlaceholderText("바꿀 제목")
-        self.title_text.setMaxLength(100)
-        self.title_text.textEdited.connect(lambda t: core.set_value("title_text", t))
-        r.add_below(self.title_text)
-        b.add(Row("작업 표시줄 미리보기 가리기", self._switch("preview_mask"),
-                  note="가린 창은 작업 표시줄과 Alt+Tab의 미리보기에 아이콘만 나와요.",
-                  help="‘공유 화면만’일 때와, ‘잠깐 보기’로 보고 있는 창은 미리보기에 내용이 그대로 나와요."))
         if is_admin():
             b.add(Row("관리자 권한", label("관리자 권한으로 실행 중", "note")))
         else:
@@ -829,10 +948,20 @@ class SettingsWindow(QWidget, OnScreen):
         self.sw_popup = Switch(small=True)
         self.sw_popup.toggled.connect(lambda v: self.core.set_option("update_no_popup", not v))
         self.r_popup = b.add(Row("새 버전 알림", self.sw_popup))
-        p.box().add(Row("오픈 소스 라이선스", button("보기", on_click=self._licenses)))
+        b = p.box()
+        b.add(Row("진단 정보", button("복사", on_click=self._copy_report),
+                  note="문제를 알릴 때 함께 보내 주세요. 창 제목과 프로그램 이름은 들어가지 않아요."))
+        b.add(Row("오픈 소스 라이선스", button("보기", on_click=self._licenses)))
 
     def _draw_logo(self):
         self.logo.setPixmap(icon_pixmap(self._icon, px(48), self.devicePixelRatioF()))
+
+    def _copy_report(self):
+        core, r = self.core, lambda s: s.devicePixelRatio()
+        gpu = "쓸 수 없음" if not core.gpu_usable() else "켜짐" if self.cfg["use_gpu"] else "꺼짐"
+        screens = [(round(s.size().width() * r(s)), round(s.size().height() * r(s)), r(s)) for s in QGuiApplication.screens()]
+        QGuiApplication.clipboard().setText(report.text(self.cfg, screens, core.engine.snapshot_ex(), gpu))
+        self.toast.show_text("복사했어요")
 
     def _licenses(self):
         try:
@@ -866,6 +995,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.r_notify.setEnabled(auto and cfg["notify_cover"])
         self.r_notify.set_note("" if auto else "‘방송·회의 중 자동 가리기’를 켜면 쓸 수 있어요.")
         self._sync_idle()
+        self.r_gpu.refresh()
         self.app_chips.set_items([(exe_name(e), e) for e in cfg["auto_apps"]])
         self.kw_chips.set_items([(k, k) for k in cfg["title_keywords"]])
 
@@ -892,11 +1022,8 @@ class SettingsWindow(QWidget, OnScreen):
         for r in self.spot_rows:
             r.setEnabled(cfg["spot_mouse"])
 
-        self.boss.show_style(cfg["boss_style"])
-        mons = core.monitors()
-        self.boss_map.show_state(mons, core.monitor_keys, cfg["boss_monitors"], cfg["boss_style"])
-        for w in (self.boss_box, self.boss_box.title):
-            w.setVisible(len(mons) > 1)
+        self._sync_boss()
+        self._sync_button()
 
         remote = cfg["hide_own_windows"] and core.remote_now()
         self.r_hide.set_note(("‘원격 접속 호환 모드’가 켜져 있으면" if cfg["remote_view"] else "원격 접속 중에는") + " 숨기지 않아요."
@@ -941,6 +1068,14 @@ class SettingsWindow(QWidget, OnScreen):
         set_quietly(self.idle_n, self.idle_n.setValue, max(1, round(sec / unit)))
         set_checked(self.sw_idle, on)
         self.r_idle.setEnabled(on)
+        self.r_idle_mode.setEnabled(on)
+        self.r_lock_mode.setEnabled(self.cfg["lock_cover"])
+        for key, cb in self.ways.items():
+            self._combo(cb, self.cfg[key])
+        self.r_idle_mode.set_note("꺼 둔 것까지 켜서 정해 둔 효과로 가리고, 돌아오면 다시 꺼요." if self.cfg["idle_mode"] == "all" else
+                                  "꺼 둔 것은 켜지 않아요.")
+        self.r_lock_mode.set_note("꺼 둔 것까지 켜서 정해 둔 효과로 가려요. 목록에 없는 창은 그대로 보여요." if self.cfg["lock_mode"] == "all"
+                                  else "아무것도 가리지 않은 채 잠겼어도 임시로 모두 가려 줘요.")
 
     def _idle_range(self):
         lo, hi = (1, 60) if self.idle_unit.currentData() == 60 else (5, 59)

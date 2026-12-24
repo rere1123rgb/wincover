@@ -223,6 +223,12 @@ struct Tex {
     }
 };
 
+// Windows 10 always draws a yellow border around a captured window.
+static bool can_hide_border() {
+    return winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
+        L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired");
+}
+
 // One of our windows with a composition swapchain on it. Requires g_lock.
 struct Out {
     HWND hwnd = nullptr;
@@ -465,7 +471,7 @@ struct Cover : std::enable_shared_from_this<Cover> {
         const wchar_t* cls = L"Windows.Graphics.Capture.GraphicsCaptureSession";
         if (ApiInformation::IsPropertyPresent(cls, L"IsCursorCaptureEnabled")) ss.IsCursorCaptureEnabled(false);
         bool border_off = false;
-        if (ApiInformation::IsPropertyPresent(cls, L"IsBorderRequired")) {
+        if (can_hide_border()) {
             static std::atomic<bool> asked{false};
             try {
                 // Unpackaged apps are granted borderless access implicitly; ask anyway (no UI).
@@ -586,6 +592,7 @@ __declspec(dllexport) int wcg_init() {
     try {
         ensure_com();
         if (!wgc::GraphicsCaptureSession::IsSupported()) { set_err(L"WGC not supported"); return 0; }
+        if (!can_hide_border()) { set_err(L"capture border cannot be turned off"); return 0; }
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
         D3D_FEATURE_LEVEL fls[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1};
         HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, fls, 3,

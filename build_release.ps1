@@ -14,6 +14,7 @@
 # -ZipUrl    : override the zip address in version.json
 #              (default: same folder as -UpdateUrl + /WinCover-app.zip)
 # -NoZip     : build only; do not make dist\WinCover-app.zip / dist\version.json
+# -Python    : python.exe to build with (default: the one on the PATH)
 #
 # -Repo      : GitHub "owner/name". Sets the update address to
 #              https://github.com/<Repo>/releases/latest/download/version.json
@@ -35,7 +36,8 @@ param(
   [ValidateSet("fix", "behavior", "feature", "first", "none")][string]$Note = "fix",
   [string[]]$Items = @(),
   [string]$ZipUrl = "",
-  [switch]$NoZip
+  [switch]$NoZip,
+  [string]$Python = "python"
 )
 
 $ErrorActionPreference = "Stop"
@@ -277,7 +279,9 @@ try {
   }
   # "cffi" pulls in setuptools, jinja2, pywin32 ... from the installed Python; the app needs none of them.
   $excludes += @("tkinter", "numpy", "PIL.ImageQt", "PIL.ImageTk", "cffi", "setuptools", "pkg_resources",
-                 "unittest", "pydoc", "pdb", "readline", "pyreadline3")
+                 "unittest", "pydoc", "pdb", "readline", "pyreadline3", "PIL._avif", "PIL.AvifImagePlugin")
+  # Updates are downloaded with WinHTTP, so Python's own OpenSSL and network modules stay out.
+  $excludes += @("ssl", "_ssl", "_hashlib", "http", "urllib.request", "ftplib", "xmlrpc", "socketserver", "asyncio", "multiprocessing")
   $pyArgs = @("-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed", "--optimize", "2",
               "--name", $appName, "--distpath", "dist", "--workpath", $buildDir, "--specpath", $buildDir,
               "--paths", ".")
@@ -308,7 +312,7 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=$nums, prodvers=$nums, mask=0x3f, flags
   # licenses of the bundled open-source software (required by the LGPL)
   $pyArgs += @("--add-data", "$(Join-Path $src 'licenses');licenses")
   $pyArgs += $entry
-  & python @pyArgs
+  & $Python @pyArgs
   if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed ($LASTEXITCODE)" }
   if (-not (Test-Path (Join-Path $appDir "$appName.exe"))) { throw "no build output at $appDir" }
 
@@ -334,7 +338,7 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=$nums, prodvers=$nums, mask=0x3f, flags
   # 4) Privacy check on the built folder.
   Write-Output "[3/4] privacy scan..."
   $env:WC_UPDATE_URL = $UpdateUrl
-  & python $helperPy scan $appDir (Join-Path $src $buildDir)
+  & $Python $helperPy scan $appDir (Join-Path $src $buildDir)
   if ($LASTEXITCODE -ne 0) { throw "privacy scan failed: private strings found in the build (see above)" }
 
   # 5) Zip + version.json.
@@ -342,7 +346,7 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=$nums, prodvers=$nums, mask=0x3f, flags
     Write-Output "[4/4] -NoZip: skipped zip and version.json"
   } else {
     Write-Output "[4/4] zip + version.json..."
-    & python $helperPy zip $appDir $zipPath
+    & $Python $helperPy zip $appDir $zipPath
     if ($LASTEXITCODE -ne 0) { throw "zip failed or private strings found in the zip list" }
     $zipSize = (Get-Item $zipPath).Length
     $zipSha = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()

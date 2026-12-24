@@ -19,7 +19,8 @@ def _tile(n, colors, margin):
     t = ImageChops.add(down, down.transpose(Image.TRANSPOSE), scale=2)
     body = Image.composite(Image.new("RGB", (n, n), colors[1]), Image.new("RGB", (n, n), colors[0]), t)
     mask = Image.new("L", (n, n), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([margin, margin, n - margin - 1, n - margin - 1], radius=n * .235, fill=255)
+    box = [int(v) for v in (margin, margin, n - margin - 1, n - margin - 1)]
+    ImageDraw.Draw(mask).rounded_rectangle(box, radius=round(n * .235), fill=255)
     im = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     im.paste(body, (0, 0), mask)
     return im

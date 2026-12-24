@@ -76,6 +76,20 @@ class SettingsFileTest(unittest.TestCase):
         self.assertEqual(presets["e"]["strength"], 33)
         self.assertNotIn("hotkey", presets["e"])
 
+    def test_presets_saved_before(self):
+        """고치지 않은 기본 프리셋은 새것과 같아지고(없어진 것으로 치지 않는다), 고친 것은 그대로다."""
+        name, old = "자리를 자주 비울 때", copy.deepcopy(config.START_PRESETS)
+        for p in old.values():
+            del p["lock_cover"]
+        old[name]["idle_after_lock"] = True
+        self.write(json.dumps({"presets": old, "preset_set": 1, "idle_after_lock": True}))
+        cfg = config.load()
+        self.assertEqual((cfg["presets"], cfg["lock_cover"]), (config.START_PRESETS, False))
+        old[name]["strength"] = 12
+        self.write(json.dumps({"presets": old, "preset_set": 1}))
+        p = config.load()["presets"][name]
+        self.assertEqual((p["strength"], "lock_cover" in p, "idle_after_lock" in p), (12, False, False))
+
     def test_panel_off_state_survives(self):
         self.write(json.dumps({"panels": [{"rect": [0, 0, 9, 9], "enabled": False}, {"rect": [1, 1, 9, 9]}]}))
         self.assertEqual([p.get("enabled", True) for p in config.load()["panels"]], [False, True])
@@ -83,6 +97,7 @@ class SettingsFileTest(unittest.TestCase):
 
 class Eng:
     sharing = panic = False
+    away = ""
 
     def __init__(self):
         self.posts = []
@@ -113,7 +128,7 @@ class CoreTest(unittest.TestCase):
         self.core = gui.Core(self.cfg, Eng(), updater=mock.Mock())
 
     def test_preset_says_that_shortcuts_change(self):
-        self.cfg["presets"] = {"회의": dict(config.make_preset(self.cfg), hotkey="Ctrl+Alt+B", panic_hotkey="",
+        self.cfg["presets"] = {"회의": dict(config.make_preset(self.cfg), hotkey=self.cfg["hotkey"], panic_hotkey="",
                                           reveal_key="", targets=[])}
         self.assertEqual(self.core.preset_diff("회의"), [])
         self.cfg["panic_hotkey"] = "F9"
@@ -194,7 +209,10 @@ class CoreTest(unittest.TestCase):
             c.try_auto_install()
             c._on_engine()
             self.assertEqual((go.call_count, c.auto_pending), (0, True))
-            c.engine.panic = False
+            c.engine.panic, c.engine.away = False, "screen"
+            c._on_engine()
+            self.assertEqual((go.call_count, c.auto_pending), (0, True))
+            c.engine.away = ""
             c._on_engine()
             self.assertEqual((go.call_count, c.auto_pending), (1, False))
 
@@ -252,6 +270,19 @@ class HttpsTest(unittest.TestCase):
         for bad in ("http://github.com/x", "file:///C:/x.zip", "ftp://x/y", "HTTP://127.0.0.2/"):
             with self.assertRaises(ValueError):
                 updater._need_https(bad)
+
+
+class SpotTest(unittest.TestCase):
+    def test_the_place_of_typing_can_be_left_out(self):
+        def info(_tid, p):
+            p._obj.hwndCaret, p._obj.rcCaret = 1, engine.wt.RECT(50, 10, 52, 30)
+            return 1
+        o = engine.Overlay(1, "t")
+        with mock.patch.object(engine.user32, "GetGUIThreadInfo", info), mock.patch.object(engine.user32, "GetWindowThreadProcessId", lambda *_: 5), \
+                mock.patch.object(engine.user32, "ClientToScreen", lambda *_: 1), mock.patch.object(engine.user32, "GetCursorPos", lambda _p: 1):
+            for caret, want in ((True, [(0, 0), (50, 20)]), (False, [(0, 0)])):
+                e = engine.Engine(dict(config.DEFAULTS, spot_mouse=True, spot_caret=caret))
+                self.assertEqual(e._spots(o, (0, 0, 300, 200)), want)
 
 
 if __name__ == "__main__":

@@ -24,8 +24,10 @@ class IconFileTest(unittest.TestCase):
             with Image.open(config.asset_path("assets/" + name)) as ico:
                 self.assertEqual(ico.info["sizes"], {(n, n) for n in (16, 20, 24, 32, 48, 64, 128, 256)})
                 for n, _ in sorted(ico.info["sizes"]):
-                    diff = ImageChops.difference(ico.ico.getimage((n, n)).convert("RGBA"), iconart.draw(n, on))
-                    self.assertIsNone(diff.getbbox(), (name, n))
+                    for back in ("black", "white"):         # 투명한 자리의 색은 Pillow 버전마다 달라서 보이는 색으로 견준다
+                        a, b = (Image.alpha_composite(Image.new("RGBA", (n, n), back), im) for im in
+                                (ico.ico.getimage((n, n)).convert("RGBA"), iconart.draw(n, on)))
+                        self.assertLess(max(hi for _, hi in ImageChops.difference(a, b).getextrema()), 4, (name, n, back))
 
     def test_without_the_files(self):
         ownicons.make_icon.cache_clear()

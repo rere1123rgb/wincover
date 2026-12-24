@@ -232,10 +232,9 @@ class ControlTest(Case):
             self.assertEqual(self.cfg["ui_scale"], 100)
 
     def test_other_windows_say_the_new_value(self):
-        s = self.settings()
+        s = self.settings("auto")
         s.activateWindow()
-        edit = s.findChild(QLineEdit)
-        QTest.keyClick(edit, Qt.Key_Plus, Qt.ControlModifier)
+        QTest.keyClick(s.kw, Qt.Key_Plus, Qt.ControlModifier)
         self.assertEqual(self.now()[:2], (110, 110))
         self.assertTrue(s.toast.isVisible())
         self.assertIn("110%", s.toast.text.text())

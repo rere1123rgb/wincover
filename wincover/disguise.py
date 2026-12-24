@@ -23,7 +23,7 @@ SPARE = "window"            # 복사해 둔 아이콘이 없어졌을 때. 본�
 PLAIN = re.compile("(설정|프리셋)( .*)?|간단 설정|업데이트|종료|삭제|이름 바꾸기|목록에서 빼기|실행 중인 프로그램|색 선택|글자 색|실험실")
 
 _cfg = config.DEFAULTS
-_filter = _later = None
+_filter = _later = _told = None       # _told = 작업 표시줄에 알려 준 이름(적는 동안에는 바꾸지 않는다)
 _saved = set()
 
 
@@ -154,7 +154,8 @@ def _taskbar(win, on):
     spec = []
     if on:
         exe, args, _ = shell.target()
-        spec = [shell.TASKBAR_IDS[1], ('"%s" %s' % (exe, args)).strip(), (icon_file() or shell.icon_path(exe)) + ",0", label()]
+        told = _told or label()
+        spec = [shell.taskbar_id(told, icon_file()), ('"%s" %s' % (exe, args)).strip(), (icon_file() or shell.icon_path(exe)) + ",0", told]
     if spec != (win.property("wcTaskbar") or []) and QGuiApplication.platformName() == "windows":
         win.setProperty("wcTaskbar", spec)
         try:
@@ -213,11 +214,21 @@ def setup(cfg):
     apply()
 
 
+def _settle():
+    """이름을 다 적었다: 작업 표시줄과 시작 메뉴에도 그 이름으로."""
+    global _told
+    _told = label()
+    for w in QApplication.topLevelWidgets():
+        dress(w)
+    shell.show_as(label(), icon_file())
+
+
 def follow_start_menu():
     """시작 메뉴의 바로 가기도 따라가게 한다. 사용자의 시작 메뉴를 고치므로 진짜로 켰을 때만 부른다."""
-    global _later
+    global _later, _told
+    _told = label()
     _later = QTimer(singleShot=True, interval=1000)     # 이름을 적는 동안에는 기다린다
-    _later.timeout.connect(lambda: shell.show_as(label(), icon_file()))
+    _later.timeout.connect(_settle)
     shell.show_as(label(), icon_file(), now=False)
     try:
         for f in os.listdir(FOLDER):        # 전에 골랐던 아이콘

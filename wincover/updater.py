@@ -1,33 +1,28 @@
 # -*- coding: utf-8 -*-
-"""자체 업데이트(표준 라이브러리만 사용, Qt 없음).
+"""자체 업데이트(Qt 없음).
 
 흐름: check() -> download() -> launch_installer() 하고 호출한 쪽이 곧바로 앱을 끝낸다(그다음은 installer.py).
 모든 호출은 막힌다(blocking). GUI 는 작업 스레드에서 부른다.
 """
 import errno
 import hashlib
-import http.client
 import json
 import os
-import ssl
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from typing import List, Optional
 
 from . import version as _version
 from . import config as _config
-from . import installer
+from . import installer, winhttp
 
 MAX_ITEMS, MAX_TEXT = 10, 200
 CERT_FAIL_REASON = "보안 인증서를 확인하지 못했어요"
 DISK_FULL = "디스크 공간이 부족해요"
-USER_AGENT = "WinCover-updater"
 HTTP_TIMEOUT = 20
 ZIP_NAME = "WinCover-app.zip"
 
@@ -129,36 +124,15 @@ def _need_https(url):
 
 
 def _is_cert_error(e):
-    if isinstance(e, ssl.SSLCertVerificationError):
-        return True
-    if isinstance(e, urllib.error.URLError):
-        r = e.reason
-        return isinstance(r, ssl.SSLCertVerificationError) or \
-            (isinstance(r, ssl.SSLError) and "CERTIFICATE" in str(r).upper())
-    return False
-
-
-def prime_windows_roots(url):
-    """Windows curl.exe(schannel)로 한 번 접속해 모자란 최상위 인증서를 Windows 가 받아 오게 한다."""
-    root = os.environ.get("SystemRoot", r"C:\Windows")
-    curl = os.path.join(root, "System32", "curl.exe")
-    if not os.path.isfile(curl):
-        return
-    try:
-        subprocess.run([curl, "-s", "-I", "--max-time", "15", url],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        pass
+    return getattr(e, "code", 0) == winhttp.SECURE_FAILURE
 
 
 class Updater:
-    def __init__(self, build=None, url=None, work_dir=None, stall_timeout=60.0, io_timeout=10.0, prime_roots=None):
+    def __init__(self, build=None, url=None, work_dir=None, stall_timeout=60.0, io_timeout=10.0):
         self.build = _version.BUILD if build is None else build
         self.url = _version.UPDATE_URL if url is None else url
         self.work_dir = work_dir or _config.UPDATE_DIR
         self.stall_timeout, self.io_timeout = stall_timeout, io_timeout
-        self._prime_roots = prime_roots or prime_windows_roots
 
     @property
     def frozen(self):
@@ -180,51 +154,35 @@ class Updater:
     # ---- 접속 ----
     def _open(self, url, timeout, start=0):
         _need_https(url)
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        if start:
-            req.add_header("Range", "bytes=%d-" % start)
-        res = urllib.request.urlopen(req, timeout=timeout)
+        res = winhttp.Response(url, timeout, start)
         try:
-            _need_https(res.geturl())       # 다른 주소로 넘겨졌을 때도
+            _need_https(res.url)        # 다른 주소로 넘겨졌을 때도
         except ValueError:
             res.close()
             raise
         return res
-
-    def _cert_retry(self, url, f):
-        try:
-            return f()
-        except (urllib.error.URLError, ssl.SSLError) as e:
-            if not _is_cert_error(e):
-                raise
-            self.note("인증서 확인 실패: %s -> Windows 인증서 받아 오기 후 다시" % e)
-            self._prime_roots(url)
-            try:
-                return f()
-            except (urllib.error.URLError, ssl.SSLError) as e2:
-                if _is_cert_error(e2):
-                    self.note("다시 해도 인증서 확인 실패: %s" % e2)
-                    raise _CertFail() from e2
-                raise
 
     # ---- 확인 ----
     def check(self):
         if not self.enabled:
             return CheckResult("disabled")
         try:
-            return self._cert_retry(self.url, self._check_once)
-        except _CertFail:
-            return CheckResult("failed", None, CERT_FAIL_REASON)
+            return self._check_once()
         except Exception as e:  # 인터넷 없음 등: 조용히 failed
             self.note("새 판 확인 실패: %r" % (e,))
-            return CheckResult("failed")
+            return CheckResult("failed", None, CERT_FAIL_REASON if _is_cert_error(e) else None)
 
     def _check_once(self):
         with self._open(self.url, HTTP_TIMEOUT) as res:
             if res.status != 200:
                 return CheckResult("failed")
-            text = res.read(1024 * 1024).decode("utf-8-sig", errors="replace")
-        m = parse_manifest(text)
+            text = b""
+            while len(text) < 1024 * 1024:
+                chunk = res.read(64 * 1024)
+                if not chunk:
+                    break
+                text += chunk
+        m = parse_manifest(text.decode("utf-8-sig", errors="replace"))
         if m is None:
             return CheckResult("failed")
         return CheckResult("available" if m.is_newer_than(self.build) else "none", m)
@@ -243,15 +201,11 @@ class Updater:
         except OSError:
             pass
         try:
-            return self._cert_retry(
-                pkg.url, lambda: self._download_once(pkg, dest, on_progress, cancelled))
-        except _CertFail:
-            raise UpdateError(CERT_FAIL_REASON)
-        except (UpdateError, UpdateCancelled):
-            raise
-        except (OSError, http.client.HTTPException) as e:
+            return self._download_once(pkg, dest, on_progress, cancelled)
+        except OSError as e:
             self.note("받기 실패: %r" % (e,))
-            raise UpdateError(DISK_FULL if getattr(e, "errno", 0) == errno.ENOSPC else "인터넷에 연결하지 못했어요")
+            raise UpdateError(CERT_FAIL_REASON if _is_cert_error(e) else DISK_FULL if e.errno == errno.ENOSPC
+                              else "인터넷에 연결하지 못했어요")
 
     def _download_once(self, pkg, dest, on_progress, cancelled):
         """끊기거나 멈추면 받은 데부터 이어 받는다. stall_timeout 동안 하나도 못 받으면 그만둔다."""
@@ -265,14 +219,14 @@ class Updater:
                     try:
                         if res is None:
                             res = self._open(pkg.url, self.io_timeout, got)
+                            if res.status not in (200, 206):
+                                raise UpdateError("파일을 받지 못했어요 (%d)" % res.status)
                             if got and res.status != 206:       # 이어 보내 주지 않는 서버면 처음부터
                                 out.seek(0)
                                 out.truncate()
                                 got = 0
                         chunk = res.read(64 * 1024)
-                    except urllib.error.HTTPError as e:
-                        raise UpdateError("파일을 받지 못했어요 (%d)" % e.code)
-                    except (OSError, http.client.HTTPException) as e:
+                    except OSError as e:
                         if last is None:
                             raise
                         if res is not None:
@@ -286,7 +240,7 @@ class Updater:
                         continue
                     if res is not None:
                         res.close()
-                        if res.length == 0:         # 서버가 가진 것은 이게 전부다
+                        if res.left == 0:           # 서버가 가진 것은 이게 전부다
                             break
                         res = None
                     if last is None or time.monotonic() - last > self.stall_timeout:
@@ -346,8 +300,3 @@ class Updater:
         if os.path.isdir(stage) and not installer.busy(self.work_dir):
             installer.drop(stage)
             installer.drop(os.path.join(self.work_dir, ZIP_NAME))
-
-
-class _CertFail(Exception):
-    pass
-

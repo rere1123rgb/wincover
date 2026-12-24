@@ -1,2 +1,2 @@
-PySide6-Essentials>=6.7
+PySide6-Essentials>=6.7,<6.13    # 6.12 is the last one for Windows 10
 Pillow>=10

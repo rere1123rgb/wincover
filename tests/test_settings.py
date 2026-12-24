@@ -10,9 +10,10 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import sandbox  # noqa: E402,F401
+from PySide6.QtGui import QColor                                    # noqa: E402
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon         # noqa: E402
 
-from wincover import config, gui                                    # noqa: E402
+from wincover import config, gui, widgets                           # noqa: E402
 from test_undo import FakeEngine, panel                             # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -75,6 +76,46 @@ class FileTest(unittest.TestCase):
             config.DEFAULTS, image=r"\\server\x.png", decoy_image="//server/y.png",
             panels=[{"rect": [5, 6, 70, 80], "style": style}], presets={"a": {"image": r"\\server\x.png"}})}))
         self.assertNotIn("server", json.dumps(config.import_settings(self.path)))
+
+
+class KeptTest(unittest.TestCase):
+    """화면에서 바꾼 것은 곧 파일에 적혀서, 껐다 켜도 그대로다."""
+    def start(self):
+        core = gui.Core(config.load(), FakeEngine(), updater=mock.Mock())
+        win = gui.MainWindow(core)
+        self.addCleanup(win.close)
+        return core, win
+
+    def test_effects_come_back(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = mock.patch.object(config, "CFG_PATH", os.path.join(d.name, "settings.json"))
+        p.start()
+        self.addCleanup(p.stop)
+        pics = [widgets.decoy_picture(k) for k in ("lock", "broken")]
+        core, win = self.start()
+        bar = win.effect
+        bar.strength.slider.setValue(23)
+        bar.tiles["mosaic"].click()
+        bar.strength.slider.setValue(81)
+        bar.tiles["image"].click()
+        for path in pics:
+            bar._emit("image", path)
+        bar.tiles["decoy"].click()
+        bar._emit("decoy_image", "mail")
+        bar.tiles["solid"].click()
+        with mock.patch.object(widgets.QColorDialog, "getColor", return_value=QColor("#336699")):
+            bar.btn_color.click()
+        self.assertTrue(core._save_t.isActive() and core._save_t.interval() <= 1000)
+        core._save_t.timeout.emit()                     # 0.5초 뒤에 저절로 적는 것
+        core, win = self.start()                        # 다시 켰다
+        c, bar = core.cfg, win.effect
+        self.assertEqual((c["cover_mode"], c["color"], c["image"], c["decoy_image"]), ("solid", "#336699", pics[1], "mail"))
+        for mode, strength in (("blur", 23), ("mosaic", 81), ("blur", 23)):
+            bar.tiles[mode].click()
+            self.assertEqual((core.cfg["strength"], bar.strength.value()), (strength, strength), mode)
+        bar.tiles["image"].click()
+        self.assertEqual([t.path for t in bar.recent.thumbs], pics[:1])
 
 
 class CoreCase(unittest.TestCase):

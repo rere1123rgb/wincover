@@ -11,7 +11,7 @@ from PySide6.QtCore import QEvent, QObject, Qt                      # noqa: E402
 from PySide6.QtTest import QTest                                    # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QPushButton, QScrollArea, QWidget   # noqa: E402
 
-from wincover import config, gui, settings_window, theme, updater, widgets      # noqa: E402
+from wincover import config, decoys, gui, settings_window, theme, updater, widgets      # noqa: E402
 from wincover.lab import LabWindow                                  # noqa: E402
 from wincover.widgets import RegionDialog, StyleDialog              # noqa: E402
 from wincover.wizard import Wizard                                  # noqa: E402
@@ -45,6 +45,84 @@ class WindowsTest(unittest.TestCase):
         s = self.win._settings
         self.addCleanup(s.close)
         return s
+
+    def picker(self, n=6, **listed):
+        """창 n 개가 떠 있는 창 고르기. listed = {w번호: 켜져 있는가} 는 이미 목록에 있는 것."""
+        for name, on in listed.items():
+            self.eng.rows[int(name[1:])] = window(int(name[1:]), name, enabled=on)
+        wins = [(i, "창 %d - %s (a.exe)" % (i, "메모" if i % 2 else "표")) for i in range(1, n + 1)]
+        with mock.patch.object(gui.eng, "list_windows", lambda: wins), \
+                mock.patch.object(gui.eng, "window_exe", lambda h: ("C:/a.exe", "a.exe")), \
+                mock.patch.object(gui.eng, "window_thumbnail", lambda *a: None), \
+                mock.patch.object(self.eng, "title_of", lambda h: wins[h - 1][1], create=True):
+            d = gui.PickerDialog(self.core, self.win)
+        self.addCleanup(d.close)
+        d.show()
+        return d, lambda: [h for h, c in d.cards.items() if c.selected]
+
+    @staticmethod
+    def click(card, *mods):
+        QTest.mouseClick(card, Qt.LeftButton, mods[0] if mods else Qt.NoModifier)
+
+    def test_pick_a_range_with_shift(self):
+        d, sel = self.picker(8)
+        self.click(d.cards[2])
+        self.click(d.cards[5], Qt.ShiftModifier)
+        self.assertEqual((sel(), d.ok.text()), ([2, 3, 4, 5], "4개 가리기"))
+        self.click(d.cards[1], Qt.ShiftModifier)            # 거꾸로도. 처음 누른 창에서부터
+        self.assertEqual(sel(), [1, 2, 3, 4, 5])
+        self.click(d.cards[4])                              # 푼 것에서부터면 그 사이도 푼다
+        self.click(d.cards[2], Qt.ShiftModifier)
+        self.assertEqual(sel(), [1, 5])
+        d.cards[8].setFocus()
+        QTest.keyClick(d.cards[8], Qt.Key_Space)
+        QTest.keyClick(d.cards[6], Qt.Key_Space, Qt.ShiftModifier)
+        self.assertEqual(sel(), [1, 5, 6, 7, 8])
+
+    def test_a_range_is_what_is_seen(self):
+        d, sel = self.picker(8, w4=True, w5=False)
+        self.click(d.cards[1])
+        d.search.setText("메모")                             # 홀수만 보인다
+        self.click(d.cards[7], Qt.ShiftModifier)
+        self.assertEqual(sel(), [1, 3, 5, 7])
+        d.search.clear()
+        self.click(d.cards[1])                              # 1 은 풀렸다
+        self.click(d.cards[2])
+        self.click(d.cards[6], Qt.ShiftModifier)
+        self.assertEqual(sel(), [2, 3, 5, 6, 7])            # 이미 가리는 중인 4 는 건너뛴다
+        self.assertEqual([d.cards[i].badge.text() for i in (4, 5)], ["가리는 중", "목록에 있음"])
+
+    def test_pick_all(self):
+        d, sel = self.picker(6, w2=True)
+        self.assertEqual((d.btn_all.isEnabled(), d.btn_none.isEnabled(), d.ok.isEnabled()), (True, False, False))
+        d.btn_all.click()
+        self.assertEqual((sel(), d.btn_all.isEnabled(), d.btn_none.isEnabled()), ([1, 3, 4, 5, 6], False, True))
+        d.search.setText("메모")
+        d.btn_none.click()                                  # 안 보이는 것까지
+        self.assertEqual((sel(), d.btn_none.isEnabled()), ([], False))
+        d.btn_all.click()                                   # 보이는 것만
+        self.assertEqual(sel(), [1, 3, 5])
+        d.search.clear()
+        d.cards[1].setFocus()
+        QTest.keyClick(d.cards[1], Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(sel(), [1, 3, 4, 5, 6])
+        d.confirm()
+        self.assertEqual(sorted(p[1] for p in self.eng.posts if p[0] == "add"), [1, 3, 4, 5, 6])
+
+    def test_a_pc_that_cannot_draw_with_the_gpu(self):
+        s = self.settings("advanced")
+        self.assertTrue(s.r_gpu.isEnabled())
+        self.eng.gpu_available, self.eng.ready = False, mock.Mock(is_set=lambda: False)     # 아직 확인하는 중
+        s.refresh()
+        self.assertTrue(s.r_gpu.isEnabled())
+        self.eng.ready = mock.Mock(is_set=lambda: True)
+        s.refresh()
+        self.assertFalse(s.r_gpu.isEnabled())
+        self.assertIn("쓸 수 없어요", s.r_gpu.note.text())
+        w = Wizard(self.core)
+        self.assertFalse(w.r_gpu.isEnabled())
+        s._copy_report()
+        self.assertIn("하드웨어 가속 쓸 수 없음", app.clipboard().text())
 
     def test_no_part_of_a_window_shows_up_alone(self):
         """창의 부품이 어디에도 안 들어간 채로 보이면 작은 창이 번쩍인다."""
@@ -195,6 +273,122 @@ class WindowsTest(unittest.TestCase):
         self.core.set_value("cover_mode", "solid")
         self.assertTrue(self.win.effect.tiles["solid"].isChecked())
 
+    def test_own_settings_are_marked(self):
+        """개별 설정이 걸린 항목은 효과 이름까지 표시하고, 공통 효과 아래에 몇 개가 안 바뀌는지 알린다. 좁으면 짧은 말로."""
+        self.eng.rows.update({7: window(7, "아주 긴 제목을 가진 창 하나"), 8: window(8, "메모")})
+        self.core.changed.emit()
+        self.assertTrue(self.win.own_note.isHidden())
+        self.eng.rows[7]["style"] = {"cover_mode": "solid"}
+        self.core.changed.emit()
+        row = self.win._rows[7]
+        self.win.show()
+        self.win.resize(900, 700)
+        app.processEvents()
+        self.assertEqual((row.tag_own.text(), self.win._rows[8].tag_own.isHidden()), ("개별 설정 적용 중 · 단색", True))
+        self.assertFalse(self.win.own_note.isHidden())
+        self.assertIn("1개", self.win.own_note.text())
+        self.win.resize(self.win.minimumWidth(), 700)
+        app.processEvents()
+        self.assertEqual(row.tag_own.text(), "개별 설정")
+        self.assertGreaterEqual(row.tag_own.width(), row.tag_own.sizeHint().width())
+
+    def test_own_settings_do_not_follow_the_common_effect(self):
+        self.eng.rows[7] = window(7, "메모")
+        self.cfg.update(strength=33, gray=True)
+        d = StyleDialog(self.core, 7, self.win)
+        self.addCleanup(d.close)
+        d.sw_own.click()
+        d.editor.edited.emit("cover_mode", "mosaic")
+        self.core.set_value("strength", 90)
+        st = self.eng.rows[7]["style"]
+        self.assertEqual((st["cover_mode"], st["strength"], st["gray"], set(st)), ("mosaic", 33, True, set(config.STYLE_KEYS)))
+        d.sw_own.click()
+        self.assertIsNone(self.eng.rows[7]["style"])
+
+    def test_title_of_one_window(self):
+        """작업 표시줄 제목을 창 하나만 따로. 취소하면 되돌아가고, 확인하면 되돌리기로 돌아온다."""
+        self.eng.rows[7] = window(7, "메모", own_title=None)
+        self.cfg["title_mask"] = "clear"
+        d = StyleDialog(self.core, 7, self.win)
+        self.assertEqual((d.title_cb.currentData(), d.title_cb.currentText(), d.title_ed.isEnabled()), ("", "설정대로 (지우기)", False))
+        d.title_cb.setCurrentIndex(d.title_cb.findData("custom"))
+        d.title_cb.activated.emit(d.title_cb.currentIndex())
+        self.assertTrue(d.title_ed.isEnabled())
+        d.title_ed.setText("보고서")
+        d.title_ed.textEdited.emit("보고서")
+        self.assertEqual(self.eng.rows[7]["own_title"], {"mode": "custom", "text": "보고서"})
+        self.assertEqual(config._title_ok(self.eng.rows[7]["own_title"]), self.eng.rows[7]["own_title"])
+        d.reject()
+        self.assertIsNone(self.eng.rows[7]["own_title"])
+
+    def test_strength_is_kept_for_each_effect(self):
+        c = self.core
+        c.set_value("strength", 20)
+        c.set_value("cover_mode", "mosaic")
+        self.assertEqual(self.cfg["strength"], 20)          # 처음 쓰는 효과는 지금 강도에서 시작한다
+        c.set_value("strength", 75)
+        c.set_value("cover_mode", "solid")
+        c.set_value("cover_mode", "blur")
+        self.assertEqual(self.cfg["strength"], 20)
+        c.set_value("cover_mode", "mosaic")
+        self.assertEqual(self.cfg["strength"], 75)
+        d = StyleDialog(self.core, None, self.win)          # 창에서 바꿨다가 취소하면 기억한 것까지 그대로
+        d.editor.bar.tiles["blur"].click()
+        d.editor.edited.emit("strength", 99)
+        d.reject()
+        self.assertEqual((self.cfg["cover_mode"], self.cfg["strength"], self.cfg["mode_strength"]["blur"]), ("mosaic", 75, 20))
+        self.assertEqual(config.fit("mode_strength", {"blur": 20.0, "near": 300, "solid": 5, "x": 1, "mosaic": "a"}), {"blur": 20, "near": 100})
+
+    def test_recent_images(self):
+        """이미지 효과에서 고른 그림을 셋까지 다시 고를 수 있고, 하나씩 지우거나 아예 기억하지 않게 할 수 있다."""
+        pics = [widgets.decoy_picture(k) for k in ("lock", "broken", "colorbar", "boot", "update")]
+        self.core.set_value("cover_mode", "image")
+        for p in pics:
+            self.core.set_value("image", p)
+        shown = lambda: [t.path for t in self.win.effect.recent.thumbs]             # noqa: E731
+        self.assertEqual(shown(), [pics[3], pics[2], pics[1]])
+        self.win.effect.recent.thumbs[1].click()
+        self.assertEqual((self.cfg["image"], shown()), (pics[2], [pics[4], pics[3], pics[1]]))
+        QTest.keyClick(self.win.effect.recent.thumbs[0], Qt.Key_Delete)
+        self.assertEqual((shown(), self.cfg["image"]), ([pics[3], pics[1]], pics[2]))
+        self.cfg["recent_images"].append("C:/없는/그림.png")
+        self.core.changed.emit()
+        self.assertEqual(shown(), [pics[3], pics[1]])       # 없어진 파일은 보이지 않는다
+        self.settings().sw["keep_images"].click()
+        self.assertEqual((shown(), self.cfg["recent_images"], self.cfg["keep_images"], self.cfg["image"]), ([], [], False, pics[2]))
+        self.core.set_value("image", pics[0])
+        self.assertEqual(self.cfg["recent_images"], [])
+        self.assertIn("recent_images", config.LOCAL_KEYS)   # 이 PC의 파일 경로라 내보내지 않는다
+
+    def test_windows_keep_their_size(self):
+        """효과를 바꾸거나 쪽을 넘겨도 창이 커졌다 작아졌다 하지 않는다."""
+        self.eng.rows[7] = window(7, "메모")
+        for tid in (None, 7):
+            d = StyleDialog(self.core, tid, self.win)
+            d.show()
+            for _ in range(4):
+                app.processEvents()
+            size = QWidget.size(d)
+            for key in list(d.editor.bar.tiles) + ["solid"]:
+                d.editor.bar.tiles[key].click()
+                app.processEvents()
+                self.assertEqual(QWidget.size(d), size, key)
+            d.editor.text.setText("자리 비움")
+            d.editor.text.textEdited.emit("자리 비움")
+            app.processEvents()
+            self.assertEqual(QWidget.size(d), size)
+            d.reject()
+        w = Wizard(self.core, self.win, first_run=True)
+        self.addCleanup(w.close)
+        w.show()
+        size = w.size()
+        for key in ("share", "near", "both"):
+            w.cards[key].click()
+            w._next()
+            app.processEvents()
+            self.assertEqual(w.size(), size, key)
+            w._go(0)
+
     def test_decoy_gallery(self):
         cur = {"decoy_image": r"D:\old\assets\decoys\chrome.png", "decoy_name": "내 문서"}
         d = widgets.DecoyPickerDialog(cur, self.win)
@@ -232,11 +426,16 @@ class WindowsTest(unittest.TestCase):
         d.activateWindow()
         app.processEvents()
         g, opened = d.gallery, []
+        self.assertEqual([k for k, t in g.tiles.items() if t.isVisible()], [k for k, _name in decoys.GROUPS[0][1]])
         g.tiles["excel"].setFocus()
         with mock.patch.object(widgets.ProgramPickerDialog, "exec", lambda _s: opened.append("program")), \
                 mock.patch.object(widgets.QFileDialog, "getOpenFileName", lambda *_a: (opened.append("file"), ("", ""))[1]):
-            for key, name in ((Qt.Key_Down, "vscode"), (Qt.Key_Right, "update"), (Qt.Key_Right, "program"),
-                              (Qt.Key_Right, "file"), (Qt.Key_Right, "file"), (Qt.Key_Left, "program"), (Qt.Key_Up, "notepad")):
+            for key, name in ((Qt.Key_Down, "notepad"), (Qt.Key_Up, "excel"), (Qt.Key_Right, "word"), (Qt.Key_Right, "powerpoint")):
+                QTest.keyClick(app.focusWidget(), key)
+                self.assertEqual((app.focusWidget(), g.key, opened), (g.tiles[name], "excel", []), name)
+            g.tabs[-1].click()
+            g.tiles["program"].setFocus()
+            for key, name in ((Qt.Key_Right, "file"), (Qt.Key_Right, "file"), (Qt.Key_Left, "program")):
                 QTest.keyClick(app.focusWidget(), key)
                 self.assertEqual((app.focusWidget(), g.key, opened), (g.tiles[name], "excel", []), name)
             for name in ("program", "file"):
@@ -245,6 +444,7 @@ class WindowsTest(unittest.TestCase):
                     QTest.keyClick(g.tiles[name], key)
                 self.assertEqual((opened, g.key, d.isVisible()), ([name] * 3, "excel", True))
                 opened.clear()
+        g.tabs[0].click()
         g.tiles["word"].setFocus()
         QTest.keyClick(g.tiles["word"], Qt.Key_Return)      # 엔터로 고르고, 한 번 더 치면 [선택]
         self.assertEqual((g.key, d.chosen), ("word", None))
@@ -316,7 +516,7 @@ class WindowsTest(unittest.TestCase):
     def test_switches_change_only_their_setting(self):
         s = self.settings()
         self.assertFalse(s.sw["notify_only_sharing"].isEnabled())
-        for key in ("share_auto", "notify_cover"):          # 이 둘을 켜야 '방송·회의 중에만'을 누를 수 있다
+        for key in ("share_auto", "notify_cover", "spot_mouse"):        # 켜야 그 아래 것을 누를 수 있다
             self.core.set_option(key, True)
         for key, sw in s.sw.items():
             before = copy.deepcopy(self.cfg)
