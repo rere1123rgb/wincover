@@ -153,6 +153,8 @@ user32.GetAncestor.restype = wt.HWND
 user32.GetForegroundWindow.restype = wt.HWND
 user32.WindowFromPoint.argtypes = [wt.POINT]
 user32.WindowFromPoint.restype = wt.HWND
+user32.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+user32.FindWindowExW.restype = wt.HWND
 user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
 user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
@@ -247,12 +249,20 @@ def _band(hwnd):
 
 def _own_helper(hwnd):
     """우리 가림막·강조·클릭 막이 같은 엔진 창인가(이것들은 절대 대상이 아니다)."""
-    buf = ctypes.create_unicode_buffer(64)
-    user32.GetClassNameW(hwnd, buf, 64)
-    return buf.value == "WinCoverOverlay"
+    return class_name(hwnd) == "WinCoverOverlay"
 DUMP_DIR = os.environ.get("WINCOVER_DUMP")   # 시험용: 가림막에 그린 그림을 png 로 남김
 
 FAST_MS = 33      # 화면이 바뀌는 동안(약 30fps)
+GUARD_SEC = 0.4   # 작업 표시줄에서 마우스가 떠난 뒤에도 미리보기가 남아 있을 수 있는 동안
+GUARD_NEAR = 90   # 마우스가 작업 표시줄에 이만큼(96 DPI 기준 픽셀) 다가오면 미리 준비한다
+GUARD_REST = 3.0  # 작업 표시줄 위라도 이만큼 가만히 있고 미리보기가 없으면 그만둔다(GPU 를 못 쓰는 PC)
+MIRROR_WAIT = 0.25  # Mirror 의 첫 그림을 이만큼 기다린다
+PLAIN = {"cover_mode": "blur", "strength": 0, "gray": False}     # 아무 효과도 없이 그대로
+TASKBARS = ("Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+# 작업 표시줄 미리보기, Alt+Tab, 작업 보기, 화면 나누기에서 창 고르기(Windows 판마다 다르다)
+SHELL_VIEWS = ("TaskListThumbnailWnd", "XamlExplorerHostIslandWindow", "Xaml_WindowedPopupClass", "MultitaskingViewFrame",
+               "TaskSwitcherWnd", "TaskSwitcherOverlayWnd", "Windows.UI.Core.CoreWindow")
+GUARD_TIMER = 3
 SOON_MS = 10      # 막 나타나거나 크기가 바뀐 가림막의 그림
 SPOT_MS = 15      # 마우스 주변을 따라 여는 동안(GPU 로 그려 가볍다). 16 이면 타이머가 31ms 로 밀린다
 SLOW_MS = 100     # 1초 넘게 그대로면 이만큼 쉬엄쉬엄 확인
@@ -319,6 +329,12 @@ def is_cloaked(hwnd):
     v = ctypes.c_int(0)
     dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(v), 4)
     return v.value != 0
+
+
+def class_name(hwnd):
+    buf = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(hwnd, buf, 64)
+    return buf.value
 
 
 def frame_rect(hwnd):
@@ -1315,6 +1331,8 @@ class Overlay:
         self.hook = None
         self.last = None
         self.parked = None        # 대상 창이 최소화되어 있는 동안의 자리
+        self.home = None          # 마지막으로 덮은 (자리, 그때의 창 테두리)
+        self.home_t = 0.0         # 복원하는 창의 자리를 미리 덮은 때
         self.big = None
         self.cap = None
         self.base = None          # 단색·이미지·위장 화면 그림(마우스 주변을 섞기 전)과 그 키
@@ -1331,6 +1349,7 @@ class Overlay:
         self.open = False         # 아래 모습을 나에게만 보여 주는 중인가(공유 화면에서는 계속 가려져 있다): 잠깐 보기, '공유 화면만'
         self.peek = None          # 그것을 보여 주는 창(Peek)
         self.lens = None          # 마우스 주변을 나에게만 보여 주는 창(Lens)
+        self.mirror = None        # 미리보기가 보일 수 있는 동안 peek 을 대신하는 창(Mirror)
         self.rest = 0.0           # 이 시각(monotonic) 전에는 다시 그리지 않음(나에게 안 보이는 동안 쉬엄쉬엄)
         self.full_monitor = False  # 모니터 전체를 덮는 가림([가림 풀기] 버튼이 붙음)
         self.monitor_dev = None    # full_monitor 가 덮는 화면 장치(해상도·배치가 바뀌면 따라간다)
@@ -1341,6 +1360,7 @@ class Overlay:
         self.alpha = 1.0          # 서서히 전환용 현재 불투명 비율(0~1)
         self.fading_out = False
         self.faded = 0.0          # 마지막으로 옅게 한 때
+        self.thin = False         # 올려 둔 그림이 옅어진 것인가
         self.orig_title = None    # 제목 바꾸기 전 원래 제목
         self.click = None         # 창 가림막의 클릭 통과(None = 설정의 기본값을 따름)
         self.in_use = None        # 쓰는 동안에는 보이기(None = 설정의 '사용 중에는 보기'를 따름)
@@ -1395,6 +1415,22 @@ class Peek:
         self.alpha = 1.0
         self.wins = []            # 비추는 창들(맨 아래부터)
         self.thumbs = []          # [창, 미리보기 핸들, 지금 놓은 (자리, 불투명도)]
+
+
+class Mirror:
+    """Peek 대신 내용을 보여 주는 창. 작업 표시줄이나 Alt+Tab 의 미리보기에 아이콘만 나오게 해 둔 동안에는 같은 그림을 쓰는
+    Peek 에도 아이콘이 나온다. gpu 면 wcgpu 가 그리고, 아니면 창 그림을 이따금 새로 올린다."""
+    box = None                    # 가림막과 같은 자리·크기
+
+    def __init__(self, hwnd, gpu):
+        self.hwnd = hwnd
+        self.gpu = gpu            # GpuCover
+        self.dib = None
+        self.t0 = time.monotonic()
+        self.next = 0.0           # 그림을 새로 올릴 때
+        self.shown = False
+        self.on = False           # 화면에 나왔다: 미리보기를 아이콘으로 바꿔도 된다
+        self.leaving = 0.0        # 미리보기를 되돌리기 시작한 때
 
 
 class Lens:
@@ -1507,6 +1543,14 @@ class Engine:
         self.gpu_available = False     # GPU로 그리기를 쓸 수 있는 PC인가(엔진 시작 때 확인)
         self._gpu_broken = False       # GPU 장치를 잃음: 이번 실행 동안 CPU로만
         self._peeking = False          # 나에게만 보여 주는 것이 하나라도 있는가
+        self._guard = 0.0              # 이때까지는 작업 표시줄이나 Alt+Tab 의 미리보기가 보일 수 있다
+        self._guarding = False
+        self._guard_on = False         # 그것을 살피는 타이머가 켜져 있는가
+        self._pass = 0.0               # 이번 sync_all 을 시작한 때
+        self._made = -1.0              # Mirror 를 마지막으로 만든 _pass
+        self._shell_views = set()      # 지금 떠 있는, 창들의 작은 그림이 나오는 Windows 의 창
+        self._bars = ([], 0.0)         # 작업 표시줄들의 자리와 마지막으로 본 때
+        self._bar_mouse = ((0, 0), 0.0)     # 작업 표시줄 근처에 있는 마우스의 자리와 거기로 온 때
         self._lifted = set()           # '공유 화면만'인 영역에 덮여 까맣게 보이지 않게 '항상 위'로 올려 둔 우리 창
         self._lift_t = 0.0
         self._leaving = []             # 목록에서는 빠졌고 서서히 사라지는 중인 가림막
@@ -1605,9 +1649,9 @@ class Engine:
             return orig
         return now
 
-    def cover_rect(self, hwnd):
+    def cover_rect(self, hwnd, frame=None):
         """창 가림막이 덮을 영역. 제목 줄 포함이 꺼져 있으면 제목 줄 아래만."""
-        x, y, w, h = frame_rect(hwnd)
+        x, y, w, h = frame or frame_rect(hwnd)
         if not self.cfg.get("cover_titlebar", True):
             c = caption_height(hwnd, (x, y, w, h))
             y, h = y + c, h - c
@@ -1783,6 +1827,7 @@ class Engine:
                 self._stage("highlight", lambda: self._highlight(self._hl_target))
             self._stage("sync", self.sync_all)
             self._stage("previews", self._sync_previews)
+            self._stage("guard", self._set_guard)
             self._stage("unlock", self._sync_unlock)
             self._stage("border", self._sync_border)
             self._stage("rings", self._sync_rings)
@@ -2223,7 +2268,7 @@ class Engine:
     @staticmethod
     def _views(o):
         """가림막 위에 겹쳐 둔 나에게만 보이는 창들(아래부터)."""
-        return [v for v in (o.lens, o.peek) if v is not None]
+        return [v for v in (o.lens, o.peek, o.mirror) if v is not None]
 
     def _top_of(self, o):
         vs = self._views(o)
@@ -2436,15 +2481,17 @@ class Engine:
 
     def _sync_views(self, o):
         """겹쳐 둔 창을 지금 상태에 맞춘다. 가림막 자리를 맞춘 바로 뒤에 부른다."""
-        if not (o.open or o.peek or o.lens) or o.fading_out:
+        if not (o.open or self._views(o)) or o.fading_out:
             return                      # 서서히 사라지는 중이면 다 사라진 뒤에 함께 없앤다
         if not o.shown:
-            self._drop_views(o)
+            if not o.parked:
+                self._drop_views(o)
             return
         if o.open:
             self._sync_peek(o, self._rect_of(o))
         elif o.peek:
             self._drop_peek(o)
+        self._sync_mirror(o)
         self._stack(o)
 
     def _marker_window(self):
@@ -2453,11 +2500,12 @@ class Engine:
 
     def _drop_views(self, o):
         self._drop_lens(o)
+        self._drop_mirror(o)
         self._drop_peek(o)
 
     def _transparent(self, o):
         """클릭이 지금 아래 창으로 가는가. 통째로 연 동안에는 늘 그렇다(가림막을 걷은 것과 같게)."""
-        return bool(self._click_through(o) or o.peek)
+        return bool(self._click_through(o) or o.peek or o.mirror)
 
     def _pass_clicks(self, o):
         if not user32.IsWindow(o.hwnd):
@@ -2468,8 +2516,11 @@ class Engine:
             user32.SetWindowLongPtrW(o.hwnd, GWL_EXSTYLE, want)
 
     # ---- 통째로 열기
-    def _sync_peek(self, o, rect, after=False):
-        """after: 가림막을 곧 이 창 아래로(HWND_TOPMOST = 맨 위로) 옮길 것이니 거기서부터 아래의 창들을 비춘다."""
+    def _sync_peek(self, o, rect, after=False, at=None):
+        """after: 가림막을 곧 이 창 아래로(HWND_TOPMOST = 맨 위로) 옮길 것이니 거기서부터 아래의 창들을 비춘다.
+        at: 비출 창과 자리를 이미 알 때 {창: 자리}."""
+        if self._guarding and self._icon_only(o.target):
+            return                      # 여기에도 아이콘이 나온다: Mirror 가 대신한다
         p = o.peek
         if p is None:
             h = self._private_window()
@@ -2477,20 +2528,19 @@ class Engine:
                 return
             user32.SetLayeredWindowAttributes(h, 0, 255, 0x1 | LWA_ALPHA)   # 비춘 창이 없는 곳(검은 바탕)은 비친다
             p = o.peek = Peek(h)
-            if o.shown and self.cfg.get("fade", True):
+            if o.shown and self.cfg.get("fade", True) and o.mirror is None:
                 p.alpha = 0.0
             self._pass_clicks(o)
         elif p.alpha < 1.0:
             p.alpha = min(1.0, (time.monotonic() - p.t0) / FADE_SEC)
         x, y, w, h = rect
-        at = dict(self._windows_under(o, rect, after))
+        at = at or dict(self._windows_under(o, rect, after))
         old, moved = [], False
         if list(at) != p.wins:
             old, p.thumbs, p.wins = p.thumbs, [], list(at)
             for hw in p.wins:
-                now = self._previews.get(hw)
-                if now and now[0]:
-                    self._set_preview(hw, (False,) + now[1:])
+                if self._icon_only(hw) and not self._guarding:
+                    self._set_preview(hw, (False,) + self._previews[hw][1:])
                 th = ctypes.c_void_p()
                 if dwmapi.DwmRegisterThumbnail(p.hwnd, hw, ctypes.byref(th)) == 0:
                     p.thumbs.append([hw, th, None, hw != o.target])
@@ -2524,6 +2574,161 @@ class Engine:
         for t in p.thumbs:
             dwmapi.DwmUnregisterThumbnail(t[1])
         o.rest = 0.0
+        self._pass_clicks(o)
+
+    # ---- 작업 표시줄이나 Alt+Tab 의 미리보기가 보일 수 있는 동안
+    # 가린 창의 미리보기에는 아이콘만 나오게 하는데, Peek 으로 열어 둔 창은 그럴 수 없다(같은 그림을 쓴다). 그대로 두면 공유 화면에서
+    # 미리보기로 내용이 보인다. 그래서 미리보기가 보일 수 있는 잠깐 동안만 Mirror 를 얹고 아이콘으로 바꾼다.
+    def _watch_previews(self):
+        """30ms 마다, 그리고 그런 창이 뜰 때."""
+        if self._in_tick or self._drawing or not self._guard_on:
+            return
+        now = time.monotonic()
+        if self._shell_busy():
+            self._guard = now + GUARD_SEC
+        if self._guarding != (now < self._guard):
+            self._guarding = not self._guarding
+            if self._guarding:
+                self._sync_previews()       # 벌써 떠 있으면 아이콘부터
+            self.sync_all()
+            self._sync_previews()
+        if self._guarding and self._peeking:
+            self._kick()
+
+    def _set_guard(self):
+        """나에게만 보일 수 있는 가린 창이 있을 때만 살핀다."""
+        cfg, wins = self.cfg, [o for o in self.overlays.values() if o.kind == "window" and o.enabled]
+        opens = any(cfg.get(k) for k in ("capture_only_all", "reveal_when_active", "reveal_typing", "reveal_key"))
+        on = bool(cfg.get("preview_mask", True) and wins and (opens or any(o.in_use or o.open for o in wins)))
+        if on != self._guard_on:
+            self._guard_on = on
+            if on:
+                user32.SetTimer(self.msgwnd, GUARD_TIMER, 30, None)
+            else:
+                user32.KillTimer(self.msgwnd, GUARD_TIMER)
+                self._guard, self._guarding = 0.0, False
+                self._kick()
+
+    def _shell_busy(self):
+        """미리보기가 떠 있거나 곧 뜰 수 있는가: 그런 창이 있거나, Alt·Win 을 누르고 있거나, 마우스가 작업 표시줄 가까이에 있다."""
+        if self._shell_open():
+            return True
+        if any(user32.GetAsyncKeyState(k) & 0x8000 for k in (0x12, 0x5B, 0x5C)):
+            return True
+        pt, now = wt.POINT(), time.monotonic()
+        user32.GetCursorPos(ctypes.byref(pt))
+        if now - self._bars[1] > 1.0:
+            bars = []
+            for name in TASKBARS:
+                h = user32.FindWindowExW(None, None, name, None)
+                while h:
+                    near = round(GUARD_NEAR * _dpi_scale(h))
+                    x, y, w, hh = window_rect(h)
+                    bars.append((x - near, y - near, x + w + near, y + hh + near))
+                    h = user32.FindWindowExW(None, h, name, None)
+            self._bars = bars, now
+        if not any(x0 <= pt.x < x1 and y0 <= pt.y < y1 for x0, y0, x1, y1 in self._bars[0]):
+            return False
+        if self._bar_mouse[0] != (pt.x, pt.y):
+            self._bar_mouse = (pt.x, pt.y), now
+        return self.gpu_available or now - self._bar_mouse[1] < GUARD_REST
+
+    def _shell_open(self):
+        self._shell_views = {h for h in self._shell_views if user32.IsWindowVisible(h) and not is_cloaked(h)}
+        return bool(self._shell_views)
+
+    def _icon_only(self, hwnd):
+        """미리보기에 아이콘만 나오게 해 둔 창인가."""
+        return bool((self._previews.get(hwnd) or (False,))[0])
+
+    def _sync_mirror(self, o):
+        m, now = o.mirror, time.monotonic()
+        if not (self._guarding and o.open and o.kind == "window" and o.parent is None):
+            if m is not None:
+                if m.on and not m.leaving:
+                    m.leaving = now             # _sync_previews 가 되돌린 그림이 Peek 에 나올 때까지 둔다
+                elif not m.on or now - m.leaving > 0.12:
+                    self._drop_mirror(o)
+                self._kick()
+            return
+        rect = self._rect_of(o)
+        if rect[2] <= 0 or rect[3] <= 0:
+            return
+        if m is None:
+            if self._made == self._pass:        # 한 번에 하나씩: 그 사이에 미리보기가 뜨거나 창이 움직이면 그것부터
+                self._kick(SOON_MS)
+                return
+            self._made = self._pass
+            m = self._new_mirror(o, rect)
+            if m is None:
+                return
+        m.leaving = 0.0
+        if m.gpu is not None:
+            p = self._gpu_params(o, rect, PLAIN)
+            m.gpu.set(p)
+            n, size = m.gpu.status()
+            ready = n > 0 and size == rect[2:]
+            if n < 0 or not ready and not m.shown and now - m.t0 > MIRROR_WAIT:
+                self._drop_mirror(o)
+                self._new_mirror(o, rect, gpu=False)
+                return
+        else:
+            ready = self._paint_mirror(o, m, rect, now)
+        if ready and not m.shown:
+            m.shown = True
+            self._stack(o)
+            if m.gpu is not None:
+                m.gpu.set(p, force=True)        # 창이 보인 뒤 한 번 더 내보낸다
+        elif not m.shown and now - m.t0 > MIRROR_WAIT:
+            m.on = True                         # 그림을 못 받는 창: 그동안은 나에게도 가린 모습으로 둔다
+            self._drop_peek(o)
+
+    def _new_mirror(self, o, rect, gpu=True):
+        g = None
+        gpu = gpu and self.cfg.get("use_gpu", True) and self.gpu_available and not self._gpu_broken
+        h = self._private_window(gpu)
+        if not h:
+            return None
+        user32.SetWindowPos(h, None, *rect, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)
+        self._sync_corners(o, h)
+        if gpu:
+            user32.SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA)
+            try:
+                g = gpu_mod.GpuCover(o.target, h, self._gpu_params(o, rect, PLAIN))
+            except Exception:
+                user32.DestroyWindow(h)
+                return self._new_mirror(o, rect, gpu=False)
+        o.mirror = Mirror(h, g)
+        self._pass_clicks(o)
+        return o.mirror
+
+    def _paint_mirror(self, o, m, rect, now):
+        """창 그림을 받아 올린다. 올려 둔 것이 있으면 True."""
+        size = (m.dib.w, m.dib.h) if m.dib else None
+        if size == rect[2:] and now < m.next:
+            return True
+        im = self._capture(o, rect)
+        if im is None:
+            return size is not None
+        if size != rect[2:]:
+            if m.dib:
+                m.dib.free()
+            m.dib = Dib(*rect[2:])
+        ctypes.memmove(m.dib.bits, im.tobytes("raw", "BGRX"), m.dib.nbytes)
+        _paint_layered(m.hwnd, m.dib, rect[0], rect[1], BLENDFUNCTION(0, 0, 255, 0))
+        t = time.monotonic()
+        m.next = t + max(0.2, 6 * (t - now))
+        return True
+
+    def _drop_mirror(self, o):
+        m, o.mirror = o.mirror, None
+        if m is None:
+            return
+        if m.gpu is not None:
+            m.gpu.destroy()
+        user32.DestroyWindow(m.hwnd)
+        if m.dib:
+            m.dib.free()
         self._pass_clicks(o)
 
     def _windows_under(self, o, rect, after=False):
@@ -2763,13 +2968,27 @@ class Engine:
     def _sync_previews(self):
         """가린 창의 내용이 가림막 밖으로 새지 않게 한다: 작업 표시줄과 Alt+Tab 의 미리보기, 최소화·복원·최대화 애니메이션(가림막과 다른
         자리에 그려진다). 통째로 연 곳(Peek)도 미리보기와 같은 그림을 쓰므로, 거기에 비추는 창과 '공유 화면만'인 창은 미리보기에 마우스를
-        올렸을 때 크게 보이는 것만 막는다."""
+        올렸을 때 크게 보이는 것만 막고, 미리보기가 보일 수 있는 동안에는 Mirror 로 바꾼 뒤에 아이콘으로 바꾼다."""
+        late = set()
+        if self._guarding and self._shell_open():
+            for o in self.overlays.values():        # 벌써 떴는데 아직 준비가 안 된 것: 그동안은 나에게도 가린 모습으로
+                if o.kind == "window" and o.parent is None and not (o.mirror and o.mirror.shown) and not self._icon_only(o.target):
+                    self._drop_peek(o)
+                    late.add(o.target)
+        fresh = [o.mirror for o in self.overlays.values() if o.mirror and o.mirror.shown and not o.mirror.on]
+        if fresh:
+            dwmapi.DwmFlush()           # 화면에 나온 다음에 바꿔야 그 사이에 아이콘이 보이지 않는다
+            for m in fresh:
+                m.on = True
         want, mask = {}, bool(self.cfg.get("preview_mask", True))
-        live = {hw for o in self.overlays.values() if o.peek for hw in o.peek.wins}
+        live = {hw for o in self.overlays.values() if o.peek and o.shown for hw in o.peek.wins}
         for o in self.overlays.values():
             if o.kind == "window" and o.enabled:
                 own = mask and o.parent is None         # 대화상자는 미리보기가 따로 없다
-                want[o.target] = (own and o.target not in live and not self._only_shared(o), own)
+                icon = o.target not in live and not self._only_shared(o)
+                if self._guarding and not icon:         # 한번 바꾼 것은 이 동안이 끝날 때까지 그대로
+                    icon = not o.shown or o.target in late or self._icon_only(o.target) or o.mirror is not None and o.mirror.on
+                want[o.target] = (own and icon, own)
         for hw in [hw for hw in self._previews if hw not in want]:
             self._set_preview(hw, None)
         for hw, what in want.items():
@@ -3686,6 +3905,9 @@ class Engine:
                 if msg == WM_APP:
                     self._drain()
                     return 0
+                if msg == WM_TIMER and wp == GUARD_TIMER:
+                    self._watch_previews()
+                    return 0
                 if msg == WM_TIMER:
                     if wp == 2:
                         self._ring_step()
@@ -3820,6 +4042,10 @@ class Engine:
                 # 새로 뜬 최상위 창만(자식 컨트롤·메뉴 등은 건너뜀) -> 자동 가리기를 바로 검사
                 if id_obj == 0 and hwnd and user32.GetAncestor(hwnd, GA_ROOT) == hwnd:
                     self._auto_soon()
+                    if class_name(hwnd) in SHELL_VIEWS and window_pid(hwnd) == window_pid(user32.FindWindowExW(None, None, TASKBARS[0], None)):
+                        self._shell_views.add(int(hwnd))
+                        self._watch_previews()
+                        self._sync_previews()
                     if int(hwnd) not in self.overlays:
                         self._owned_shown(int(hwnd))
                     if self._peeking and self.cfg.get("capture_only_all", False):
@@ -4262,8 +4488,11 @@ class Engine:
             self._notify()
 
     def _fades(self, o):
-        """사라질 때 서서히 사라지게 할 것인가(통째로 열려 있었으면 가림막이 안 보이니 바로 없앤다)."""
-        return o.shown and self.cfg.get("fade", True) and o.alpha > 0.0 and not (o.peek and o.peek.alpha >= 1.0)
+        """사라질 때 서서히 사라지게 할 것인가(통째로 열려 있었으면 가림막이 안 보이니 바로 없앤다). 최소화되거나 숨은 창의 것도 바로:
+        옅어진 그림이 남아 있으면 창이 다시 나타날 때 내용이 비친다."""
+        t = o.target
+        return (o.shown and self.cfg.get("fade", True) and o.alpha > 0.0 and not (o.peek and o.peek.alpha >= 1.0)
+                and (t is None or bool(user32.IsWindowVisible(t)) and not user32.IsIconic(t)))
 
     def _destroy(self, o):
         if o.gpu:
@@ -4303,7 +4532,7 @@ class Engine:
                 if o.kind == "window" and not user32.IsWindow(t)]
         for t in gone:
             self._remove(t, notify=False)
-        now = time.monotonic()
+        now = self._pass = time.monotonic()
         retop = now - self._last_top > 1.0
         if retop:
             self._last_top = now
@@ -4344,7 +4573,13 @@ class Engine:
         o.fading_out = False
         o.alpha = 1.0           # 다음에 보일 때는 처음부터 진하게
         o.prev_key = None
-        self._drop_views(o)
+        if o.parked and o.peek:         # 최소화한 동안에는 남겨 둔다: 다시 열 때 바로 함께 나타나게
+            self._drop_lens(o)
+            self._drop_mirror(o)
+            o.peek.alpha = 1.0
+            user32.ShowWindow(o.peek.hwnd, 0)
+        else:
+            self._drop_views(o)
 
     def _fade_in(self, o):
         """다시 보일 때: 숨는 중이었으면 되돌리고 바로 완전히 진하게(알파는 화면에도 바로 반영)."""
@@ -4399,6 +4634,26 @@ class Engine:
                 self._place_low(o, ref)
         self._sync_adjust(o, retop)
 
+    def _cover_home(self, o):
+        """복원하는 창이 나타나기 전에 돌아갈 자리를 먼저 덮는다. 나타난 뒤에 덮으면 한 장면이 보일 수 있다.
+        창의 테두리(frame_rect)나 놓인 자리를 물으면 복원이 끝날 때까지 기다리게 되므로 여기서는 묻지 않는다."""
+        if o.home is None:
+            return
+        rect, full = o.home
+        self._fade_in(o)
+        if o.gpu is None:
+            if o.thin or o.big is None or (o.big.w, o.big.h) != rect[2:]:
+                self._cover_first(o, rect)
+        elif o.thin or (o.gpu.params.cover_w, o.gpu.params.cover_h) != rect[2:]:
+            self._render(o, rect, force=True)
+        if o.peek and (not o.open or self._guarding and self._icon_only(o.target)):
+            self._drop_peek(o)
+        self._place(o, HWND_TOPMOST, rect, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER)
+        o.shown = True
+        o.last = (*rect, "home", False)
+        if o.open and o.peek is None:
+            self._sync_peek(o, rect, at={o.target: full})
+
     def _sync(self, o):
         t = o.target
         how = "hide"
@@ -4409,14 +4664,19 @@ class Engine:
             o.parked = window_rect(t) if user32.IsIconic(t) else None
             self._hide(o)
             return
-        if o.parked and o.parked == window_rect(t):
-            # 복원하는 중이고 아직 제자리로 가지 않았다. 여기에 맞춰 그리고 있으면 정작 제자리로 갔을 때 늦는다
+        if o.parked:
+            # 복원하는 중이다. 아직 최소화된 자리에 있으면 따라가지 않는다: 정작 제자리로 갔을 때 늦는다
+            still, now = o.parked == window_rect(t), time.monotonic()
+            if not (o.last and o.last[4:] == ("home", False)):
+                o.home_t = now
+                self._cover_home(o)
+            if still and now - o.home_t < 0.5:
+                return
             o.parked = None
-            return
-        o.parked = None
         self._fade_in(o)
         self._sync_corners(o)
-        x, y, w, h = self.cover_rect(t)
+        full = frame_rect(t)
+        x, y, w, h = self.cover_rect(t, full)
         if w <= 0 or h <= 0:
             return
         fg = user32.GetForegroundWindow()
@@ -4472,6 +4732,7 @@ class Engine:
         else:
             z_ok = target_active and (not (target_top or o.parent) or _just_above(t, o.hwnd)) or self._next_to(o)
         o.last = (x, y, w, h, key_z, z_ok)
+        o.home = (x, y, w, h), full
 
     @staticmethod
     def _next_to(o):
@@ -4914,6 +5175,7 @@ class Engine:
 
     def _gpu_set(self, g, o, rect, st, force=False):
         """지금 값을 GPU 가림막에 넘긴다(단색·이미지·위장 화면이면 그림도). 바뀌었으면 True."""
+        o.thin = o.alpha < 1.0
         if st["cover_mode"] not in gpu_mod.MODE_IDS:
             key, paint = self._flat(o, st, rect)
             if key != g.picture_key:
@@ -5451,6 +5713,7 @@ class Engine:
         user32.UpdateLayeredWindow(o.hwnd, None, ctypes.byref(wt.POINT(x, y)), None, None, None, 0, None, 0)
 
     def _update_layered(self, o, x, y, w, h):
+        o.thin = o.alpha < 1.0
         _paint_layered(o.hwnd, o.big, x, y, self._blend(o))
 
 

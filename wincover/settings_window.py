@@ -661,8 +661,7 @@ class SettingsWindow(QWidget, OnScreen):
         b.add(Row("작업 표시줄 제목", self.title_mode, note="가린 창의 제목을 작업 표시줄과 Alt+Tab에서 지우거나 바꿔요. "
                   "창마다 다르게 하려면 메인 화면 목록의 [설정]에서 정하세요.")).add_below(self.title_text)
         b.add(Row("작업 표시줄 미리보기 가리기", self._switch("preview_mask"),
-                  note="가린 창은 작업 표시줄과 Alt+Tab의 미리보기에 아이콘만 나와요.",
-                  help="‘공유 화면만’일 때와, ‘잠깐 보기’로 보고 있는 창은 미리보기에 내용이 그대로 나와요."))
+                  note="가린 창은 작업 표시줄과 Alt+Tab의 미리보기에 아이콘만 나와요."))
         b.add(Row("가려도 클릭 가능", self._switch("click_through"), note="새로 추가하는 것부터 적용돼요.",
                   help="켜짐: 흐리게 가려져 있어도 그 창을 평소처럼 클릭해서 쓸 수 있어요.\n"
                        "꺼짐: 가린 곳을 클릭해도 반응하지 않아요. 잘못 누르는 걸 막고 싶을 때 끄세요.\n\n"
