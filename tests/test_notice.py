@@ -137,6 +137,17 @@ class HideOwnTest(Case):
             self.core._on_engine()
             self.assertEqual(got, [True, False, True])
 
+    def test_switched_off_while_in_the_tray(self):
+        """트레이에 있는 사이에 끄거나 원격 접속이 시작돼도, 다시 열면 캡처에 보인다."""
+        got, on, w = [], [True], QWidget()
+        f, show = gui.HideOwnFilter(lambda: on[0]), QEvent(QEvent.Show)
+        with mock.patch.object(gui, "_set_affinity", lambda x, v: (x.setProperty("unseen", v), got.append(v))):
+            f.eventFilter(w, show)
+            on[0] = False
+            f.eventFilter(w, show)
+            f.eventFilter(w, show)
+        self.assertEqual(got, [True, False])
+
     def test_wizard(self):
         """화면을 공유한다고 고르면 처음에는 켜 둔다. 다시 열면 지금 설정대로."""
         for usage, first, now, want in (("share", True, False, True), ("near", True, False, None), ("both", False, False, False)):

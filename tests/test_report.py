@@ -68,6 +68,11 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("line 4000\n", t)
         self.assertLess(len(t), 6000)
 
+    def test_quotes_in_a_path(self):
+        for text, want in (("open \"C:\\Users\\O'Neil\\일기.txt\" failed", 'open "…" failed'), ("'C:\\Users\\kim\\a.txt': no", "'…': no"),
+                           ("File \"C:\\Users\\O'Neil\\lib\\json.py\", line 3", 'File "…\\json.py", line 3'), ("D:/사진/O'Neil", "…'Neil")):
+            self.assertEqual(report.hide(text), want)
+
     def test_without_a_log(self):
         os.remove(config.LOG_PATH)
         self.assertNotIn("[기록]", self.text())

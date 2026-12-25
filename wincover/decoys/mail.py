@@ -2,7 +2,7 @@
 """메일함과 일정표(같은 사무용 묶음 프로그램)."""
 import datetime
 
-from .base import ICONS, caption_buttons, scrollbar, wrap
+from .base import ICONS, caption_buttons, done_day, holiday, scrollbar, workday, wrap
 
 
 # ───────────────────────── 공통 ─────────────────────────
@@ -185,9 +185,9 @@ def _initials(p, cx, cy, name, r=16):
     p.text(cx - r, cy, short, r * .7, "#ffffff", "ko", True, r * 2, "c")
 
 
-def _messages(today, n):
-    """[(묶음 이름) 또는 (번호, 시각)] n 줄. 주말에는 메일이 적다."""
-    rows, k, day = [], 0, today
+def _messages(today, day, n):
+    """day 에 온 것부터 [(묶음 이름) 또는 (번호, 시각)] n 줄. 주말에는 메일이 적다."""
+    rows, k = [], 0
     monday = today - datetime.timedelta(days=today.weekday())
     group = None
     while len(rows) < n:
@@ -195,8 +195,6 @@ def _messages(today, n):
         name = ("오늘" if ago == 0 else "어제" if ago == 1 else "이번 주" if day >= monday else
                 "지난 주" if day >= monday - datetime.timedelta(days=7) else "이전")
         count = (1 if day.weekday() >= 5 else (7 if ago == 0 else 6 if ago == 1 else 4 + day.day % 3))
-        if day.weekday() >= 5 and ago == 0:
-            count = 2
         if name != group:
             group = name
             rows.append(name)
@@ -269,7 +267,7 @@ def _list(v, x, y, w, h, opened):
     p.hline(x, y + 39, w, LINE)
     cy, bottom = y + 40, y + h
     bar = 8 if w >= 240 else 0
-    rows = _messages(_day(v.now), int(h / 62) + 3)
+    rows = _messages(_day(v.now), done_day(v.now, "mail"), int(h / 62) + 3)
     avatar = w >= 260
     for row in rows:
         if cy >= bottom:
@@ -372,8 +370,8 @@ def _reading(v, x, y, w, h):
         p.text(lx, cy + 13, line, 19, INK, bold=True, w=room)
         cy += 27
     cy += 10
-    today = _day(v.now)
-    stamp = f"{today:%Y-%m-%d} ({DAYS[today.weekday()]}) {TODAY_TIMES[OPEN]}"
+    day = done_day(v.now, "mail")
+    stamp = f"{day:%Y-%m-%d} ({DAYS[day.weekday()]}) {(TODAY_TIMES if day == _day(v.now) else LATE_TIMES)[OPEN]}"
     _initials(p, lx + 20, cy + 22, MAILS[OPEN][0], 20)
     tx = lx + 50
     tw = room - 50
@@ -430,7 +428,7 @@ def _reading(v, x, y, w, h):
         if cy + 60 > bottom:
             break
         who = OLD_FROM[i % len(OLD_FROM)]
-        d = today - datetime.timedelta(days=i + 1 + i // 3 * 2)
+        d = workday(day - datetime.timedelta(days=i + 1 + i // 3 * 2))
         p.hline(lx, cy, room, LINE)
         _initials(p, lx + 14, cy + 24, who, 14)
         p.text(lx + 38, cy + 16, who, 13, INK, bold=True, w=room - 38)
@@ -602,8 +600,6 @@ EVENTS = (("09:00", "09:30", "일일 업무 점검", "3층 회의실", 0), ("09:
           ("14:00", "15:00", "업체 미팅", "1층 접견실", 3), ("15:00", "16:00", "프로젝트 점검", "3층 회의실", 1),
           ("15:30", "16:00", "회의록 정리", "자리", 0), ("16:00", "17:00", "팀 면담", "소회의실 A", 2),
           ("16:30", "17:30", "자산 실사", "별관", 1), ("17:00", "17:30", "결재 서류 마감", "자리", 5))
-HOLIDAYS = {(1, 1): "신정", (3, 1): "삼일절", (5, 5): "어린이날", (6, 6): "현충일", (8, 15): "광복절", (10, 3): "개천절",
-            (10, 9): "한글날", (12, 25): "성탄절"}
 SPANS = (("김민수 휴가", 3), ("정기 점검", 1), ("이서연 교육", 4), ("박지훈 출장", 0), ("재고 실사", 1), ("최유진 휴가", 3),
          ("보안 점검 주간", 5), ("정하늘 연차", 3))
 CALENDARS = (("내 일정", (("일정", 0), ("할 일 마감", 5), ("개인 메모", 4))), ("팀 일정", (("운영지원팀", 1), ("경영관리팀", 2), ("프로젝트", 4))),
@@ -614,7 +610,7 @@ def _day_events(d, limit):
     """날짜에서 만든 그날의 일정(시각 순). 주말·공휴일에는 거의 없다."""
     n = d.toordinal()
     h = (n * 2654435761 >> 7) & 0xffff
-    if d.weekday() >= 5 or (d.month, d.day) in HOLIDAYS:
+    if d.weekday() >= 5 or holiday(d):
         return [("10:00", "12:00", "당직 근무", "사무실", 4)] if h % 9 == 0 else []
     out = []
     if d.weekday() == 0:
@@ -643,9 +639,9 @@ def _week_span(start):
     title, cat = SPANS[w * 3 % len(SPANS)]
     a = 1 + w * 7 % 3
     b = min(5, a + 1 + w % 3)
-    while a <= b and ((start + datetime.timedelta(days=a)).month, (start + datetime.timedelta(days=a)).day) in HOLIDAYS:
+    while a <= b and holiday(start + datetime.timedelta(days=a)):
         a += 1
-    while b >= a and ((start + datetime.timedelta(days=b)).month, (start + datetime.timedelta(days=b)).day) in HOLIDAYS:
+    while b >= a and holiday(start + datetime.timedelta(days=b)):
         b -= 1
     return (a, b, title, cat) if a <= b else None
 
@@ -680,7 +676,7 @@ def _mini_month(v, x, y, w):
         on = d == today
         if on:
             p.circle(cx, cy, 11, BLUE)
-        c = "#ffffff" if on else _day_colour(k % 7, (d.month, d.day) in HOLIDAYS, d.month != today.month)
+        c = "#ffffff" if on else _day_colour(k % 7, bool(holiday(d)), d.month != today.month)
         p.text(cx - cw / 2, cy, str(d.day), 11.5, c, bold=on, w=cw, align="c")
     return 48 + weeks * rh
 
@@ -787,14 +783,14 @@ def _grid(v, x, y, w, h):
         for i in range(7):
             d = sunday + datetime.timedelta(days=i)
             cx = x + i * cw
-            holiday = HOLIDAYS.get((d.month, d.day))
+            rest = holiday(d)
             outside = d.month != today.month
             if outside:
                 p.fill(cx, top, cw, rh, "#f7f7f7")
             if i:
                 p.vline(cx, top, rh, LINE)
             label = f"{d.month}월 1일" if d.day == 1 and cw >= 70 else str(d.day)
-            colour = _day_colour(i, holiday, outside)
+            colour = _day_colour(i, rest, outside)
             ny = top + num_h / 2 + 1
             if d == today:
                 size = min(11, num_h / 2 - 1, cw / 2 - 2)
@@ -804,8 +800,8 @@ def _grid(v, x, y, w, h):
             elif num_h >= 16:
                 p.text(cx + (8 if d.day > 9 or label != str(d.day) else 12), ny, label, 12, colour, w=cw - 10)
             hx = 20 + max(18, p.width(label, 12))
-            if holiday and cw >= 100 and num_h >= 16:
-                p.text(cx + hx, ny, holiday, 11.5, colour, w=cw - hx - 6)
+            if rest and cw >= 100 and num_h >= 16:
+                p.text(cx + hx, ny, rest, 11.5, colour, w=cw - hx - 6)
             if not slots:
                 events = _day_events(d, 3)
                 if events and cw >= 120 and rh >= 20:           # 날짜 옆에 첫 일정
@@ -848,17 +844,17 @@ def _agenda(v, x, y, w, h):
     for i in range(int(h / 80) + 3):
         d = today + datetime.timedelta(days=i)
         events = _day_events(d, 6)
-        holiday = HOLIDAYS.get((d.month, d.day))
-        if i and not events and not holiday:
+        rest = holiday(d)
+        if i and not events and not rest:
             continue
         if cy + 56 > bottom:
             break
         lead = "오늘 · " if i == 0 else "내일 · " if i == 1 else ""
         p.text(x + 16, cy + 10, lead + _md(d), 13, BLUE if i == 0 else INK, bold=True, w=w - 32)
         cy += 30
-        if holiday:
+        if rest:
             p.box(x + 14, cy, w - 28, 24, CATS[5][1], r=3)
-            p.text(x + 24, cy + 12, holiday, 12, INK, w=w - 48)
+            p.text(x + 24, cy + 12, rest, 12, INK, w=w - 48)
             cy += 30
         elif not events:
             p.text(x + 16, cy + 10, "예정된 일정이 없습니다.", 12, GREY, w=w - 32)

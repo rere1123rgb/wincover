@@ -11,9 +11,10 @@ from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QDialog, QFrame, Q
 from . import decoys, theme
 from .boss import screen_name
 from .controls import TAB_FOCUS, Box, OnScreen, Row, Switch, button, label
+from .scale import outside
 from .settings_window import GpuRow, HotkeyRow
 from .theme import px
-from .widgets import MODE_DESC, MODE_SHORT, MODES, STYLE_KEYS, EffectTile
+from .widgets import MODE_DESC, MODE_SHORT, MODES, NOTIFY_NOTE, STYLE_KEYS, EffectTile
 
 USAGES = (
     ("share", "cast", "화면을 공유하거나 녹화할 때", "상대방 화면이나 영상에 보이지 않아요"),
@@ -127,6 +128,7 @@ class Wizard(QDialog, OnScreen):
         self.open_picker = False        # 끝난 뒤 [창 추가]를 바로 연다
         self._finished_ok = False
         self._filled = None             # 2쪽을 마지막으로 채운 사용 목적
+        self._whole = False             # 창 전체가 스크롤되는 중인가(scrolls)
         self.setWindowTitle("간단 설정")
         root = QVBoxLayout(self)
         root.setContentsMargins(px(24), px(22), px(24), px(18))
@@ -180,6 +182,23 @@ class Wizard(QDialog, OnScreen):
         head = sum(x.heightForWidth(w) if x.hasHeightForWidth() else x.sizeHint().height()
                    for x in (self.title, self.sub)) + px(4) * 6
         return inside + head + px(60) + self.btn_next.sizeHint().height()
+
+    def scrolls(self, on):
+        """창 전체가 스크롤되면(scale.Scroller) 쪽이 따로 스크롤하지 않게 지금 쪽을 다 편다."""
+        self._whole = on
+        for i in range(self.stack.count()):
+            page, w, h = self.stack.widget(i), 0, 0
+            if on and i == self.stack.currentIndex():
+                lay = page.widget().layout()
+                lay.activate()
+                w = lay.totalMinimumSize().width()
+                h = lay.totalHeightForWidth(max(w, self.width() - outside(self).width() - px(48)))
+            page.setMinimumSize(w, h)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if self._whole:
+            self.scrolls(True)
 
     def rescaled(self):
         self.resize(self.width(), min(px(self._tall), int(self.screen().availableGeometry().height() * 0.9)))
@@ -267,7 +286,7 @@ class Wizard(QDialog, OnScreen):
                               held=self.cfg.get("panic_hotkey", ""))
         self.rows = {
             "share": [Row("방송·회의 중 자동 가리기", self.sw["share_auto"]),
-                      Row("Windows 알림 가리기", self.sw["notify_cover"], note="알림이 뜨는 화면 오른쪽 아래를 가려요."),
+                      Row("Windows 알림 가리기", self.sw["notify_cover"], note=NOTIFY_NOTE),
                       Row("창가리기 창 숨기기", self.sw["hide_own_windows"], note="캡처·녹화·화면 공유에 보이지 않아요.")],
             "near": [Row("마우스 주변만 보기", self.sw["spot_mouse"]),
                      Row("자리 비움 시 가리기", self.idle_min, self.sw["idle"],
@@ -345,6 +364,8 @@ class Wizard(QDialog, OnScreen):
         self.btn_prev.setVisible(i > 0)
         self.btn_next.setText("다음" if i == 0 else "시작하기" if self.first_run else "적용")
         self._sync_buttons()
+        if self._whole:
+            self.scrolls(True)
 
     def _sync_buttons(self, *_):
         self.btn_next.setEnabled(self.stack.currentIndex() > 0 or bool(self.usage()))

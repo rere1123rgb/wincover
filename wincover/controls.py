@@ -45,6 +45,11 @@ def rich_tip(text):
     return "<div>%s</div>" % html.escape(text).replace("\n", "<br>")
 
 
+def plain_tip(text):
+    """창 제목이나 이름이 든 도움말. 제목에 <img> 같은 것이 있어도 적힌 그대로 보인다."""
+    return rich_tip(text) if "<" in text or "&" in text else text
+
+
 def label(text="", name="", wrap=False):
     w = QLabel(text)
     if name:
@@ -319,7 +324,7 @@ class ElidedLabel(QLabel):
         if name:
             self.setObjectName(name)
         self.setSizePolicy(QSizePolicy.Ignored if grow else QSizePolicy.Preferred, QSizePolicy.Preferred)
-        self.setToolTip(text)
+        self.setToolTip(plain_tip(text))
 
     def text(self):
         return self._full
@@ -327,7 +332,7 @@ class ElidedLabel(QLabel):
     def setFullText(self, t):
         if t != self._full:
             self._full = t
-            self.setToolTip(t)
+            self.setToolTip(plain_tip(t))
             self.updateGeometry()
             self.update()
 
@@ -755,8 +760,9 @@ class ToastBar(QFrame):
         super().__init__(parent)
         self.setObjectName("toast")
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._area, self._align, self._can = area, align, False
+        self._area, self._align, self._can, self._step = area, align, False, None
         self.text = QLabel(self)
+        self.text.setTextFormat(Qt.PlainText)
         self.undo = button("되돌리기", "toastUndo", on_click=lambda: (self.hide(), on_undo()))
         self.undo.setParent(parent)             # 이 알림 안에 두면 단추도 클릭을 받지 못한다
         self.undo.hide()
@@ -770,13 +776,19 @@ class ToastBar(QFrame):
         else:
             self.hide()
 
-    def show_text(self, text, undo=False):
+    def show_text(self, text, undo=False, step=None):
+        """step = [되돌리기]가 되돌릴 일."""
         self.text.setText(text)
-        self._can = undo
+        self._can, self._step = undo, step
         self.show()
         self.undo.setVisible(undo)
         self.place()
         self._t.start()
+
+    def undo_changed(self, step):
+        """되돌릴 차례인 일이 step 으로 바뀌었다. 여기 적힌 일이 아니면 사라진다."""
+        if self._can and self._step is not step:
+            self.hide()
 
     def hideEvent(self, ev):
         self.undo.hide()

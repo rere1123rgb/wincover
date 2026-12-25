@@ -2,7 +2,7 @@
 """전자결재(그룹웨어), ERP(구매 발주), 파일 탐색기."""
 import datetime
 
-from .base import ICONS, caption_buttons, scrollbar, wrap
+from .base import ICONS, caption_buttons, done_day, holiday, scrollbar, wrap
 from .browser import frame
 
 WEEK = "월화수목금토일"
@@ -16,9 +16,19 @@ def _before(day, n):
     """day 에서 평일로 n 일 앞."""
     while n > 0:
         day -= datetime.timedelta(days=1)
-        if day.weekday() < 5:
+        if day.weekday() < 5 and not holiday(day):
             n -= 1
     return day
+
+
+def _filed(now):
+    """열어 둔 결재 문서의 날짜: 처리 이력(13:10 까지)이 다 지난 날."""
+    return done_day(now, "approval")
+
+
+def _ordered(now):
+    """가장 새 발주의 날짜: 최종 수정(15:42 까지)이 다 지난 날."""
+    return done_day(now, "erp")
 
 
 def _clip(p, x, y, w, h):
@@ -158,7 +168,7 @@ def _gw_side(v, x0, y0, w, y1):
 def _gw_list(v, x0, y0, w, y1):
     """결재할 문서·최근 문서 목록(넓은 창)."""
     p = v.p
-    today = _today(v.now)
+    today = _filed(v.now)
     p.fill(x0, y0, w, y1 - y0, "#ffffff")
     p.vline(x0 + w - 1, y0, y1 - y0, GW_LINE)
     _clip(p, x0, y0, w - 1, y1 - y0)
@@ -207,7 +217,7 @@ def _gw_list(v, x0, y0, w, y1):
 def _gw_line(v, x0, y0, w, y1):
     """오른쪽 결재선(세로 흐름)."""
     p = v.p
-    today = _today(v.now)
+    today = _filed(v.now)
     p.fill(x0, y0, w, y1 - y0, "#ffffff")
     p.vline(x0, y0, y1 - y0, GW_LINE)
     _clip(p, x0 + 1, y0, w - 1, y1 - y0)
@@ -275,7 +285,7 @@ def _table_row(p, x, y, cols, vals, h=30, fill=None, bold=False, c=GW_INK, align
 def _gw_sheet(v, x, y, w, y1):
     """흰 종이 위의 지출 결의서."""
     p = v.p
-    today = _today(v.now)
+    today = _filed(v.now)
     p.box(x, y, w, y1 - y + 8, "#ffffff", GW_LINE, r=4)
     _clip(p, x + 1, y + 1, w - 2, y1 - y - 1)
     pad = 36 if w >= 700 else 14
@@ -453,7 +463,7 @@ def _gw_page(v, x0, y0, x1, y1):
 
 
 def approval(v):
-    day = _today(v.now)
+    day = _filed(v.now)
     frame(v, v.name, ("groupware.example.kr", f"/approval/doc/{day:%Y%m%d}-0147"), _gw_page, (.55, 0.0))
 
 
@@ -663,7 +673,6 @@ def _cells(p, x, cy, cols, vals, c=ERP_INK, bold=False):
 
 def _erp_master(v, x, y, w, h):
     p = v.p
-    today = _today(v.now)
     cols = [("순번", 40, "c"), ("발주 번호", 108, "c"), ("발주일", 86, "c"), ("거래처", 100, "l"), ("품명", 180, "l"),
             ("수량", 60, "r"), ("공급가액", 92, "r"), ("부가세", 82, "r"), ("합계", 98, "r"), ("납기일", 86, "c"),
             ("상태", 72, "c"), ("담당자", 62, "c"), ("창고", 100, "l"), ("결제 조건", 84, "c"), ("부서", 90, "l"),
@@ -674,7 +683,8 @@ def _erp_master(v, x, y, w, h):
     _clip(p, x, y, w, h)
     _grid_head(p, x, y, cols)
     total = 248
-    orders = [_order(i, today) for i in range(total)]
+    newest = _ordered(v.now)
+    orders = [_order(i, newest) for i in range(total)]
     foot = h >= 100
     bottom = y + h - (25 if foot else 0)
     gw = w - bar
@@ -719,8 +729,7 @@ def _erp_master(v, x, y, w, h):
 
 def _erp_detail(v, x, y, w, h):
     p = v.p
-    today = _today(v.now)
-    order = _order(2, today)
+    order = _order(2, _ordered(v.now))
     p.fill(x, y, w, h, "#ffffff")
     _clip(p, x, y, w, h)
     p.fill(x, y, w, 26, "#dfe5ec")
@@ -1075,7 +1084,6 @@ def _ex_list(v, x, y, w, y1):
 def _ex_info(v, x, y, w, y1):
     """오른쪽 세부 정보 창."""
     p = v.p
-    today = _today(v.now)
     rows, sel = _ex_rows(v, max(0, int((y1 - y - 36) // 28)))
     name, kind, day, hh, mm, typ, size = rows[sel]
     p.vline(x, y, y1 - y, EX_LINE)
@@ -1099,7 +1107,7 @@ def _ex_info(v, x, y, w, y1):
     cy += 30
     made = _before(day, sel % 6)
     for a, b in (("크기", "24.5KB"), ("파일 위치", f"내 PC\\문서\\{v.name}"), ("수정한 날짜", _when(day, hh, mm)),
-                 ("만든 날짜", _when(made, 9, 14)), ("액세스한 날짜", _when(today, 9, 2)),
+                 ("만든 날짜", _when(made, 9, 14)), ("액세스한 날짜", _when(done_day(v.now, "explorer"), 9, 2)),
                  ("만든 이", "김민수"), ("마지막으로 저장한 사람", "김민수"), ("가용성", "이 장치에서 사용 가능")):
         if cy > y1:
             break

@@ -133,10 +133,76 @@ class CoreTest(CoreCase):
                 titles.update(was)
                 self.eng.steps.clear()
                 self.core.apply_preset("내 것")
-                self.assertEqual(self.eng.steps, [("in", 9), ("out", 7)] if was else [("change", 7)], title)
+                kept = [("in", i) for i, r in self.eng.rows.items() if r.get("closed")]             # 담긴 창은 닫힌 창으로 남는다
+                self.assertEqual(self.eng.steps, [("in", 9), ("out", 7)] if was else [("change", 7)] + kept, title)
+                self.assertEqual(len(kept), title == "없는 제목")
+                self.eng.rows = {i: r for i, r in self.eng.rows.items() if not r.get("closed")}
             self.eng.rows, titles[7] = {7: window(7, "급여")}, "급여 명세서"
             found, lost = self.core._match_windows([dict(t, title="날씨"), dict(t, title="급여 명세서 - 복사본"), dict(t), dict(t)])
         self.assertEqual((sorted(found), len(lost), found[8]["title"], found[9]["title"]), ([7, 8, 9], 1, "날씨", "급여 명세서 - 복사본"))
+
+    def matched(self, exe, wanted, opened, mine=(), many=False, saw=()):
+        """opened = 떠 있는 창들의 제목, mine = 그 가운데 가리는 중인 것의 번호, saw = 그 창들이 전에 보이던 제목. (가린 제목들, 닫힌 채 남긴 제목들)"""
+        salt = self.cfg["salt"] = "00" * 16
+        self.eng.rows = {}
+        for i in mine:
+            tr = gui.recall.Trace(salt, path=exe)
+            for x in (*saw, opened[i - 1]):
+                tr.see(x)
+            self.eng.rows[i] = dict(window(i, opened[i - 1]), trace=tr.state())
+        self.eng.title_of = lambda h: opened[h - 1]
+        with mock.patch.multiple(gui.eng, window_exe=lambda h: ("", exe), list_windows=lambda: [(i + 1, "") for i in range(len(opened))]):
+            found, kept = self.core._match_windows([dict({"kind": "window", "exe": exe, "title": t}, **({"many": True} if many else {})) for t in wanted])
+        self.assertTrue(all(t["stand"] in found for t in kept if "stand" in t))
+        return sorted(opened[h - 1] for h in found), sorted(t["title"] for t in kept)
+
+    def test_title_not_found(self):
+        """제목이 달라진 창과 다른 창을 가린다."""
+        for exe, opened, kw, want in (
+                ("excel.exe", ["날씨.xlsx - Excel"], {}, ([], ["급여"])),                             # 문서마다 창이 따로다
+                ("chrome.exe", ["뉴스 - Chrome"], {}, (["뉴스 - Chrome"], [])),                       # 하나뿐인 브라우저 창은 그 창으로 본다
+                ("chrome.exe", ["뉴스 - Chrome", "지도 - Chrome"], {}, ([], ["급여"])),               # 어느 것인지 모른다
+                ("chrome.exe", ["뉴스 - Chrome", "지도 - Chrome"], {"mine": (2,)}, (["지도 - Chrome"], [])),
+                ("a.exe", ["날씨"], {}, (["날씨"], ["급여"])),                                       # 모르는 프로그램: 가리고, 담긴 창도 남긴다
+                ("a.exe", ["날씨"], {"many": True}, (["날씨"], [])),
+                ("a.exe", ["날씨"], {"mine": (1,), "saw": ("가", "나", "다", "라")}, (["날씨"], [])),
+                ("excel.exe", ["날씨.xlsx - Excel"], {"mine": (1,), "saw": ("급여",)}, (["날씨.xlsx - Excel"], [])),     # 가리는 동안 제목이 바뀌었다
+                ("a.exe", ["급여 (2)", "급여"], {}, (["급여"], []))):
+            self.assertEqual(self.matched(exe, ["급여"], opened, **kw), want, (exe, opened, kw))
+        self.assertEqual(self.matched("chrome.exe", ["급여", "메일"], ["뉴스 - Chrome", "지도 - Chrome"]), (["뉴스 - Chrome", "지도 - Chrome"], []))
+        self.assertEqual(self.matched("chrome.exe", ["급여", "메일"], ["뉴스 - Chrome"]), (["뉴스 - Chrome"], ["메일"]))
+        self.assertEqual(self.matched("kakaotalk.exe", ["민수"], ["김민수", "(2) 민수"]), (["(2) 민수"], []))      # 이름이 들어 있을 뿐인 다른 대화
+        self.assertEqual(self.matched("kakaotalk.exe", ["민수"], ["김민수"]), ([], ["민수"]))
+
+    def test_applied_with_another_window_in_its_place(self):
+        """담긴 창 대신 다른 창을 가렸어도 그 프리셋을 적용한 상태다. 그 창을 따로 고치면 아니다."""
+        self.cfg["salt"], opened = "00" * 16, ["가.txt - 메모장"]
+        self.eng.title_of = lambda h: opened[0]
+        self.eng.rows = {7: window(7, "메모장")}
+        with mock.patch.multiple(gui.eng, window_exe=lambda h: ("", "notepad.exe"), list_windows=lambda: [(7, "")], window_open=lambda t: not t.get("closed")):
+            self.core.save_preset("내 것")
+            opened[0] = "나.txt - 메모장"
+            for _ in range(2):
+                self.core.apply_preset("내 것")
+                self.assertEqual(sorted(bool(r.get("closed")) for r in self.eng.rows.values()), [False, True])
+                self.assertEqual(self.core.preset_diff("내 것"), [])
+            self.eng.rows[7]["style"] = {"cover_mode": "solid"}
+            self.assertEqual(self.core.preset_diff("내 것"), ["가릴 대상: 2개 → 1개"])
+
+    def test_windows_that_change_their_title(self):
+        """제목이 자주 바뀌던 창은 그렇다고 적어 둔다. 그것 때문에 프리셋이 달라진 것으로 보이지는 않는다."""
+        self.cfg["salt"] = "00" * 16
+        tr = gui.recall.Trace(self.cfg["salt"], path="a.exe")
+        self.eng.title_of = lambda _h: "마"
+        for x in "가나다라마":
+            self.eng.rows = {7: dict(window(7, "창"), trace=tr.state())}
+            tr.see(x)
+        with mock.patch.multiple(gui.eng, window_exe=lambda h: ("", "a.exe"), list_windows=lambda: []):
+            self.core.save_preset("전")
+            self.eng.rows[7]["trace"] = tr.state()
+            self.core.save_preset("뒤")
+            self.assertEqual([self.cfg["presets"][n]["targets"][0].get("many") for n in ("전", "뒤")], [None, True])
+            self.assertEqual((self.core.preset_diff("전"), self.core.preset_diff("뒤")), ([], []))
 
     def test_same_regions_are_not_made_again(self):
         self.eng.rows = {-1: panel(-1, "영역 1", (1, 2, 30, 40)), -2: panel(-2, "표", (1, 2, 30, 40)), -3: panel(-3, "영역 3", (9, 9, 90, 90))}

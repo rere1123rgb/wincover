@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """기본 위장 화면: 어떤 크기·날짜·장면에서도 그려지고, 목록·그림·작업 표시줄이 서로 맞는지."""
 import os
+import threading
 import time
 import unittest
 
 import sandbox  # noqa: E402,F401
+from PySide6.QtGui import QImage                                       # noqa: E402
 from PySide6.QtWidgets import QApplication                             # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -51,6 +53,26 @@ class DecoysTest(unittest.TestCase):
             if two is not None:
                 self.assertNotEqual(im, decoys.draw(kind, 1000, 700, now=NOW, step=two), kind)
         self.assertGreater(len(decoys.STEPS), 8)
+
+    def test_slow_drawing(self):
+        """다음 장면이 될 때까지 다 못 그리는 PC에서도 마지막으로 그린 장면은 있다."""
+        done, go = threading.Event(), threading.Event()
+        p = decoys.Painter(lambda _who: done.set())
+
+        def make():
+            go.wait(5)
+            return QImage(4, 4, QImage.Format_RGB32)
+        key = lambda n: ("excel", 4, 4, n)                              # noqa: E731
+        self.assertIsNone(p.get(7, key(1), make))
+        time.sleep(.05)                                                 # 1 을 그리기 시작했다
+        self.assertIsNone(p.get(7, key(2), make))
+        go.set()
+        self.assertTrue(done.wait(5))
+        self.assertIsNotNone(p.last(7, ("excel", 4, 4)))
+        self.assertIsNone(p.last(7, ("word", 4, 4)))
+        self.assertIsNone(p.last(8, ("excel", 4, 4)))
+        p.forget(7)
+        self.assertIsNone(p.last(7, ("excel", 4, 4)))
 
     def test_ring(self):
         """점들이 도는 자리 밖은 시각이 달라도 같다."""

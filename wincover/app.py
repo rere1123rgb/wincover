@@ -131,7 +131,7 @@ def main(argv=None):
 
     # ---- 하나만 실행
     name = _server_name()
-    if not _claim(name, b"restart" if "--restart" in argv else b"show"):
+    if not _claim(name, b"restart" if "--restart" in argv else b"tray" if "--tray" in argv else b"show"):
         return 0
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.UserAccessOption)

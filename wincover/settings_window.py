@@ -23,7 +23,7 @@ from .gui import (BOSS_HELP, HOTKEY_LABELS, IDLE_MODES, LOCK_MODES, SCOPES, WITH
                   qt_to_hotkey, tell)
 from .iconpick import IconStrip
 from .theme import px
-from .widgets import TITLE_MODES, ProgramPickerDialog, SliderValue, friendly_name, title_choice
+from .widgets import NOTIFY_NOTE, TITLE_MODES, ProgramPickerDialog, SliderValue, friendly_name, title_choice
 from .win import is_admin
 
 
@@ -69,6 +69,7 @@ class Chips(QWidget):
 # ------------------------------------------------------------------ 단축키 한 줄
 REMOTE_NOTE = "구글 원격 데스크톱, RustDesk, TeamViewer에서 가림이 안 보이면 켜세요."
 MUTE_NOTE = "가린 것이 있는 동안 PC 전체의 소리를 꺼요."
+MUTE_HELP = "‘방송·회의 중 자동 가리기’를 켜 두었으면, 방송·회의 중에는 소리를 끄지 않아요."
 HIDE_NOTE = "창가리기 프로그램 창이 캡처, 녹화, 화면 공유에 나오지 않게 해요."
 REVEAL_NOTE = "정해 둔 키를 누르고 있는 동안만 가린 내용이 보이고, 손을 떼면 다시 가려져요."
 
@@ -119,6 +120,9 @@ class HotkeyRow(Row):
         self.edit.set_hotkey(self.value())
         self.edit.clearFocus()
         self.refresh()
+
+    def forget(self):
+        self._msg = ""
 
     def _clear(self):
         self._msg = ""
@@ -593,6 +597,8 @@ class SettingsWindow(QWidget, OnScreen):
         return super().event(ev)
 
     def showEvent(self, ev):
+        for r in self.keys:         # 지난번에 못 쓴 키의 안내
+            r.forget()
         self.refresh(True)
         super().showEvent(ev)
 
@@ -602,8 +608,7 @@ class SettingsWindow(QWidget, OnScreen):
             self.toast.place()
 
     def _undo_changed(self):
-        if not self.core.can_undo() and self.toast.undo.isVisible():
-            self.toast.hide()
+        self.toast.undo_changed(self.core.last_step())
         QTimer.singleShot(0, self, self._windows_state)     # 설정 초기화·그 되돌리기는 자동 실행도 바꾼다
 
     # ---- 쪽 만들기
@@ -648,7 +653,7 @@ class SettingsWindow(QWidget, OnScreen):
                        "꺼짐: 가린 곳을 클릭해도 반응하지 않아요. 잘못 누르는 걸 막고 싶을 때 끄세요.\n\n"
                        "이미 추가한 것은 메인 화면의 목록에서 하나씩 바꾸세요."))
         b.add(Row("페이드 효과", self._switch("fade"), note="가림을 풀 때 서서히 사라져요."))
-        self.r_mute = b.add(Row("가릴 때 소리도 끄기", self._switch("cover_mute"), note=MUTE_NOTE))
+        self.r_mute = b.add(Row("가릴 때 소리도 끄기", self._switch("cover_mute"), note=MUTE_NOTE, help=MUTE_HELP))
         b.add(Row("가린 곳에 테두리 표시", self._switch("share_border"), note="내 화면에만 보여요."))
         b.add(Row("빼거나 삭제할 때 확인하기", self._switch("confirm_remove")))
         b.add(Row("최근 이미지 기억하기", self._switch("keep_images"),
@@ -695,7 +700,7 @@ class SettingsWindow(QWidget, OnScreen):
                                       "끝나면 원래대로 돌려놔요."))
         self.r_apps = b.add(Row("방송·회의 프로그램", button("편집…", on_click=self._edit_share_apps), sub=True))
         b = p.box("알림")
-        b.add(Row("Windows 알림 가리기", self._switch("notify_cover"), note="알림이 뜨는 화면 오른쪽 아래를 가려요."))
+        b.add(Row("Windows 알림 가리기", self._switch("notify_cover"), note=NOTIFY_NOTE))
         self.r_notify = b.add(Row("방송·회의 중에만", self._switch("notify_only_sharing"), sub=True))
         b = p.box("자리 비움")
         self.idle_n = QSpinBox()
@@ -862,7 +867,8 @@ class SettingsWindow(QWidget, OnScreen):
         hk = self.core.hotkey_value("panic_hotkey")
         if on or ask(self, "보스 키", "가림 풀기 버튼을 없앨까요?",
                      "보스 키 화면을 단축키(%s)로만 닫을 수 있어요.\n단축키를 잊으면 %sPC에서 로그아웃해야 풀려요."
-                     % (hk, "시작 메뉴에서 창가리기를 다시 실행하거나, " if shell.start_menu_registered() else ""),
+                     % (hk, "시작 메뉴에서 ‘%s’%s 다시 실행하거나, " % (disguise.label(), josa(disguise.label(), "을를"))
+                        if shell.start_menu_registered() else ""),
                      "없애기", icon=QMessageBox.Warning, careful=True)[0]:
             self.core.set_value("boss_button", on)
         self._sync_button()
@@ -902,7 +908,7 @@ class SettingsWindow(QWidget, OnScreen):
                       note="관리자 권한으로 실행한 프로그램이 제대로 가려지지 않을 때 필요해요."))
         b = p.box()
         b.add(Row("설정 파일", button("내보내기…", on_click=self._export), button("가져오기…", on_click=self._import),
-                  help="프리셋에 저장된 창 제목도 파일에 들어가요."))
+                  help="프리셋에 저장된 창 제목과 고른 이미지 파일의 위치도 들어가요."))
         b.add(Row("설정 초기화", button("초기화", on_click=self._reset)))
         b.add(Row("실험실", button("열기", on_click=self.main.open_lab), note="아직 시험 중인 기능이에요."))
 

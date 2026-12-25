@@ -120,6 +120,21 @@ def mute(on, only=None):
     return out
 
 
+def present():
+    """지금 쓸 수 있는 스피커들의 이름."""
+    out = []
+    try:
+        with _speakers() as (_ask, devices):
+            for dev in devices:
+                try:
+                    out.append(_device_id(dev))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return out
+
+
 class Muter:
     """소리를 껐다가 껐던 것만 도로 켠다. 소리 장치의 대답이 늦을 수 있어 따로 도는 스레드에서 한다.
     그사이 빠진 장치(이어폰 등)는 다시 연결되면 켠다. 끈 채로 갑자기 꺼졌으면 다음에 켜졌을 때 켠다(path 에 적어 둔다)."""
@@ -129,9 +144,13 @@ class Muter:
         self._want = self._on = False       # 끄고 싶은가, 실제로 껐는가
         self._path, self._t = path, 0.0
         self._off = []              # 우리가 소리를 끈 장치들
+        self._seen = set()          # 끌 때부터 있던 장치들. 그 뒤에 연결된 것만 마저 끈다(사용자가 도로 켠 것은 그대로 둔다)
         try:
-            with open(path or "", encoding="utf-8") as f:
-                self._off = [d for d in json.load(f) if isinstance(d, str)]
+            if time.time() - os.path.getmtime(path or "") < 86400:      # 오래된 것이면 그 뒤에 사용자가 끈 것일 수 있다
+                with open(path, encoding="utf-8") as f:
+                    self._off = [d for d in json.load(f) if isinstance(d, str)]
+            else:
+                os.remove(path)
         except (OSError, ValueError, TypeError):
             pass
 
@@ -142,8 +161,10 @@ class Muter:
         return t
 
     def check(self):
-        """아직 도로 켜지 못한 장치가 있으면 다시 해 본다(5초에 한 번까지)."""
-        if self._off and not self._want and time.monotonic() - self._t > 5:
+        """아직 도로 켜지 못한 장치가 있으면 다시 해 본다(5초에 한 번까지). 끄고 있는 동안에는 새로 연결된 장치도 끈다."""
+        if self._want and self._on:
+            self._run()
+        elif self._off and not self._want and time.monotonic() - self._t > 5:
             self._t = time.monotonic()
             self._run()
 
@@ -152,13 +173,21 @@ class Muter:
         com = ole.CoInitializeEx(None, 0) >= 0
         try:
             with self._lock:
-                was = self._off
-                if self._want and not self._on:
-                    self._off = was + [d for d in mute(True) if d not in was]
-                elif not self._want and was:
+                was, want = self._off, self._want
+                if want:
+                    now = present()
+                    new = [d for d in now if d not in self._seen] if self._on else None
+                    if new is None or new:
+                        self._off = was + [d for d in mute(True, new) if d not in was]
+                    self._seen = self._seen | set(now) if self._on else set(now)
+                    if self._off == was and was and self._path and time.monotonic() - self._t > 600:    # 며칠을 꺼 두어도 오래된 기록이 되지 않게
+                        self._t = time.monotonic()
+                        with contextlib.suppress(OSError):
+                            os.utime(self._path)
+                elif was:
                     back = mute(False, was)
                     self._off = [d for d in was if d not in back]
-                self._on = self._want
+                self._on = want
                 if self._off != was:
                     self._save()
         finally:

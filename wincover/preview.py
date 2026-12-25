@@ -5,6 +5,7 @@
 같은 모습이 된다. 이 창 자신은 SetWindowDisplayAffinity 로 캡처에서 빼서 스스로 찍히지 않는다.
 """
 import ctypes
+import time
 from ctypes import wintypes as wt
 
 from PySide6.QtCore import QRect, QRectF, Qt, QTimer
@@ -144,6 +145,7 @@ class PreviewWindow(QWidget):
     def __init__(self, monitors, grab=grab_screen, parent=None, remote=lambda: False):
         super().__init__(parent)
         self._monitors, self._grab = monitors, grab
+        self._looked = 0.0          # 모니터 목록을 마지막으로 본 때
         self._remote = remote        # 원격 접속으로 쓰는 중이면 이 창도 원격 화면에 보여야 한다
         self._list = []
         self.setWindowTitle("공유 화면 미리보기")
@@ -193,6 +195,13 @@ class PreviewWindow(QWidget):
             self.move(x, y)
 
     # ---- 모니터 목록
+    def _check_monitors(self):
+        """띄워 둔 사이에 모니터나 해상도가 바뀌었으면 목록을 새로 읽는다."""
+        if time.monotonic() - self._looked > 1:
+            self._looked = time.monotonic()
+            if list(self._monitors()) != self._list:
+                self._reload_monitors()
+
     def _reload_monitors(self):
         try:
             self._list = list(self._monitors())
@@ -222,6 +231,7 @@ class PreviewWindow(QWidget):
             return
         if bool(self._remote()) != self._remote_was:    # 띄워 둔 사이에 원격 접속이 시작·종료됨
             self._apply_remote()
+        self._check_monitors()
         rect = self._current_rect()
         if not rect or rect[2] <= 0 or rect[3] <= 0:
             self.canvas.set_image(None, "모니터를 찾지 못했어요")

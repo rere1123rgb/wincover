@@ -203,6 +203,8 @@ def log(msg):
 
 
 damaged = False         # 설정 파일을 읽지 못해 기본값으로 시작했는가(화면에서 알린다)
+_held = False           # 다른 프로그램이 붙들고 있어서 못 읽은 설정 파일이 그대로 있는가(따로 남기기 전에는 덮어쓰지 않는다)
+_unsaved = None         # 저장하지 못한 까닭(같은 까닭은 한 번만 기록에 남긴다)
 
 
 def _keep_damaged():
@@ -358,16 +360,32 @@ def _renew(cfg):
             row["style"] = dict({k: common.get(k, cfg[k]) for k in STYLE_KEYS}, **row["style"])
 
 
+def _read():
+    """설정 파일의 글. 없으면 None. 백신이나 백업 프로그램이 잠깐 붙들고 있을 수 있어 3초까지 다시 해 본다."""
+    for i in range(30):
+        try:
+            with open(CFG_PATH, encoding="utf-8-sig") as f:
+                return f.read()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            if i == 29:
+                raise
+            time.sleep(0.1)
+
+
 def load():
+    global _held
     cfg = copy.deepcopy(DEFAULTS)
     raw = None
     try:
-        with open(CFG_PATH, encoding="utf-8") as f:
-            raw = json.load(f)
-        if not isinstance(raw, dict):
+        text = _read()
+        raw = None if text is None else json.loads(text)
+        if text is not None and not isinstance(raw, dict):
             _keep_damaged()
     except OSError:
-        pass
+        _held = True
+        _keep_damaged()
     except ValueError:
         _keep_damaged()
     if isinstance(raw, dict):
@@ -407,22 +425,36 @@ def _coerce(v, default):
 
 
 def save(cfg):
+    """설정을 파일에. 저장했으면 True."""
+    global _held, _unsaved
     _ensure_dir()
     tmp = CFG_PATH + ".tmp"
+    text = json.dumps({k: cfg[k] for k in DEFAULTS if k in cfg}, ensure_ascii=False, indent=1)
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({k: cfg[k] for k in DEFAULTS if k in cfg}, f, ensure_ascii=False, indent=1)
+        if _held:
+            if os.path.exists(CFG_PATH):
+                shutil.copyfile(CFG_PATH, CFG_PATH + ".bad")
+            _held = False
+        with open(tmp, "w", encoding="utf-8", errors="backslashreplace") as f:      # 창 제목이 그림 글자의 중간에서 잘려 있기도 하다
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, CFG_PATH)
-    except OSError:
-        pass
+        _unsaved = None
+        return True
+    except OSError as e:
+        if _unsaved != repr(e):
+            _unsaved = repr(e)
+            log("settings not saved: %s %s" % (type(e).__name__, e.winerror if hasattr(e, "winerror") else ""))
+        return False
 
 
 # ------------------------------------------------- 파일로 내보내기·가져오기
 def export_settings(cfg, path):
     """설정(프리셋 포함)을 파일 하나로. 쓰지 못하면 OSError."""
-    data = {"app": APP_ID, "settings": {k: cfg[k] for k in DEFAULTS if k in cfg and k not in LOCAL_KEYS}}
+    data = {"app": APP_ID, "here": recall.here(cfg.get("salt", "")), "settings": {k: cfg[k] for k in DEFAULTS if k in cfg and k not in LOCAL_KEYS}}
     text = json.dumps(data, ensure_ascii=False, indent=1)
-    with open(path, "w", encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8", errors="backslashreplace") as f:
         f.write(text)
 
 
@@ -439,8 +471,15 @@ def _drop_network_images(v):
             _drop_network_images(x)
 
 
-def import_settings(path):
-    """내보낸 파일(또는 settings.json)에서 쓸 수 있는 값만 담은 dict.
+def _drop_strange_windows(presets):
+    """닫힌 채 프리셋에 담긴 창은 담은 PC에서만 알아볼 수 있다. 다른 PC에서 온 것은 목록에 넣어도 다시 가려지지 않으니 뺀다."""
+    for p in presets.values():
+        if isinstance(p.get("targets"), list):
+            p["targets"] = [t for t in p["targets"] if t.get("title") or not t.get("trace")]
+
+
+def import_settings(path, salt=""):
+    """내보낸 파일(또는 settings.json)에서 쓸 수 있는 값만 담은 dict. salt = 이 PC의 것.
     못 읽으면 OSError, 창가리기 설정이 아니면 ValueError."""
     if os.path.getsize(path) > IMPORT_MAX:
         raise ValueError("too big")
@@ -448,12 +487,15 @@ def import_settings(path):
         text = f.read()
     try:
         raw = json.loads(text)
+        here = isinstance(raw, dict) and (raw.get("here") or recall.here(fit_all(raw, ["salt"]).get("salt", "")))
         if isinstance(raw, dict) and raw.get("app") == APP_ID:
             raw = raw.get("settings")
         if not isinstance(raw, dict) or sum(k in DEFAULTS for k in raw) < 5:
             raise ValueError("not our settings")
         out = fit_all(raw, [k for k in DEFAULTS if k not in LOCAL_KEYS])
         _drop_network_images(out)
+        if here != recall.here(salt):
+            _drop_strange_windows(out.get("presets", {}))
         _renew(dict(DEFAULTS, **out))
     except RecursionError:          # 일부러 깊게 겹쳐 만든 파일
         raise ValueError("too deep")

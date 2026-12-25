@@ -6,6 +6,7 @@ import json
 import os
 import queue
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -363,6 +364,73 @@ class TaskbarTest(unittest.TestCase):
                     above, bar = (im.pixelColor(2, 400 - tall + dy).lightness() for dy in (-3, 3))
                     self.assertGreater(above, 200, (new, w))
                     self.assertEqual(bar < 60, not new, (new, w, bar))
+
+
+class MuterTest(unittest.TestCase):
+    """소리를 끄고 있는 동안 장치가 바뀔 때."""
+
+    def setUp(self):
+        self.dev = {"스피커": False}            # 장치: 꺼져 있는가
+
+        def mute(on, only=None):
+            out = [d for d, off in self.dev.items() if (only is None or d in only) and off != on]
+            self.dev.update({d: on for d in out})
+            return out if on else [d for d in self.dev if only is None or d in only]
+        for name, fn in (("mute", mute), ("present", lambda: list(self.dev))):
+            p = mock.patch.object(sound, name, fn)
+            p.start()
+            self.addCleanup(p.stop)
+        self.m = sound.Muter()
+
+    def test_speaker_connected_meanwhile(self):
+        self.dev["모니터"] = True              # 사용자가 꺼 둔 것
+        self.m.set(True).join(5)
+        self.dev["이어폰"] = False
+        self.m.check()
+        self.assertEqual(self.dev, {"스피커": True, "모니터": True, "이어폰": True})
+        self.dev["이어폰"] = False             # 사용자가 도로 켰다
+        self.m.check()
+        self.assertFalse(self.dev["이어폰"])
+        self.m.set(False).join(5)
+        self.assertEqual(self.dev, {"스피커": False, "모니터": True, "이어폰": False})
+
+    def test_on_again_while_it_is_being_switched_off(self):
+        self.m.set(True).join(5)
+        real, turns = sound.mute, []
+
+        def slow(on, only=None):
+            if not on and not turns:
+                turns.append(self.m.set(True))          # 켜는 도중에 보스 키를 또 눌렀다
+            return real(on, only)
+        with mock.patch.object(sound, "mute", slow):
+            self.m.set(False).join(5)
+            turns[0].join(5)
+        self.assertEqual(self.dev, {"스피커": True})
+
+    def test_record_stays_fresh(self):
+        """며칠을 꺼 두어도 기록이 오래된 것이 되지 않는다."""
+        with tempfile.TemporaryDirectory() as d:
+            m = sound.Muter(os.path.join(d, "muted.json"))
+            m.set(True).join(5)
+            os.utime(m._path, (time.time() - 3 * 86400,) * 2)
+            m._t = -1e9
+            m.check()
+            self.assertLess(time.time() - os.path.getmtime(m._path), 60)
+            m.set(False).join(5)
+            self.assertFalse(os.path.exists(m._path))
+
+    def test_left_off_by_force(self):
+        """끈 채로 갑자기 꺼졌으면 다음에 켜졌을 때 켠다. 하루가 지났으면 그 뒤에 사용자가 끈 것일 수 있으니 그대로 둔다."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "muted.json")
+            for age, back in ((60, True), (3 * 86400, False)):
+                self.dev["스피커"] = True
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(["스피커"], f)
+                os.utime(path, (time.time() - age,) * 2)
+                m = sound.Muter(path)
+                m.check()
+                self.assertEqual((self.dev["스피커"], os.path.exists(path)), (not back, False), age)
 
 
 if __name__ == "__main__":

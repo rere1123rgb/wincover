@@ -9,7 +9,7 @@ from PySide6.QtCore import QBuffer, QIODevice, QRect, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QTransform
 
 from . import base
-from .base import ICONS, Pen, caption_buttons, wrap
+from .base import ICONS, Pen, caption_buttons, done_day, workday, wrap
 from .browser import frame
 
 
@@ -18,12 +18,11 @@ def _today(now):
 
 
 def _workdays(now):
-    """오늘부터 거꾸로 평일."""
-    day = _today(now)
+    """TALK 이 다 오간 마지막 평일부터 거꾸로."""
+    day = done_day(now, "messenger")
     while True:
-        if day.weekday() < 5:
-            yield day
-        day -= datetime.timedelta(days=1)
+        yield day
+        day = workday(day - datetime.timedelta(days=1))
 
 
 def _clip(p, x, y, w, h):
@@ -195,13 +194,12 @@ def _rail(p, y, H):
         p.circle(43, H - 17, 5, "#2e9e4f", "#ebebf0", 2)
 
 
-def _room_time(i, days):
-    if i < 7:
+def _room_time(i, days, today):
+    """i 번째 대화방의 마지막 글이 온 때. 오늘 온 것만 시각으로."""
+    day = days[0 if i < 7 else 1 if i < 11 else min(len(days) - 1, (i - 11) // 2 + 2)]
+    if day == today:
         return ("오후 3:12", "오후 2:58", "오후 2:31", "오후 1:47", "오후 1:05", "오전 11:26", "오전 10:14")[i]
-    if i < 11:
-        return "어제"
-    day = days[min(len(days) - 1, (i - 11) // 2 + 2)]
-    return f"{day.month}월 {day.day}일"
+    return "어제" if (today - day).days == 1 else f"{day.month}월 {day.day}일"
 
 
 def _rooms(v, x, y, w, H):
@@ -242,7 +240,7 @@ def _rooms(v, x, y, w, H):
             else:
                 _avatar(p, x + 36, y + 31, 19, name.split(" ")[0], PEOPLE.get(name.split(" ")[0], ("", color))[1])
                 p.circle(x + 49, y + 44, 5.5, "#2e9e4f" if k % 3 else "#d99a1b", "#f7f7f9", 2)
-            when = _room_time(i, days)
+            when = _room_time(i, days, _today(v.now))
             tw = p.width(when, 11)
             p.text(x + w - 14 - tw, y + 21, when, 11, "#85858d")
             p.text(x + 64, y + 21, name, 13, "#1c1c22", bold=bool(unread) or sel, w=w - 86 - tw)
@@ -706,7 +704,7 @@ def _side(v, x, y, w, bottom, total):
         maxw = w - 32
         _clip(p, x, y, w, end - y)
         cy = end - 4
-        clock = datetime.datetime(*v.now[:6])
+        clock = datetime.datetime.fromtimestamp(v.start(1) + v.step)
         for ago, name, text in _meet_messages(v.step):
             lines = wrap(p, text, maxw - 20, 12.5)
             bh = len(lines) * 19 + 12

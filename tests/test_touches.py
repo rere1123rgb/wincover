@@ -8,11 +8,12 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import sandbox  # noqa: E402,F401
 from PIL import Image                                               # noqa: E402
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt                # noqa: E402
+from PySide6.QtCore import QEvent, QKeyCombination, QPoint, QRect, Qt       # noqa: E402
+from PySide6.QtGui import QKeySequence                              # noqa: E402
 from PySide6.QtTest import QTest                                    # noqa: E402
-from PySide6.QtWidgets import QAbstractButton, QApplication, QWidget        # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QWidget        # noqa: E402
 
-from wincover import config, controls, gui, widgets                 # noqa: E402
+from wincover import config, controls, gui, settings_window, widgets        # noqa: E402
 import test_notice                                                  # noqa: E402
 import test_windows                                                 # noqa: E402
 from test_undo import panel, window                                 # noqa: E402
@@ -130,6 +131,130 @@ class RowTest(Base):
             self.assertEqual(d.title_cb is not None, there)
         s = self.settings()
         self.assertTrue(any("영역은 창이 아니라서" in r.note.text() for r in s.findChildren(controls.Row)))
+
+    def test_title_that_looks_like_markup(self):
+        """창 제목은 웹 페이지가 정한다. <img> 같은 것이 있어도 글자 그대로 보인다."""
+        title, seen = "<img src=p.png> & <b>표</b> - MDN", []
+        self.eng.rows = {1: window(1, title)}
+        self.core.changed.emit()
+
+        def look(box):
+            seen.extend((q.textFormat(), q.text()) for q in box.findChildren(QLabel) if title in q.text().replace("\n", " "))
+        with mock.patch.object(gui.QMessageBox, "exec", look):
+            gui.ask(self.win, "제목", "‘%s’ 뺄까요?" % title, "· %s\n· 둘째 줄" % title, "빼기")
+            gui.tell(self.win, title)
+        self.assertEqual([f for f, _t in seen], [Qt.PlainText] * 3)
+        self.assertIn("\n· 둘째 줄", seen[1][1])
+        self.win.toast.show_text(title)
+        self.assertEqual(self.win.toast.text.textFormat(), Qt.PlainText)
+        self.core.remove(1)
+        for tip in (self.win._rows[1].name.toolTip(), self.win.btn_undo.toolTip(), controls.ElidedLabel(title).toolTip()):
+            self.assertIn("&lt;img src=p.png&gt; &amp; &lt;b&gt;", tip)
+
+
+class PickTest(Base):
+    picker = test_windows.WindowsTest.picker
+
+    def test_taken_off_the_list_while_picking(self):
+        """창 고르기를 띄워 둔 사이에 목록에서 뺀 창도 고르면 가린다."""
+        d, _selected = self.picker(3, w1=True, w2=False)
+        self.eng.rows.pop(1)
+        for i in (1, 2):
+            d.cards[i].set_selected(True)
+        with mock.patch.object(self.core, "add_window") as add:
+            d.confirm()
+        self.assertEqual(([c.args[0] for c in add.call_args_list], self.eng.rows[2]["enabled"]), ([1], True))
+
+
+class HotkeyTest(Base):
+    def test_shift_with_digits_and_symbols(self):
+        """Shift 와 함께 누르면 Qt 는 ! 로 알려 주지만, 칸과 설정에는 1 로 적힌다."""
+        for up, low in zip("!@#$%^&*()_+{}|:\"<>?~", "1234567890-=[]\\;',./`"):
+            got = gui.qt_to_hotkey(QKeySequence(QKeyCombination(Qt.ControlModifier | Qt.ShiftModifier, Qt.Key(ord(up)))))
+            self.assertEqual(got, "Ctrl+Shift+" + low)
+            self.assertIsNotNone(gui.eng.parse_hotkey(got), got)
+        r = settings_window.HotkeyRow(self.core, "hotkey")
+        self.addCleanup(r.release)
+        r.edit.setKeySequence(QKeySequence("Ctrl+Shift+!"))
+        r._finished()
+        self.assertEqual((self.cfg["hotkey"], r.edit.keySequence().toString(), r.warn.text()), ("Ctrl+Shift+1", "Ctrl+Shift+1", ""))
+
+
+class UpdateTest(Base):
+    def test_cover_switched_on_while_downloading(self):
+        """받는 사이에 켰으면 끝내지 않고 창에 알린다. 풀려도 된다고 했을 때도 보스 키 화면은 풀지 않는다."""
+        c, p = self.core, mock.Mock()
+        self.eng.away = ""
+        c.quit, c.manifest = mock.Mock(), mock.Mock(version=7, date="", note="", items=[])
+        for auto in (True, False):
+            self.eng.rows = {}
+            with mock.patch.object(gui.threading, "Thread"):
+                if auto:
+                    c.start_download(auto=True)
+                d = gui.UpdateDialog(c, self.win, mock.Mock(kind="available", manifest=c.manifest))
+                self.addCleanup(d.close)
+                d.start_update()
+            d._on_progress(9, 9)
+            self.assertTrue(d.btn1.isHidden())
+            self.eng.rows = {1: window(1, "가")}
+            c._on_inst_ready(p)
+            self.assertEqual((c.quit.called, p.kill.call_count, c.update_busy, c.auto_pending), (False, 1 if auto else 2, False, auto))
+            self.assertEqual((d.btn1.isHidden(), "가리는 중이라" in d.body.text()), (False, not auto))
+        with mock.patch.object(gui.threading, "Thread"):
+            c.start_download()
+        self.assertFalse(c._update_stops(p))
+        self.eng.panic = True
+        self.assertTrue(c._update_stops(p))
+
+    def ready(self):
+        """설치하는 쪽이 준비를 마쳤을 때까지 간 업데이트 창과 그 프로세스."""
+        c, p = self.core, mock.Mock()
+        self.eng.away, self.eng.rows = "", {}
+        c.quit, c.manifest = mock.Mock(), mock.Mock(version=7, date="", note="<img src=x>", items=[])
+        with mock.patch.object(gui.threading, "Thread"):
+            d = gui.UpdateDialog(c, self.win, mock.Mock(kind="available", manifest=c.manifest))
+            self.addCleanup(d.close)
+            self.assertEqual(d.body.textFormat(), Qt.PlainText)
+            d.start_update()
+        d._on_progress(9, 9)
+        return d, p
+
+    def test_window_closed_while_installing(self):
+        d, p = self.ready()
+        d.close()
+        with mock.patch.object(gui.installer, "call_off") as off, mock.patch.object(gui.threading, "Thread", lambda target, args, **_k: mock.Mock(start=lambda: target(*args))):
+            self.core._on_inst_ready(p)
+        self.assertEqual((off.call_args[0][0], self.core.quit.called, self.core.update_busy), (p, False, False))
+
+    def test_not_while_something_is_asked(self):
+        """확인 창이나 파일 고르는 창이 떠 있으면 저절로 하는 업데이트는 조금 뒤로 미룬다."""
+        c = self.core
+        self.eng.away, self.eng.rows = "", {}
+        self.cfg["update_auto"], c.manifest = True, mock.Mock(version=7)
+        with mock.patch.object(c, "start_download") as go, mock.patch.object(gui.QApplication, "activeModalWidget", lambda: self.win):
+            c.try_auto_install()
+            self.assertEqual((go.called, c.auto_pending, c._again_t.isActive()), (False, True, True))
+        with mock.patch.object(c, "start_download") as go:
+            c._auto_again()
+            self.assertEqual((go.called, c.auto_pending), (True, False))
+
+
+class SaveTest(Base):
+    def test_said_once(self):
+        said = []
+        self.core.notify_once.connect(said.append)
+        for ok, n in ((True, 0), (False, 1), (False, 1), (True, 1), (False, 2)):
+            with mock.patch.object(config, "save", return_value=ok):
+                self.core._flush()
+            self.assertEqual(len(said), n)
+
+
+class AwayTest(Base):
+    def test_region_of_a_monitor_that_is_away(self):
+        self.eng.rows = {-1: test_windows.panel(-1, "영역 1", (1, 2, 30, 40)), -2: test_windows.panel(-2, "영역 2", (1, 2, 30, 40), away=True)}
+        self.core.changed.emit()
+        a, b = (self.win._rows[i].hint for i in (-1, -2))
+        self.assertEqual((a.isHidden(), b.isHidden(), b.text()), (True, False, "이 영역이 있던 모니터가 지금은 연결되어 있지 않아요"))
 
 
 class SampleTest(Base):

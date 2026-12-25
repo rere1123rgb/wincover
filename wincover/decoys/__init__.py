@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """위장 화면: 평범한 사무용 프로그램 창이나 Windows 화면을 필요한 크기 그대로 그린다(잘라 붙이지 않는다)."""
+import datetime
 import threading
 import time
 import traceback
@@ -9,7 +10,7 @@ from PySide6.QtGui import QColor, QImage, QPainter
 
 from . import browser, code, dino, documents, mail, notepad, office, screens, study, talk, terminal, tools, work
 from . import taskbar as bars
-from .base import NEW_WINDOWS, Pen, Win
+from .base import NEW_WINDOWS, SWITCH, Pen, Win, done_day
 
 GROUPS = (      # 고를 때의 묶음: (이름, ((이름표, 보이는 이름), …))
     ("문서", (("excel", "엑셀"), ("word", "워드"), ("powerpoint", "파워포인트"), ("hwp", "한글"), ("pdf", "PDF 문서"), ("notepad", "메모장"))),
@@ -81,12 +82,22 @@ def step(kind, sec):
     return STEPS[kind](sec) if kind in STEPS else 0
 
 
-def draw(kind, w, h, scale=1.0, name="", caption=True, taskbar=False, dark=False, now=None, step=0, sec=1.0):
+def phase(kind, now):
+    """시계가 없는 kind 화면이 시각에 따라 달라지면 바뀌는 값: 보이는 날이 오늘에서 며칠 전인가(0 이하).
+    시각과 상관없는 화면은 늘 0."""
+    if kind not in SWITCH:
+        return 0
+    return (done_day(now, kind) - datetime.date(now.tm_year, now.tm_mon, now.tm_mday)).days
+
+
+def draw(kind, w, h, scale=1.0, name="", caption=True, taskbar=False, dark=False, now=None, step=0, sec=1.0,
+         born=None):
     """kind 화면을 w×h 물리 픽셀로 그린다(Format_RGB32).
 
     scale=DPI/96, name=문서 이름, caption=False 면 제목 줄 없이(진짜 제목 줄이 위에 남는 경우),
     taskbar=True 면 모니터 전체(최대화 창 + 작업 표시줄), now=시계에 보일 time.struct_time, step=장면 번호(step()).
     모니터 전체로 보이는 화면(FULL)에는 창 모양과 작업 표시줄이 없다. sec 는 움직이는 부분(MOVING)의 시각.
+    born=이 화면이 처음 뜬(장면 0 이 시작한) time.time(). 화면에 이미 있는 줄의 시각은 이것으로 정한다.
     """
     kind = kind if kind in LABELS else DEFAULT
     w, h, s, now = max(1, int(w)), max(1, int(h)), max(.5, float(scale)), now or time.localtime()
@@ -103,7 +114,7 @@ def draw(kind, w, h, scale=1.0, name="", caption=True, taskbar=False, dark=False
         name += ext
     q.save()
     q.setClipRect(0, 0, w, h - bar)
-    DRAW[kind](Win(p, w / s, (h - bar) / s, name, caption and not full, taskbar, dark, now, step, sec))
+    DRAW[kind](Win(p, w / s, (h - bar) / s, name, caption and not full, taskbar, dark, now, step, sec, born))
     q.restore()
     if full:
         pass
@@ -132,6 +143,7 @@ class Painter:
         self._want = OrderedDict()              # 누구 -> (그림 이름, 그리는 함수). 가장 나중에 부탁한 것만
         self._got = OrderedDict()               # 그림 이름 -> QImage
         self._using = {}                        # 누구 -> 지금 쓰는 그림 이름
+        self._last = {}                         # 누구 -> 마지막으로 다 그린 (그림 이름, QImage)
         self._cv = threading.Condition()
         self._thread = None
 
@@ -156,10 +168,17 @@ class Painter:
                 self._cv.notify()
             return im
 
+    def last(self, who, same):
+        """마지막으로 다 그린 그림. 이름이 same 으로 시작하지 않으면(다른 화면이나 크기) None."""
+        with self._cv:
+            key, im = self._last.get(who, ((), None))
+            return im if key[:len(same)] == same else None
+
     def forget(self, who):
         """이제 위장 화면을 쓰지 않는다."""
         with self._cv:
             self._want.pop(who, None)
+            self._last.pop(who, None)
             if self._using.pop(who, None):
                 self._trim()
 
@@ -182,8 +201,11 @@ class Painter:
                 self._log("decoy error\n" + traceback.format_exc())
                 im = None
             with self._cv:
-                if self._want.get(who, (None,))[0] == key:
+                asked = who in self._want
+                if asked and self._want[who][0] == key:
                     del self._want[who]
+                if asked and im is not None:
+                    self._last[who] = key, im
                 if im is not None:
                     self._got[key] = im
                     self._trim()

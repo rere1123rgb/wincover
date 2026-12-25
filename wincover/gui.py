@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog
 from . import APP_NAME, config, decoys, disguise, engine as eng, installer, labfx, meeting, ownicons, recall, shell, theme
 from . import version as _version
 from .controls import (ClearEdit, ElidedLabel, FitScroll, HelpDot, OnScreen, Switch, ToastBar, broken, button, icon_button, label,
-                       repolish, run, screen_at_cursor, set_checked, set_quietly, show_if)
+                       plain_tip, repolish, run, screen_at_cursor, set_checked, set_quietly, show_if)
 from .engine import is_monitor, is_region
 from .lab import LabWindow
 from .notice import Notice, quiet
@@ -47,7 +47,7 @@ HOTKEY_COMMON = {"Ctrl+" + c for c in "ACFNOPSTVWXYZ"} | {"Alt+F4"}   # 전역 �
 HOTKEY_LABELS = {"hotkey": "가리기 켜기/끄기", "window_hotkey": "현재 창 가리기",
                  "panic_hotkey": "보스 키", "reveal_key": "키를 누르는 동안 보기"}
 BOSS_HELP = ("급할 때 단축키 한 번으로 모니터 화면을 Windows 업데이트 화면이나 업무 화면으로 바꿔요.\n"
-             "소리도 함께 꺼지고, 단축키를 다시 누르면 원래 화면으로 돌아와요.")
+             "단축키를 다시 누르면 원래 화면으로 돌아와요.")
 IDLE_MODES = {"solid": "가리는 중인 곳을 단색으로", "all": "설정해 둔 가리기 모두 켜기"}
 LOCK_MODES = {"solid": "화면 전체를 단색으로", "all": "설정해 둔 가리기 모두 켜기"}
 PRESET_LABELS = {
@@ -203,6 +203,7 @@ CAPTURE_WARN = "이 창은 흐림·모자이크를 쓸 수 없어서 회색으�
 CAPTURE_WARN_ADMIN = "관리자 권한으로 실행한 프로그램이라 흐림·모자이크 대신 회색으로 가려요."
 SPOT_WARN = "이 창은 ‘마우스 주변만 보기’를 쓸 수 없어요."
 SPOT_WARN_ADMIN = "관리자 권한으로 실행한 프로그램이라 ‘마우스 주변만 보기’를 쓸 수 없어요."
+BAR_WARN_ADMIN = "관리자 권한으로 실행한 프로그램이라 작업 표시줄에 제목과 미리보기가 그대로 보여요."
 CLOSED_OUT = "다시 열어도 가리지 않아요."
 UPDATE_CHECK_MS = 12 * 3600 * 1000
 
@@ -228,6 +229,7 @@ def _set_affinity(w, on):
     try:
         if isinstance(w, PreviewWindow) or getattr(w, "own_affinity", False):      # 스스로 정하는 창
             return
+        w.setProperty("unseen", bool(on))
         _user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(w.winId())),
                                          WDA_EXCLUDEFROMCAPTURE if on else 0)
     except Exception:
@@ -242,8 +244,10 @@ class HideOwnFilter(QObject):
         self.on = on
 
     def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow() and self.on():
-            _set_affinity(obj, True)
+        if ev.type() == QEvent.Show and isinstance(obj, QWidget) and obj.isWindow():
+            on = self.on()
+            if on or obj.property("unseen"):        # 숨어 있는 사이에 설정이 꺼졌으면 푼다
+                _set_affinity(obj, on)
         return False
 
 
@@ -287,7 +291,7 @@ class Core(QObject):
         self.update_busy = False
         self.auto_pending = False
         self._cancel = False
-        self._auto_run = False
+        self._auto_run = self._agreed = False
         self._pick_timer = None
         self._engine_evt.connect(self._on_engine)
         engine.on_change = self._engine_evt.emit        # 엔진 스레드 -> queued
@@ -313,6 +317,7 @@ class Core(QObject):
         self._dl_done.connect(self._on_dl_done)
         self._inst_ready.connect(self._on_inst_ready)
         self.checked.connect(self.on_checked)
+        self._saved = True               # 마지막으로 저장한 것이 되었는가
         self._save_t = QTimer(self, singleShot=True, interval=500)
         self._save_t.timeout.connect(self._flush)
         self._hl_next = None
@@ -321,6 +326,8 @@ class Core(QObject):
         self._redraw_t = QTimer(self, interval=50)
         self._redraw_t.timeout.connect(self._redraw_tick)
         self._redraw_dirty = False
+        self._again_t = QTimer(self, singleShot=True, interval=60000)
+        self._again_t.timeout.connect(self._auto_again)
         self._periodic = QTimer(self, interval=UPDATE_CHECK_MS)
         self._periodic.timeout.connect(lambda: self.check_async("timer"))
         self._pick_hint = None
@@ -429,6 +436,17 @@ class Core(QObject):
         if self.auto_pending and not self._covering():
             self.try_auto_install()
 
+    def _modal(self):
+        """확인 창이나 파일 고르는 창이 떠 있어 저절로 업데이트할 때가 아닌가. 그러면 조금 뒤에 다시 해 본다."""
+        on = QApplication.activeModalWidget() is not None
+        if on:
+            self._again_t.start()
+        return on
+
+    def _auto_again(self):
+        if self.auto_pending and not self._covering():
+            self.try_auto_install()
+
     def _covering(self):
         """무엇이든 가리고 있는가(보스 키, 자리 비움·잠금 포함). 그동안 저절로 업데이트하면 가림이 풀린다."""
         return bool(self.active_count() or self.engine.panic or self.engine.away)
@@ -473,7 +491,8 @@ class Core(QObject):
                     return False
             finally:
                 self._confirming = False
-        return self.remove(tid)
+        now = self.target(tid, t.get("uid"))        # 묻는 사이에 창이 닫히거나 다시 열리면 번호가 바뀐다
+        return self.remove(now["id"]) if now else False
 
     def remove(self, tid):
         """확인 없이 바로 뺀다. 되돌릴 수 있게 기록을 남긴다."""
@@ -520,6 +539,10 @@ class Core(QObject):
     def can_undo(self):
         return bool(self.undo_stack)
 
+    def last_step(self):
+        """되돌릴 차례인 일. 없으면 None."""
+        return self.undo_stack[-1] if self.undo_stack else None
+
     def undo_text(self):
         return self.undo_stack[-1]["text"] if self.undo_stack else ""
 
@@ -547,9 +570,9 @@ class Core(QObject):
             self._flush()
             self.presets_changed.emit()
         elif e["type"] == "preset_put":
-            if e["name"] in self.cfg["presets"]:
+            if self.cfg["presets"].get(e["name"]) == e["new"]:
                 self.cfg["presets"][e["name"]] = e["old"]
-            else:                       # 그사이 이름을 바꿨거나 지웠다
+            else:                       # 그사이 이름을 바꿨거나, 지웠거나, 그 이름으로 또 저장했다
                 self.cfg["presets"] = self._with_presets({e["name"]: e["old"]})
             self._flush()
             self.presets_changed.emit()
@@ -650,7 +673,7 @@ class Core(QObject):
     def import_settings(self, path, parent=None):
         """내보낸 파일의 설정으로 바꾼다(물어보고). 했으면 True."""
         try:
-            new = config.import_settings(path)
+            new = config.import_settings(path, self.cfg["salt"])
         except (OSError, ValueError) as e:
             tell(parent, "이 파일에는 가져올 설정이 없어요." if isinstance(e, ValueError) else "파일을 읽지 못했어요.",
                  icon=QMessageBox.Warning)
@@ -808,7 +831,7 @@ class Core(QObject):
     def add_windows(self, items, auto):
         """items: [(hwnd, label, 이미 가리는 중?, exe 이름)]"""
         for hwnd, name, covered, _exe in items:
-            if covered:
+            if covered and self.target(hwnd):       # 고르는 사이에 목록에서 뺐을 수 있다
                 self.enable(hwnd, True)
             else:
                 self.add_window(hwnd, name)
@@ -851,6 +874,9 @@ class Core(QObject):
 
     def take_out(self, key, values, name):
         """설정 목록(항상 가릴 프로그램·창 제목, 방송·회의 프로그램)에서 뺀다. 되돌릴 수 있다."""
+        if key == "share_apps" and not set(self.share_apps()) - set(values):       # 빈 목록은 기본 목록이라는 뜻이다
+            self.toast.emit("프로그램이 하나는 있어야 해요. 쓰지 않으려면 ‘방송·회의 중 자동 가리기’를 끄세요")
+            return
         with self._undoable("‘%s’ 빼기" % name):
             if key == "share_apps":
                 self.set_share_apps([a for a in self.share_apps() if a not in values])
@@ -880,7 +906,10 @@ class Core(QObject):
         return c
 
     def _flush(self):
-        config.save(self._cfg_to_save())
+        saved = config.save(self._cfg_to_save()) is not False
+        if self._saved and not saved:
+            self.notify_once.emit("설정을 저장하지 못했어요. 디스크에 빈 공간이 있는지 확인해 주세요")
+        self._saved = saved
 
     def set_value(self, key, value):
         """가림 효과 설정(STYLE_KEYS)·마우스 주변(spot_*)·그 밖의 값. 엔진이 읽는 값은 저장만 한다."""
@@ -1080,7 +1109,7 @@ class Core(QObject):
         """대상 목록을 순서와 상관없이 비교하기 위한 값."""
         out = []
         for t in tg:
-            skip = ("capture_only", "trace") if t.get("title") else ("capture_only",)       # capture_only = 옛 판의 값
+            skip = ("capture_only", "many", *(("trace",) if t.get("title") else ()))        # capture_only = 옛 판의 값
             d = {k: v for k, v in t.items() if v is not None and v != {} and k not in skip}
             if t.get("kind") == "monitor":      # 해상도나 번호만 바뀐 것은 같은 모니터다
                 d = {k: v for k, v in d.items() if k not in ("rect", "monitor_dev")} | {"monitor_id": monitor_key(t)}
@@ -1131,7 +1160,7 @@ class Core(QObject):
             return False
         new, old = self.snapshot_preset(targets), self.cfg["presets"].get(name)
         if old is not None and old != new:
-            self._push_undo({"type": "preset_put", "text": "프리셋 ‘%s’ 덮어쓰기" % name, "name": name, "old": old})
+            self._push_undo({"type": "preset_put", "text": "프리셋 ‘%s’ 덮어쓰기" % name, "name": name, "old": old, "new": copy.deepcopy(new)})
         self.cfg["presets"][name] = new
         self._save_soon()
         self.presets_changed.emit()
@@ -1164,9 +1193,15 @@ class Core(QObject):
         return d
 
     def _preset_targets(self):
-        """지금 가림막을 프리셋에 담는 모양으로(창은 프로그램·제목, 영역은 위치, 모니터는 고유 이름)."""
+        """지금 가림막을 프리셋에 담는 모양으로(창은 프로그램·제목, 영역은 위치, 모니터는 고유 이름).
+        프리셋이 없는 창 대신 가린 창은, 고친 것이 없으면 담지 않는다: 원래 창이 닫힌 창으로 남아 있다."""
+        def look(t):
+            return bool(t["enabled"]), bool(t.get("locked")), t.get("style") or None, t.get("in_use"), t.get("own_title") or None
         tg = []
+        stood = {t["stand"]: look(t) for t in self._own_targets() if t.get("closed") and t.get("stand")}
         for t in self._own_targets():
+            if t["id"] in stood and not t.get("named") and look(t) == stood[t["id"]]:
+                continue
             if t["kind"] == "window":
                 if t.get("closed"):         # 제목은 모르고 자취만 안다
                     exe, title = os.path.basename(t["trace"]["path"]).lower(), ""
@@ -1181,6 +1216,8 @@ class Core(QObject):
                 tg.append({"kind": "window", "exe": exe, "title": title, "locked": bool(t.get("locked"))})
                 if t.get("closed"):
                     tg[-1]["trace"] = dict(t["trace"], path=exe)
+                elif not recall.flows(exe) and self._flows(t):
+                    tg[-1]["many"] = True
                 if t.get("in_use") is not None:
                     tg[-1]["in_use"] = bool(t["in_use"])
                 if t.get("own_title"):
@@ -1228,25 +1265,49 @@ class Core(QObject):
         return copy.deepcopy(config.fit_all(raw, config.PRESET_KEYS))
 
     def _match_windows(self, targets):
-        """프리셋에 담긴 창들을 떠 있는 창에서 찾는다: ({창: 담긴 설정}, [없는 창의 설정]).
-        같은 프로그램에서 제목이 같은 것 > 제목이 들어간 것 > 지금 가리고 있는 것 > 맨 앞 창. 닫힌 채 담긴 창은 제목이 같은 것만."""
+        """프리셋에 담긴 창들을 떠 있는 창에서 찾는다: ({창: 담긴 설정}, [닫힌 창으로 둘 설정]).
+        같은 프로그램에서 제목이 같은 것 > 제목이 들어간 것 > 가리는 동안 그 제목이었던 것. 닫힌 채 담긴 창은 여기까지만.
+        제목으로 못 찾으면 제목만 바뀐 같은 창일 수도, 다른 창일 수도 있다. 지금 가리고 있거나 달리 고를 창이 없을 때만 그 창을 가리고,
+        제목이 저절로 바뀌는 프로그램이 아니면 담긴 창도 닫힌 창으로 남긴다. 문서마다 창이 따로인 프로그램은 대신 가리지 않는다."""
         want = [t for t in targets if t.get("kind") == "window" and t.get("exe")]
         found, wins = {}, []
-        mine = [t["id"] for t in self._own_targets() if t["kind"] == "window" and not t.get("closed")]     # 제목을 지워 둔 창은 list_windows 에 안 나온다
-        for h in dict.fromkeys(mine + [h for h, _l in eng.list_windows()]):
+        mine = {t["id"]: t for t in self._own_targets() if t["kind"] == "window" and not t.get("closed")}   # 제목을 지워 둔 창은 list_windows 에 안 나온다
+        for h in dict.fromkeys([*mine, *(h for h, _l in eng.list_windows())]):
             try:
                 wins.append((h, eng.window_exe(h)[1], self.engine.title_of(h).strip()))
             except Exception:
                 continue
-        for fits in (lambda a, b: a and a == b, lambda a, b: a and a.lower() in b.lower(), lambda a, b: True):
+
+        def take(t, h):
+            found[h] = t
+            want.remove(t)
+
+        def was(h, exe, title):
+            seen = self._preset_trace(mine.get(h) or {})
+            return seen is not None and seen.fits({exe}, title) > recall.PROGRAM
+        same = lambda h, exe, a, b: recall.plain(a) == recall.plain(b)                              # noqa: E731
+        for fits in (same, lambda h, exe, a, b: exe not in recall.DOCS and a.lower() in b.lower(), lambda h, exe, a, b: was(h, exe, a)):
             for t in want[:]:
-                trace = self._preset_trace(t)
+                trace, name = self._preset_trace(t), str(t.get("title") or "")
                 h = next((h for h, exe, title in wins if h not in found and exe == t["exe"]
-                          and (trace.fits({exe}, title) > recall.PROGRAM if trace else fits(str(t.get("title") or ""), title))), None)
+                          and (trace.fits({exe}, title) > recall.PROGRAM if trace else name and fits(h, exe, name, title))), None)
                 if h is not None:
-                    found[h] = t
-                    want.remove(t)
-        return found, want
+                    take(t, h)
+        too = []
+        for t in [t for t in want if not self._preset_trace(t) and t["exe"] not in recall.DOCS]:
+            left = [h for h, exe, _title in wins if exe == t["exe"] and h not in found]
+            rest = sum(w["exe"] == t["exe"] and not self._preset_trace(w) for w in want)
+            h = next((h for h in left if h in mine), left[0] if left and len(left) <= rest else None)
+            if h is not None:
+                take(t, h)
+                if t.get("title") and not (recall.flows(t["exe"]) or t.get("many") or h in mine and self._flows(mine[h])):
+                    too.append(dict(t, stand=h))
+        return found, want + too
+
+    def _flows(self, t):
+        """제목이 자주 바뀌는 창인가(t = 목록의 한 줄)."""
+        trace = self._preset_trace(t)
+        return trace is not None and trace.many
 
     def _preset_trace(self, t):
         """닫힌 채 프리셋에 담긴 창의 자취. 열려 있을 때 담았으면 None."""
@@ -1257,7 +1318,7 @@ class Core(QObject):
         """프리셋에 담긴 창이 지금 없으면 닫힌 창으로 목록에 넣는다."""
         trace, title = self._preset_trace(t) or recall.Trace(self.cfg["salt"], path=str(t["exe"])), str(t.get("title") or "")
         trace.see(title)
-        return dict(t, id=0, closed=True, trace=trace.state(), label=t.get("label") if t.get("named") else title)
+        return dict(t, id=0, closed=True, stand=t.get("stand", 0), trace=trace.state(), label=t.get("label") if t.get("named") else title)
 
     def apply_preset(self, name):
         raw = self.preset_data(name)
@@ -1454,8 +1515,8 @@ class Core(QObject):
         if not self.manifest or self.update_busy or not self.cfg["update_auto"] \
                 or self.cfg["update_skip"] == self.manifest.version:
             return
-        if self._covering():
-            self.auto_pending = True        # 다 꺼지면 다시 시도
+        if self._covering() or self._modal():
+            self.auto_pending = True        # 다 꺼지거나 닫히면 다시 시도
             return
         self.auto_pending = False
         self.notify.emit("새 버전으로 업데이트할게요")
@@ -1467,6 +1528,7 @@ class Core(QObject):
         self.update_busy = True
         self._cancel = False
         self._auto_run = auto
+        self._agreed = not auto and self.active_count() > 0     # 가림이 잠시 풀려도 된다고 했다
         pkg = self.manifest.app
 
         def work():
@@ -1497,7 +1559,7 @@ class Core(QObject):
         """새 버전이 파일을 다 갖다 놓고 이 앱이 끝나기를 기다린다."""
         stops = self._update_stops(result)
         if stops and not isinstance(result, Exception):
-            result.kill()
+            threading.Thread(target=installer.call_off, args=(result, sys.executable), daemon=True, name="wincover-call-off").start()
             return
         # 설치가 안 되거나 새 버전이 안 켜져 되돌아오면 켤 때마다 다시 하지 않게 적어 둔다([업데이트] 단추로는 언제든 된다)
         if self.manifest and (self._auto_run or not stops):
@@ -1518,8 +1580,13 @@ class Core(QObject):
             self.update_error.emit(str(result) if isinstance(result, UpdateError) else
                                    "" if isinstance(result, UpdateCancelled) else "업데이트하지 못했어요")
             return True
-        if self._auto_run and self._covering():
-            self.update_busy, self.auto_pending = False, True       # 받는 사이에 다시 켰다: 꺼질 때까지 기다림
+        if self._cancel:                # 설치하는 사이에 창을 닫았다
+            self.update_busy = False
+            self.update_error.emit("")
+            return True
+        if self.engine.panic or self.engine.away or self.active_count() and not self._agreed or self._auto_run and self._modal():    # 받는 사이에 켰다
+            self.update_busy, self.auto_pending = False, self._auto_run         # 저절로 하던 것은 꺼지면 다시 한다
+            self.update_error.emit("" if self._auto_run else "가리는 중이라 설치하지 않았어요. 가림을 푼 뒤 다시 눌러 주세요.")
             return True
         return False
 
@@ -1574,6 +1641,7 @@ def ask(parent, title, text, info, yes, check="", icon=QMessageBox.Question, dan
     box = QMessageBox(parent)
     box.setIcon(icon)
     box.setWindowTitle(title)
+    box.setTextFormat(Qt.PlainText)         # 창 제목에 <img> 같은 것이 있어도 적힌 그대로
     box.setText(text)
     box.setInformativeText(info)
     ok = box.addButton(yes, QMessageBox.AcceptRole)
@@ -1618,6 +1686,7 @@ def tell(parent, text, info="", icon=QMessageBox.Information):
     box = QMessageBox(parent)
     box.setIcon(icon)
     box.setWindowTitle(APP_NAME)
+    box.setTextFormat(Qt.PlainText)
     box.setText(text)
     box.setInformativeText(info)
     box.addButton("확인", QMessageBox.AcceptRole).setObjectName("primary")
@@ -1728,6 +1797,7 @@ class UpdateDialog(QDialog):
         lay.setSpacing(px(10))
         self.title = label("", "h1", wrap=True)
         self.body = label("", wrap=True)
+        self.body.setTextFormat(Qt.PlainText)
         self.body.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
@@ -1902,6 +1972,7 @@ _HK_KEYS = {Qt.Key_Space: "Space", Qt.Key_Pause: "Pause", Qt.Key_ScrollLock: "Sc
             Qt.Key_Minus: "-", Qt.Key_Equal: "=", Qt.Key_BracketLeft: "[",
             Qt.Key_BracketRight: "]", Qt.Key_Semicolon: ";", Qt.Key_Apostrophe: "'",
             Qt.Key_Comma: ",", Qt.Key_Period: ".", Qt.Key_Slash: "/", Qt.Key_Backslash: "\\"}
+_SHIFTED = dict(zip("!@#$%^&*()_+{}|:\"<>?~", "1234567890-=[]\\;',./`"))        # Shift 와 함께 누르면 Qt 는 윗글자로 알려 준다
 
 
 def qt_to_hotkey(seq):
@@ -1916,6 +1987,9 @@ def qt_to_hotkey(seq):
         if mods & flag:
             parts.append(name)
     k = int(key.value) if hasattr(key, "value") else int(key)
+    if mods & Qt.ShiftModifier and k < 128 and chr(k) in _SHIFTED:
+        k = ord(_SHIFTED[chr(k)])
+        key = Qt.Key(k)
     is_f = int(Qt.Key_F1.value) <= k <= int(Qt.Key_F24.value)
     if is_f:
         name = "F%d" % (k - int(Qt.Key_F1.value) + 1)
@@ -2043,7 +2117,7 @@ class PickCard(QFrame):
         self.setObjectName("card")
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip(title + "\n" + app)
+        self.setToolTip(plain_tip(title + "\n" + app))
         self.m = px(8)
         self.path = path
         lay = QVBoxLayout(self)
@@ -2732,7 +2806,7 @@ class TargetRow(QFrame):
         mid.setSpacing(px(4))
         lay.addLayout(mid, 1)
         self.name = ElidedLabel(name, "name", grow=False)
-        self.name.setToolTip(full)
+        self.name.setToolTip(plain_tip(full))
         self.tag_auto = label("자동", "tag")
         self.tag_auto.setProperty("kind", "on")
         self.tag_own = LinkTag(lambda: owner.open_style(self.tid))
@@ -2742,6 +2816,7 @@ class TargetRow(QFrame):
         mid.addWidget(self.line)
 
         self.btn_lock = self.btn_adjust = self.btn_use = self.hint = None
+        self.region = not (self.special or self.monitor or self.is_window)
         if not self.special and not self.monitor and not self.closed:
             pills = QWidget()
             flow = FlowLayout(pills, 6, 4)                  # 좁으면 두 줄로
@@ -2758,7 +2833,7 @@ class TargetRow(QFrame):
                 self.btn_adjust.clicked.connect(lambda v: core.set_adjust(self.tid, v))
                 flow.addWidget(self.btn_adjust)
             mid.addWidget(pills)
-        else:
+        if self.region or self.special or self.monitor or self.closed:
             self.hint = ElidedLabel("", "note")
             mid.addWidget(self.hint)
         self.warn = self.btn_admin = None
@@ -2809,6 +2884,8 @@ class TargetRow(QFrame):
                 text = CAPTURE_WARN_ADMIN if admin else CAPTURE_WARN
             elif not t.get("spot_ok", True):
                 text = SPOT_WARN_ADMIN if admin else SPOT_WARN
+            elif admin and not t.get("bar_ok", True):
+                text = BAR_WARN_ADMIN
             else:
                 text = ""
             if text != self.warn.text():
@@ -2840,6 +2917,7 @@ class TargetRow(QFrame):
             text = (("닫힌 창" if off else "닫힌 창 · 다시 열면 가려요") if self.closed else
                     "한 번 더 누르면 풀려요" if self.special == "panic" else
                     "설정의 자동 가리기에서 끌 수 있어요" if self.special else "" if off else
+                    ("이 영역이 있던 모니터가 지금은 연결되어 있지 않아요" if t.get("away") else "") if self.region else
                     "지금은 연결되어 있지 않아요" if t.get("away") else
                     "화면 오른쪽 아래의 [가림 풀기]로도 풀 수 있어요")
             self.hint.setFullText(text)
@@ -3121,7 +3199,7 @@ class MainWindow(QWidget, OnScreen):
     def _on_removed(self, text):
         bar = self.front_toast()
         if bar:
-            bar.show_text(text, True)
+            bar.show_text(text, True, self.core.last_step())
         else:
             self.core.notify_undo.emit(text)
 
@@ -3135,9 +3213,8 @@ class MainWindow(QWidget, OnScreen):
     def _refresh_undo(self):
         on = self.core.can_undo()
         self.btn_undo.setEnabled(on)
-        self.btn_undo.setToolTip("되돌리기: %s  (Ctrl+Z)" % self.core.undo_text() if on else "되돌리기")
-        if not on and self.toast.undo.isVisible():
-            self.toast.hide()
+        self.btn_undo.setToolTip(plain_tip("되돌리기: %s  (Ctrl+Z)" % self.core.undo_text()) if on else "되돌리기")
+        self.toast.undo_changed(self.core.last_step())
 
     # ---- 그리기
     def refresh(self):
@@ -3443,6 +3520,7 @@ class Tray(QObject):
         core.notify.connect(self.say)
         core.notify_undo.connect(lambda text: self.message(text, core.undo))
         core.notify_once.connect(lambda text: self.message(text, always=True))
+        core.undo_changed.connect(self._undo_changed)
         self.refresh()
         self.tray.show()
 
@@ -3461,8 +3539,15 @@ class Tray(QObject):
         if self._notice is not None:
             self._notice.close()
         n = self._notice = Notice(text, disguise.look()[1], self.window.show_and_raise, on_undo)
+        n.step = self.core.last_step()
         n.destroyed.connect(lambda _=None, n=n: setattr(self, "_notice", None) if self._notice is n else None)
         n.pop(not self.core.remote_now(), any(is_monitor(t) and t["enabled"] for t in self.core.targets()))
+
+    def _undo_changed(self):
+        """[되돌리기]가 있는 알림은 거기 적힌 일을 되돌릴 차례일 때만 남긴다."""
+        n = self._notice
+        if n is not None and n.undo and n.step is not self.core.last_step():
+            n.close()
 
     def _activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):    # 켜고 끄는 것은 메뉴에서(실수로 풀리지 않게)
@@ -3476,6 +3561,8 @@ class Tray(QObject):
 
     def rebuild(self):
         core, m = self.core, self.menu
+        for old in m.findChildren(QMenu):       # clear() 는 하위 메뉴 객체를 지우지 않는다
+            old.deleteLater()
         m.clear()
         a = m.addAction("열기" if disguise.hidden() else "%s 열기" % APP_NAME)
         f = a.font()

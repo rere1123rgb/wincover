@@ -43,17 +43,34 @@ def target():
 
 def _run_command():
     exe, args, _ = target()
-    return ('"%s" %s --tray' % (exe, args)).replace("  ", " ")
+    return " ".join(x for x in ('"%s"' % exe, args, "--tray") if x)
 
 
 # ---------------------------------------------------------------- 자동 실행
-def autostart_enabled():
+APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"      # 작업 관리자나 설정의 '시작 앱'에서 끈 것
+
+
+def _turned_off():
+    """Windows 의 '시작 앱'에서 꺼 두었는가."""
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            winreg.QueryValueEx(k, APP_ID)
-            return True
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED) as k:
+            v = winreg.QueryValueEx(k, APP_ID)[0]
+            return isinstance(v, bytes) and bool(v) and v[0] % 2 == 1
     except OSError:
         return False
+
+
+def autostart_enabled():
+    return _run_value() is not None and not _turned_off()
+
+
+def _run_value():
+    """자동 실행 값. 없으면 None."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            return winreg.QueryValueEx(k, APP_ID)[0]
+    except OSError:
+        return None
 
 
 def set_autostart(on):
@@ -62,6 +79,9 @@ def set_autostart(on):
                             winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as k:
             if on:
                 winreg.SetValueEx(k, APP_ID, 0, winreg.REG_SZ, _run_command())
+                if _turned_off():
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED, 0, winreg.KEY_SET_VALUE) as a:
+                        winreg.DeleteValue(a, APP_ID)
             else:
                 try:
                     winreg.DeleteValue(k, APP_ID)
@@ -161,11 +181,9 @@ def heal():
     if not getattr(sys, "frozen", False):
         return
     try:
-        if autostart_enabled():
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-                cur, _ = winreg.QueryValueEx(k, APP_ID)
-            if cur != _run_command():
-                set_autostart(True)
+        if _run_value() not in (None, _run_command()):          # '시작 앱'에서 꺼 두었어도 고친다. 켜지는 않는다
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+                winreg.SetValueEx(k, APP_ID, 0, winreg.REG_SZ, _run_command())
         mine = _mine()          # 가리키는 곳·이름·아이콘이 모두 맞으면 건드리지 않는다
         if mine and not ([os.path.basename(p) for p in mine] == [os.path.basename(_place(mine))] and _right(mine[0])):
             register_start_menu()

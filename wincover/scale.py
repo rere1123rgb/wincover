@@ -319,15 +319,17 @@ class _Place:
         win, now = self.win, self.win.normalGeometry()          # 최대화했으면 되돌아갈 자리
         if not now.isValid():                                   # 한 번도 띄우지 않은 창
             now = win.geometry()
-        if self.rect is None or self.rect.size() != now.size():
+        lay = win.layout()
+        fixed = lay is not None and lay.sizeConstraint() == QLayout.SetFixedSize        # 크기는 배치가 정한다. 늦게 바뀌기도 한다
+        if self.rect is None or self.rect.size() != now.size() and not fixed:
             full = getattr(win, "wanted_size", None)        # 화면이 작아서 줄여 연 창(OnScreen.fit_to)
             self.size = full[:2] if full and full[2] == now.size() else (now.width() / self.k, now.height() / self.k)
-        if self.rect != now:
+        if self.rect is None or (self.rect.topLeft() != now.topLeft() if fixed else self.rect != now):
             self.home, self.mid = (self.k, now), now.toRectF().center()
-        lo = win.layout().totalMinimumSize() if win.layout() is not None else QSize(0, 0)
+        lo = lay.totalMinimumSize() if lay is not None else QSize(0, 0)
         for i, (n, own) in enumerate(((win.minimumWidth(), lo.width()), (win.minimumHeight(), lo.height()))):
             if n != self.least_is[i]:                       # 배치가 정한 최소 크기는 배치가 다시 정한다
-                self.least[i] = n / self.k if n != own else 0
+                self.least[i] = 0 if fixed or n == own else n / self.k
 
     def set_least(self, area):
         for i, (hi, put) in enumerate(((area.width(), self.win.setMinimumWidth), (area.height(), self.win.setMinimumHeight))):

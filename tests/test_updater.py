@@ -399,6 +399,83 @@ class ChangeFilesTests(_Base):
         self.assertEqual(i.change(seconds=0), I.NOT_BEGUN)
         self.assertEqual(self.tree(), self.OLD)
 
+    def test_waits_for_the_old_version(self):
+        """파일 고르는 창을 열어 둔 채라 늦게 끝나도 이어서 설치한다. 쓰던 쪽이 그만두기로 했으면(ready 를 지웠으면) 그만둔다."""
+        ready, left = I.ready_path(self.work), [5]
+
+        def alive(_pid):
+            left[0] -= 1
+            return left[0] > 0
+        with mock.patch.object(I, "alive", alive), mock.patch.object(I.time, "sleep"):
+            i = self.inst(self.NEW)
+            self.assertEqual(i.change(), I.DONE)
+        self.assertEqual(i.undo(), I.DONE)
+        I.drop(os.path.join(self.dest, "guide.txt"))
+        threading.Timer(0.5, lambda: I.drop(ready)).start()
+        self.assertEqual(self.inst(self.NEW, pid=os.getpid()).change(), I.NOT_BEGUN)
+        self.assertEqual(self.tree(), self.OLD)
+
+    def test_waiting_for_a_file_in_use(self):
+        """붙들려 있는 파일을 기다리는 동안에도 실행 파일은 거의 늘 제자리에 있다."""
+        i, seen, held, stop = self.inst(self.NEW), [], threading.Event(), threading.Event()
+        i.files.seconds = 20
+
+        def hold():
+            with _held_open(os.path.join(self.dest, "_internal", "keep.dll")):
+                held.set()
+                time.sleep(1.5)
+
+        def look():
+            while not stop.is_set():
+                seen.append(os.path.exists(self.exe))
+                time.sleep(0.001)
+        i.files.put(i.pkg)
+        threading.Thread(target=hold, daemon=True).start()
+        held.wait()
+        looking = threading.Thread(target=look, daemon=True)
+        looking.start()
+        try:
+            i.files.turn()
+        finally:
+            stop.set()
+            looking.join()
+        self.assertGreater(len(seen), 30)
+        self.assertLess(seen.count(False), len(seen) * 0.1, (seen.count(False), len(seen)))
+        i.files.clean()
+        self.assertEqual(self.tree(), {k: v for k, v in self.AFTER.items() if k != "guide.txt"})
+
+    def test_new_files_are_ready_to_be_renamed(self):
+        """새 파일을 붙들고 있는 프로그램이 있으면, 쓰던 버전이 켜져 있는 동안 그만둔다."""
+        i, real = self.inst(self.NEW), I._rename
+
+        def rename(a, b, seconds=20):
+            if b.endswith(".try"):
+                raise PermissionError(5, "held")
+            return real(a, b, seconds)
+        with mock.patch.object(I, "_rename", rename):
+            self.assertEqual(i.change(), I.NOT_BEGUN)
+        self.assertEqual(self.tree(), self.OLD)
+
+    def test_stops_with_the_one_that_asked(self):
+        """관리자 권한으로 따로 도는 쪽은, 일을 맡긴 쪽이 끝나면 기다리지 않고 그만둔다."""
+        i = self.inst(self.NEW, pid=os.getpid())
+        i.outer = 999999
+        self.assertEqual(i.change(), I.NOT_BEGUN)
+        self.assertEqual(self.tree(), self.OLD)
+        with mock.patch.dict(I.MODES, {"--install-files": lambda x: (x.exe, x.pid, x.work, x.outer)}):
+            self.assertEqual(I.main(["--install-files", "a.exe", "7", "w", "9"]), ("a.exe", 7, "w", 9))
+            self.assertEqual(I.main(["--install-files", "a.exe", "7", "w"]), ("a.exe", 7, "w", 0))
+        with mock.patch.object(I, "run_and_wait") as run:
+            i.as_admin("--install-files")
+        self.assertEqual(run.call_args[0], ("runas", "--install-files", i.exe, i.pid, i.work, os.getpid()))
+
+    def test_call_off(self):
+        _write(os.path.join(self.dest, "_internal.new", "x.dll"))
+        _write(I.ready_path(self.work), "1")
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        I.call_off(p, self.exe, self.work)
+        self.assertEqual((p.poll(), os.path.exists(I.ready_path(self.work)), self.tree()), (1, False, self.OLD))
+
     def test_exe_under_another_name(self):
         own = os.path.join(self.dest, "내 가리개.exe")
         os.rename(self.exe, own)

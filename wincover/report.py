@@ -14,8 +14,9 @@ from . import config, win
 from . import version as _version
 
 LINES = 60              # 기록마다 끝에서 이만큼
-_FILE = re.compile(r"""(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\)[^'"\r\n<>|*?]*""")
-_PROGRAM = re.compile(r"\[[^\[\]\r\n]*\.exe\]", re.I)
+_ROOT = r"(?:(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\)"
+_FILE = re.compile("(?<=\")%s[^\"\r\n<>|*?]*|%s[^'\"\r\n<>|*?]*" % (_ROOT, _ROOT))        # 큰따옴표로 묶인 경로에는 작은따옴표가 들어 있을 수 있다
+_PROGRAM = re.compile(r"\[[^\[\]\r\n]*\.\w+\]", re.I)
 
 
 def _user():

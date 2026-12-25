@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QColorD
 from . import config, decoys, meeting, theme
 from . import engine as eng
 from .config import STYLE_KEYS
-from .controls import (TAB_FOCUS, Box, ClearEdit, ElidedLabel, HelpDot, Row, Switch, TileKeys, button, label, run,
+from .controls import (TAB_FOCUS, Box, ClearEdit, ElidedLabel, HelpDot, Row, Switch, TileKeys, button, label, plain_tip, run,
                        set_checked, set_quietly)
 from .theme import px
 
@@ -36,6 +36,7 @@ FITS = (("cover", "꽉 채우기"), ("contain", "전체 보이기"), ("stretch",
         ("tile", "바둑판식"))
 STYLE_DEFAULT_EMPTY = ("decoy_exe", "decoy_title", "decoy_image", "decoy_name", "text_font")   # 설정에 없으면 ''(안 고름)
 CLICK_NOTE = "켜짐: 가려진 채로 평소처럼 클릭할 수 있어요.\n꺼짐: 가린 곳은 클릭되지 않아요."
+NOTIFY_NOTE = "Windows 알림은 뜨지 않고 알림 센터에만 쌓여요. 다른 알림이 뜨는 화면 오른쪽 아래도 가려요."
 IMG_FILTER = "이미지 (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;모든 파일 (*.*)"
 
 
@@ -271,7 +272,7 @@ class ProgramPickerDialog(QDialog):
             for t in titles:
                 el = self.fontMetrics().elidedText(t, Qt.ElideRight, em * 20)
                 c = QTreeWidgetItem([el])
-                c.setToolTip(0, t)
+                c.setToolTip(0, plain_tip(t))
                 c.setData(0, Qt.UserRole, self._payload(exe, t))
                 it.addChild(c)
                 if is_current and is_current(exe, t):

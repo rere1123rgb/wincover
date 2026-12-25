@@ -4,8 +4,12 @@
 좌표는 96 DPI 단위(u)이고 그릴 때 배율을 곱해 물리 픽셀에 맞춘다. 작업 스레드에서 부르므로
 QImage·QPainter·QFont 만 쓴다(QPixmap·QWidget 없음).
 """
+import datetime
+import functools
+import math
 import sys
 import threading
+import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
@@ -209,16 +213,85 @@ def icon(kind, size):
     return im
 
 
+# ───────────────────────── 날짜 ─────────────────────────
+
+_FIXED = {(1, 1): "신정", (3, 1): "삼일절", (5, 1): "노동절", (5, 5): "어린이날", (6, 6): "현충일", (7, 17): "제헌절",
+          (8, 15): "광복절", (10, 3): "개천절", (10, 9): "한글날", (12, 25): "성탄절"}
+_SINCE_2026 = ("노동절", "제헌절")
+_NO_SPARE = ("신정", "현충일")          # 대체공휴일이 없는 날
+# 해마다 (설날, 부처님오신날, 추석)의 양력 월일
+_LUNAR = {2025: (129, 505, 1006), 2026: (217, 524, 925), 2027: (207, 513, 915), 2028: (127, 502, 1003),
+          2029: (213, 520, 922), 2030: (203, 509, 912), 2031: (123, 528, 1001), 2032: (211, 516, 919),
+          2033: (131, 506, 908), 2034: (219, 525, 927), 2035: (208, 515, 916), 2036: (128, 503, 1004),
+          2037: (215, 522, 924), 2038: (204, 511, 913), 2039: (124, 430, 1002), 2040: (212, 518, 921)}
+
+
+@functools.lru_cache(maxsize=None)
+def _holidays(year):
+    """그해의 {날짜: 공휴일 이름}. 임시공휴일과 선거일은 없다."""
+    days = {}
+    seollal, buddha, chuseok = (datetime.date(year, *divmod(n, 100)) if n else None
+                                for n in _LUNAR.get(year, (0, 0, 0)))
+    for day, name in ((seollal, "설날"), (chuseok, "추석")):
+        if day:
+            for k in (-1, 0, 1):
+                days.setdefault(day + datetime.timedelta(days=k), []).append(name + (" 연휴" if k else ""))
+    for (m, d), name in _FIXED.items():
+        if year >= 2026 or name not in _SINCE_2026:
+            days.setdefault(datetime.date(year, m, d), []).append(name)
+    if buddha:
+        days.setdefault(buddha, []).append("부처님오신날")
+    out = {day: names[0] for day, names in days.items()}
+    for day, names in sorted(days.items()):
+        # 설날·추석은 일요일, 나머지는 주말에 걸리거나, 다른 공휴일과 겹치면 다음 평일도 쉰다
+        rest = 6 if names[0].startswith(("설날", "추석")) else 5
+        if names[0] not in _NO_SPARE and (day.weekday() >= rest or len(names) > 1):
+            spare = day + datetime.timedelta(days=1)
+            while spare.weekday() >= 5 or spare in out:
+                spare += datetime.timedelta(days=1)
+            out[spare] = "대체공휴일"
+    return out
+
+
+def holiday(day):
+    """그날(date)의 공휴일 이름. 공휴일이 아니면 ""."""
+    return _holidays(day.year).get(day, "")
+
+
+def workday(day):
+    """그날이나 그 앞의 가장 가까운 평일."""
+    while day.weekday() >= 5 or holiday(day):
+        day -= datetime.timedelta(days=1)
+    return day
+
+
+# 그날 일이 끝나는 시각. 시계가 여기에 닿기 전에는 지난 평일의 것을 보인다
+SWITCH = {"messenger": (15, 12), "mail": (10, 42), "approval": (13, 10), "erp": (15, 42), "explorer": (9, 2)}
+
+
+def done_day(now, kind):
+    """kind 화면에 보일 날: 일이 다 끝난 마지막 평일(시계보다 늦은 시각이 보이지 않게)."""
+    day = datetime.date(now.tm_year, now.tm_mon, now.tm_mday)
+    return workday(day - datetime.timedelta(days=(now.tm_hour, now.tm_min) < SWITCH[kind]))
+
+
 # ───────────────────────── 창 공통 ─────────────────────────
 
 class Win:
     """그릴 창 하나: 크기(u), 이름, 제목 줄을 그리는가, 최대화했는가, 어두운 모드인가, 시계(struct_time),
-    장면 번호, 뜬 지 몇 초인가."""
+    장면 번호, 뜬 지 몇 초인가, 처음 뜬 때(time.time(), 모르면 None)."""
 
-    def __init__(self, p, W, H, name="", caption=True, maximized=False, dark=False, now=None, step=0, sec=0.0):
+    def __init__(self, p, W, H, name="", caption=True, maximized=False, dark=False, now=None, step=0, sec=0.0,
+                 born=None):
         self.p, self.W, self.H, self.name, self.caption = p, W, H, name, caption
         self.max, self.dark, self.now, self.step, self.sec = maximized, dark, now, step, sec
+        self.born = born
         self.place, self.idle = None, False         # 다른 화면의 뒤에 깔리는 탐색기: 보일 폴더(work.explorer), 맨 앞 창이 아닌가
+
+    def start(self, length):
+        """장면 0 이 시작한 때(정수 초). length = 장면 하나의 길이(초). 지난 장면들의 시각이 시계를 넘지 않는다."""
+        t = time.mktime(self.now) - self.step * length
+        return int(t if self.born is None else min(math.floor(self.born), t))
 
 
 def caption_buttons(v, h, c, y=0):

@@ -45,6 +45,47 @@ class FileTest(unittest.TestCase):
                          (self.cfg["panels"], self.cfg["monitors"], self.cfg["windows"][0]))
         self.assertEqual((new["windows"][1]["id"], new["windows"][1]["out"]), (8, True))
 
+    def test_a_title_cut_in_the_middle_of_a_character(self):
+        """제목이 그림 글자의 중간에서 잘려 있어도 저장하고 내보낼 수 있다."""
+        self.cfg["presets"] = {"가": {"targets": [{"kind": "window", "exe": "a.exe", "title": "대화 \ud83d"}]}}
+        self.cfg["strength"] = 77
+        config.save(self.cfg)
+        new = config.load()
+        self.assertEqual((new["strength"], new["presets"]["가"]["targets"][0]["title"]), (77, "대화 \ud83d"))
+        config.export_settings(self.cfg, self.path + ".out")
+        self.assertEqual(config.import_settings(self.path + ".out")["strength"], 77)
+
+    def test_file_held_by_another_program(self):
+        """설정 파일을 잠깐 읽을 수 없으면 기다리고, 끝내 못 읽으면 따로 남기기 전에는 덮어쓰지 않는다."""
+        self.cfg["strength"] = 77
+        config.save(self.cfg)
+        for name in ("damaged", "_held", "_unsaved"):
+            p = mock.patch.object(config, name, getattr(config, name))
+            p.start()
+            self.addCleanup(p.stop)
+        real, left = open, [3]
+
+        def held(path, mode="r", *a, **k):
+            if path == self.path and "r" in mode and left[0]:
+                left[0] -= 1
+                raise PermissionError(13, "held")
+            return real(path, mode, *a, **k)
+        with mock.patch.object(config, "open", held, create=True), mock.patch.object(config.time, "sleep"):
+            self.assertEqual((config.load()["strength"], config.damaged), (77, False))
+            left[0] = 10 ** 6
+            new = config.load()
+            self.assertEqual((new["strength"], config.damaged), (config.DEFAULTS["strength"], True))
+            with mock.patch.object(config.shutil, "copyfile", side_effect=PermissionError(13, "held")):
+                config.save(new)
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["strength"], 77)
+        config.save(new)
+        with open(self.path + ".bad", encoding="utf-8") as a, open(self.path, encoding="utf-8") as b:
+            self.assertEqual((json.load(a)["strength"], json.load(b)["strength"]), (77, new["strength"]))
+        with mock.patch.object(config, "_held", True):              # 그사이 파일이 없어졌다
+            os.remove(self.path)
+            self.assertTrue(config.save(new))
+
     def test_own_style_is_made_whole(self):
         """개별 설정에 빠진 값이 있으면 그때의 공통 효과로 채운다. 그 뒤로는 공통 효과를 바꿔도 그대로다."""
         self.cfg.update(strength=66, gray=True)

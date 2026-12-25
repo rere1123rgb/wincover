@@ -12,7 +12,7 @@ import sandbox  # noqa: E402,F401
 from PIL import Image, ImageChops                                   # noqa: E402
 from PySide6.QtWidgets import QApplication                          # noqa: E402
 
-from wincover import config, engine, iconart, ownicons              # noqa: E402
+from wincover import config, engine, iconart, ownicons, shell       # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -34,6 +34,17 @@ class IconFileTest(unittest.TestCase):
         self.addCleanup(ownicons.make_icon.cache_clear)
         with mock.patch.object(ownicons, "asset_path", lambda n: os.path.join(config.DATA_DIR, "없음", n)):
             self.assertFalse(ownicons.make_icon(True).pixmap(16, 16).isNull())
+
+
+class AutostartTest(unittest.TestCase):
+    def test_follows_the_folder(self):
+        """프로그램 폴더를 옮기면 자동 실행 값을 고친다. 자동 실행을 안 쓰면 만들지 않는다."""
+        for now, n in (('"C:\\old\\WinCover.exe" --tray', 1), ('"C:\\new\\WinCover.exe" --tray', 0), (None, 0)):
+            with mock.patch.multiple(shell, _run_value=lambda: now, _run_command=lambda: '"C:\\new\\WinCover.exe" --tray', _mine=lambda: []), \
+                    mock.patch.object(shell.sys, "frozen", True, create=True), mock.patch.object(shell.winreg, "OpenKey", mock.MagicMock()), \
+                    mock.patch.object(shell.winreg, "SetValueEx") as put:
+                shell.heal()
+            self.assertEqual([c.args[1:] for c in put.call_args_list], [(shell.APP_ID, 0, shell.winreg.REG_SZ, '"C:\\new\\WinCover.exe" --tray')] * n)
 
 
 class LaunchTest(unittest.TestCase):

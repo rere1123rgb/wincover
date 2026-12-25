@@ -24,6 +24,7 @@ from . import config
 EXE_NAME = "WinCover.exe"
 LIB = "_internal"
 START_SECONDS = 120         # 새 버전이 이 안에 안 뜨면 되돌린다
+WAIT_SECONDS = 12 * 3600    # 쓰던 버전이 끝나기를 이만큼까지 기다린다. 파일 고르는 창이 열려 있으면 그것을 닫아야 끝난다
 DONE, NOT_BEGUN, UNDONE = 0, 1, 2       # 바꿨다 / 쓰던 버전이 아직 켜져 있을 때 그만뒀다 / 끝난 뒤에 못 바꿨다(파일은 그대로)
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -141,6 +142,28 @@ def drop(path):
     return not os.path.exists(path)
 
 
+def call_off(process, exe, work=None):
+    """설치를 맡긴 것을 그만둔다. 쓰던 것을 그대로 쓴다."""
+    process.kill()
+    process.wait(10)
+    drop(ready_path(work or config.UPDATE_DIR))         # 관리자 권한으로 따로 도는 쪽은 이것을 보고 그만둔다
+    Files(exe).clean()
+
+
+def _copy(a, b):
+    """디스크에 다 쓰일 때까지 기다린다. 바로 뒤에 PC 가 꺼져도 빈 파일이 남지 않게."""
+    shutil.copy2(a, b)
+    _flush(b)
+
+
+def _flush(path):
+    try:
+        with open(path, "rb+") as f:
+            os.fsync(f.fileno())
+    except OSError:
+        pass
+
+
 def _rename(a, b, seconds=20):
     """바이러스 검사 프로그램이 잠깐 열고 있을 수 있어 얼마 동안은 다시 해 본다."""
     end = time.monotonic() + seconds
@@ -149,7 +172,7 @@ def _rename(a, b, seconds=20):
             os.rename(a, b)
             return
         except PermissionError:
-            if time.monotonic() > end:
+            if time.monotonic() >= end:
                 raise
             time.sleep(0.25)
 
@@ -162,8 +185,8 @@ class Files:
         self.seconds = seconds
 
     def clean(self):
-        """.new·.old·.bad 를 지운다. 다 지웠으면 True."""
-        return all([drop(p + e) for p in (self.exe, self.lib) for e in (".new", ".old", ".bad")])
+        """.new·.old·.bad·.try 를 지운다. 다 지웠으면 True."""
+        return all([drop(p + e) for p in (self.exe, self.lib) for e in (".new", ".old", ".bad", ".try")])
 
     def writable(self):
         probe = self.lib + ".test"
@@ -178,20 +201,36 @@ class Files:
         """새 파일을 옆에 갖다 놓는다. 쓰던 파일은 건드리지 않으므로 켜져 있어도 된다."""
         if not self.clean():
             raise OSError("cannot remove files of an earlier update")
-        shutil.copytree(os.path.join(pkg, LIB), self.lib + ".new")
-        shutil.copy2(os.path.join(pkg, EXE_NAME), self.exe + ".new")
+        shutil.copytree(os.path.join(pkg, LIB), self.lib + ".new", copy_function=_copy)
+        _copy(os.path.join(pkg, EXE_NAME), self.exe + ".new")
+        for a, b in ((".new", ".try"), (".try", ".new")):       # 동기화·검사 프로그램이 새 파일을 다 볼 때까지: 쓰던 것이 켜져 있는 동안 기다린다
+            _rename(self.lib + a, self.lib + b, self.seconds * 3)
 
     def turn(self):
         """쓰던 것과 새 것의 이름을 바꾼다. 하나라도 안 되면 모두 제자리로.
-        실행 파일을 맨 먼저 치우고 맨 나중에 놓으므로, 그사이에 켜져서 옛 파일과 새 파일을 섞어 쓰는 일이 없다."""
+        실행 파일을 맨 먼저 치우고 맨 나중에 놓는다: 그사이에는 켤 수 없고, 바로 전에 켜진 것은 바꾼 뒤에 끝낸다. 그래서 옛 파일과
+        새 파일을 섞어 쓰는 것이 남지 않는다. 붙들고 있는 프로그램이 있으면 제자리로 돌려놓고 기다린다: 그동안 PC 가 꺼져도 실행 파일이
+        없는 채로 남지 않는다."""
+        end = time.monotonic() + self.seconds
+        while True:
+            end_all(self.exe)           # 오래 걸리는 일이라, 실행 파일을 치우기 전에 한다
+            try:
+                self._turn()
+                break
+            except PermissionError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.25)
+        end_all(self.exe + ".old")
+        _flush(self.exe)
+
+    def _turn(self):
         done = []
         try:
             for a, b in ((self.exe, self.exe + ".old"), (self.lib, self.lib + ".old"),
                          (self.lib + ".new", self.lib), (self.exe + ".new", self.exe)):
-                _rename(a, b, self.seconds)
+                _rename(a, b, 0)
                 done.append((a, b))
-                if a == self.exe:
-                    end_all(self.exe, self.exe + ".old")
         except OSError:
             for a, b in reversed(done):
                 _rename(b, a, self.seconds)
@@ -218,8 +257,9 @@ class Files:
 
 
 class Install:
-    def __init__(self, exe, pid, work, pkg=None):
-        self.exe, self.pid, self.work = exe, pid, work
+    def __init__(self, exe, pid, work, pkg=None, outer=0):
+        """outer = 이 일을 관리자 권한으로 맡긴 쪽의 프로세스 번호. 그쪽이 끝나면 그만둔다."""
+        self.exe, self.pid, self.work, self.outer = exe, pid, work, outer
         self.pkg = pkg or os.path.dirname(os.path.abspath(sys.executable))
         self.files = Files(exe)
 
@@ -230,11 +270,12 @@ class Install:
         except OSError:
             pass
 
-    def change(self, seconds=90):
-        """파일을 갖다 놓고, 쓰던 버전이 끝나면 바꾼다."""
+    def change(self, seconds=WAIT_SECONDS):
+        """파일을 갖다 놓고, 쓰던 버전이 끝나면 바꾼다. 쓰던 버전이 그만두기로 하면 ready 를 지운다."""
+        ready = ready_path(self.work)
         try:
             self.files.put(self.pkg)
-            with open(ready_path(self.work), "w", encoding="ascii") as f:
+            with open(ready, "w", encoding="ascii") as f:
                 f.write(str(os.getpid()))
         except OSError as e:
             self.log("could not put the new files: %r" % (e,))
@@ -242,16 +283,23 @@ class Install:
             return NOT_BEGUN
         end = time.monotonic() + seconds
         while alive(self.pid):
-            if time.monotonic() > end:
+            if time.monotonic() > end or not os.path.exists(ready) or self.outer and not alive(self.outer):
                 self.log("the old version did not end")
                 self.files.clean()
                 return NOT_BEGUN
             time.sleep(0.1)
+        try:
+            os.utime(ready)                 # busy 가 오래된 것으로 보지 않게
+        except OSError:
+            pass
         end_all(self.exe, seconds=5)        # 그새 사용자가 또 켠 것(busy 를 보고 스스로 끝난다)
         try:
             self.files.turn()
         except OSError as e:
             self.log("could not change the files: %r" % (e,))
+            if not os.path.exists(self.exe):        # 제자리로 돌려놓지도 못했다: 하나뿐인 쓰던 파일이 .old 에 있다
+                self.files.seconds = 300
+                self.files.back()
             self.files.clean()
             return UNDONE
         self.files.copy_guides(self.pkg)
@@ -291,7 +339,7 @@ class Install:
         return os.path.exists(mark)
 
     def as_admin(self, mode):
-        return run_and_wait("runas", mode, self.exe, self.pid, self.work)
+        return run_and_wait("runas", mode, self.exe, self.pid, self.work, os.getpid())
 
     def run(self):
         self.log("install to %s" % os.path.dirname(self.exe))
@@ -336,5 +384,5 @@ MODES = {"--install": Install.run, "--install-files": Install.change, "--install
 
 
 def main(argv):
-    """argv = [--install…, 쓰던 exe, 쓰던 버전의 프로세스 번호, 작업 폴더]"""
-    return MODES[argv[0]](Install(argv[1], int(argv[2]), argv[3]))
+    """argv = [--install…, 쓰던 exe, 쓰던 버전의 프로세스 번호, 작업 폴더, (관리자 권한일 때) 맡긴 쪽의 프로세스 번호]"""
+    return MODES[argv[0]](Install(argv[1], int(argv[2]), argv[3], outer=int(argv[4]) if len(argv) > 4 else 0))

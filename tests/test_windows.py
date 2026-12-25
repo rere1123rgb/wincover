@@ -179,6 +179,7 @@ class WindowsTest(unittest.TestCase):
     def test_row_says_why_a_window_cannot_be_read(self):
         cases = (({}, "", False), (dict(capture_ok=False), gui.CAPTURE_WARN, False),
                  (dict(capture_ok=False, admin=True), gui.CAPTURE_WARN_ADMIN, True), (dict(spot_ok=False), gui.SPOT_WARN, False),
+                 (dict(bar_ok=False, admin=True), gui.BAR_WARN_ADMIN, True), (dict(bar_ok=False), "", False),
                  (dict(spot_ok=False, admin=True), gui.SPOT_WARN_ADMIN, True), (dict(admin=True), "", False))
         for kw, text, button in cases:                      # 관리자 권한 프로그램이어도 잘 되고 있으면 아무 말도 하지 않는다
             self.eng.rows = {1: window(1, "메모장 - notepad.exe", **kw)}

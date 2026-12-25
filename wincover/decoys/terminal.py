@@ -2,6 +2,7 @@
 """터미널, 영화 속 해커 화면, 1990년대 도스 파일 관리자."""
 import datetime
 import math
+import time
 
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QImage, QPainter
@@ -64,9 +65,8 @@ def _prompt(cmd, path=ROOT):
     return [("PS ", GREEN), (path, CYAN), ("> ", WHITE), (head, "#f9f1a5"), (" " + rest if rest else "", FG)]
 
 
-def _head(now):
-    """일괄 작업이 시작되기 전까지의 화면."""
-    day = datetime.date(now.tm_year, now.tm_mon, now.tm_mday)
+def _head(day, start):
+    """일괄 작업이 시작되기 전까지의 화면. start = 작업의 첫 줄이 나온 때(time.time() 초)."""
     iso = day.isoformat()
     out = [[("Windows PowerShell", FG)], [("", FG)], _prompt("git status"),
            [("On branch ", FG), ("main", CYAN)], [("Your branch is up to date with 'origin/main'.", FG)],
@@ -94,19 +94,18 @@ def _head(now):
         out.append([(f"tests/{name:<20}", FG), ("." * n, GREEN), (" " * (44 - n) + f"{n:>3} 통과", GREEN)])
     out += [[(f"{total} 통과", GREEN), (", 0 실패, 1 건너뜀 (4.82초)", FG)], [("", FG)],
             _prompt(f"python run_batch.py --date {iso} --full"),
-            [(f"[14:31:52] 작업 시작: 기준일 {iso}, 대상 9,600건, 작업자 4", WHITE)],
-            [("[14:31:55] 설정 파일 config/batch.yaml 을 읽었습니다", FG)]]
+            [(f"{_clock(start - 4)}작업 시작: 기준일 {iso}, 대상 9,600건, 작업자 4", WHITE)],
+            [(f"{_clock(start - 1)}설정 파일 config/batch.yaml 을 읽었습니다", FG)]]
     return out
 
 
 def _clock(sec):
-    sec %= 86400
-    return f"[{sec // 3600:02}:{sec // 60 % 60:02}:{sec % 60:02}] "
+    return time.strftime("[%H:%M:%S] ", time.localtime(sec))
 
 
-def _job(i):
+def _job(i, start):
     """일괄 작업의 i 번째 줄(i<0 은 앞서 돌린 작업)."""
-    t = _clock(14 * 3600 + 31 * 60 + 56 + i * 3 if i >= 0 else 14 * 3600 + 28 * 60 + i * 2)
+    t = _clock(start + i * 9 // 4 if i >= 0 else start - 236 + i * 2)
     if i < 0:
         return [(t, DIM), (f"보관 파일 정리 {(-i * 17) % 1000 + 1:04}.dat ({_hash(i) % 900 + 40} KB) … ", FG), ("완료", GREEN)]
     block, pos = divmod(i, 25)
@@ -121,9 +120,9 @@ def _job(i):
             (f"   묶음 {done // 37:04}  {_hash(i) % 70 / 100 + .21:.2f}초  검증값 {_hash(i, 3):08x}", DIM)]
 
 
-def _service(i):
+def _service(i, sec):
     """오른쪽 칸의 서버 기록."""
-    t = _clock(14 * 3600 + 28 * 60 + i * 5)
+    t = _clock(sec)
     path = ("/api/reports", "/api/ledger/summary", "/api/files/upload", "/api/approvals", "/api/schedule",
             "/health", "/api/users/me", "/api/export/xlsx")[_hash(i, 1) % 8]
     ms = 12 + _hash(i, 2) % 240
@@ -145,12 +144,15 @@ def _commit(i, today):
             (msg, FG)]
 
 
-def _copy(i):
+def _copy(i, sec):
     """자료 복사 기록."""
     name = ("월간보고", "거래명세", "회의자료", "점검표", "결재문서", "교육자료")[_hash(i, 5) % 6]
     ext = ("xlsx", "docx", "pdf", "hwpx")[_hash(i, 6) % 4]
-    return [(_clock(14 * 3600 + 29 * 60 + i * 4), DIM), ("복사 ", CYAN), (f"{name}_{_hash(i) % 900 + 100}.{ext} ", FG),
+    return [(_clock(sec), DIM), ("복사 ", CYAN), (f"{name}_{_hash(i) % 900 + 100}.{ext} ", FG),
             (f"({_hash(i, 2) % 4000 + 12:,} KB) ", DIM), ("완료", GREEN)]
+
+
+STEP = 3            # 터미널 장면 하나의 길이(초)
 
 
 def _session(v, x, y, w, h, line, last, cursor_row):
@@ -207,15 +209,18 @@ def terminal(v):
                 p.glyph(0xE710, x + 20, 24, 11, "#dddddd")
                 p.chevron(x + 48, 24, "#dddddd")
         p.q.restore()
-    head = _head(v.now)
-    today = datetime.date(v.now.tm_year, v.now.tm_mon, v.now.tm_mday)
+    born = v.start(STEP)
+    jobs = 19 + v.step + (v.step + 1) // 3              # 장면(3초)마다 한두 줄
+    start = born + -19 * 9 // 4                         # 처음부터 있는 19줄은 뜨기 전에 나온 것
+    today = datetime.date.fromtimestamp(born)
+    head = _head(today, start)
     n = len(head)
-    last = n + 19 + v.step + (v.step + 1) // 3
+    last = n + jobs
 
     def main(i):
         if i == last + 1:
             return []
-        return head[i] if 0 <= i < n else _job(i - n if i >= n else i)
+        return head[i] if 0 <= i < n else _job(i - n if i >= n else i, start)
 
     count = 4 if W >= 4200 else 3 if W >= 2800 else 2 if W >= 1400 else 1
     if count == 1:
@@ -225,11 +230,11 @@ def terminal(v):
     extra = v.step * 2 // 3
     panes = [(main, last, True)]
     for cmd, path, line, end in (("Get-Content .\\logs\\service.log -Wait -Tail 200", "C:\\work\\portal", _service, back + extra),
-                                 ("git log --date=short --pretty=format:\"%h %ad %an %s\"", ROOT, lambda i: _commit(i, today), back),
+                                 ("git log --date=short --pretty=format:\"%h %ad %an %s\"", ROOT, lambda i, _sec: _commit(i, today), back),
                                  (".\\sync.ps1 -Target D:\\backup -Watch", "C:\\work\\share", _copy, back + extra))[:count - 1]:
         first = _prompt(cmd, path)
         cursor = line in (_service, _copy)              # 실행이 끝난 git log 에는 커서가 없다
-        panes.append((lambda i, first=first, line=line: first if i == 0 else line(i), end, cursor))
+        panes.append((lambda i, first=first, line=line, end=end: first if i == 0 else line(i, born + (i - back) * 9 // 2), end, cursor))
     x = 0
     for k, (line, end, cursor) in enumerate(panes):
         wide = int(W * (1.2 if k == 0 else 1) / (count + .2))
@@ -242,7 +247,7 @@ def terminal(v):
 
 
 def _terminal_step(sec):
-    return int(sec // 3)
+    return int(sec // STEP)
 
 
 def _icon(p):

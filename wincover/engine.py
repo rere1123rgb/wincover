@@ -177,8 +177,7 @@ user32.IsWindow.argtypes = [wt.HWND]
 user32.IsWindowVisible.argtypes = [wt.HWND]
 user32.IsIconic.argtypes = [wt.HWND]
 user32.DestroyWindow.argtypes = [wt.HWND]
-user32.GetWindowTextLengthW.argtypes = [wt.HWND]
-user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.InternalGetWindowText.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
 user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
 dwmapi.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, wt.LPVOID, wt.DWORD]
@@ -220,7 +219,7 @@ WM_TIMER, WM_APP, WM_HOTKEY = 0x113, 0x8000, 0x312
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 EVENT_SYSTEM_FOREGROUND = 0x3
 EVENT_SYSTEM_MINIMIZEEND = 0x17
-EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE = 0x8001, 0x800B
+EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE = 0x8000, 0x8001, 0x800B
 EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE = 0x8002, 0x8003, 0x800C
 EVENT_OBJECT_UNCLOAKED = 0x8018      # 가상 데스크톱을 옮겨 오거나 스토어 앱 창이 나타남
 WM_SETTEXT, SMTO_BLOCK, SMTO_ABORTIFHUNG = 0xC, 0x1, 0x2
@@ -294,9 +293,9 @@ def near_gain(strength):
 
 # ---------------------------------------------------------------- 창 정보
 def window_text(hwnd):
-    n = user32.GetWindowTextLengthW(hwnd)
-    buf = ctypes.create_unicode_buffer(n + 1)
-    user32.GetWindowTextW(hwnd, buf, n + 1)
+    """창의 제목. 우리 창의 것도 GUI 스레드의 대답을 기다리지 않고 읽는다(끝낼 때 서로 기다리지 않게)."""
+    buf = ctypes.create_unicode_buffer(4096)
+    user32.InternalGetWindowText(hwnd, buf, 4096)
     return buf.value
 
 
@@ -365,6 +364,22 @@ def window_rect(hwnd):
     r = wt.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(r))
     return r.left, r.top, r.right - r.left, r.bottom - r.top
+
+
+def restored_rect(hwnd):
+    """최소화된 창이 다시 열릴 자리(보이지 않는 테두리까지). 모르면 None."""
+    p, mi = WINDOWPLACEMENT(), MONITORINFO()
+    p.length, mi.cbSize = ctypes.sizeof(p), ctypes.sizeof(mi)
+    if not user32.GetWindowPlacement(hwnd, ctypes.byref(p)):
+        return None
+    r = p.rcNormalPosition
+    if not user32.GetMonitorInfoW(user32.MonitorFromRect(ctypes.byref(r), 2), ctypes.byref(mi)):       # MONITOR_DEFAULTTONEAREST
+        return None
+    at = mi.rcWork
+    if p.flags & 0x2:                       # WPF_RESTORETOMAXIMIZED
+        return at.left, at.top, at.right - at.left, at.bottom - at.top
+    dx, dy = at.left - mi.rcMonitor.left, at.top - mi.rcMonitor.top         # 적힌 자리는 작업 표시줄을 뺀 곳에서 잰 것이다
+    return (r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top) if r.right > r.left and r.bottom > r.top else None
 
 
 def caption_height(hwnd, frame=None):
@@ -690,6 +705,14 @@ class MONITORINFO(ctypes.Structure):
                 ("dwFlags", wt.DWORD)]
 
 
+class WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [("length", wt.UINT), ("flags", wt.UINT), ("showCmd", wt.UINT), ("ptMinPosition", wt.POINT), ("ptMaxPosition", wt.POINT),
+                ("rcNormalPosition", wt.RECT)]
+
+
+user32.GetWindowPlacement.argtypes = [wt.HWND, ctypes.POINTER(WINDOWPLACEMENT)]
+user32.MonitorFromRect.argtypes = [ctypes.POINTER(wt.RECT), wt.DWORD]
+user32.MonitorFromRect.restype = wt.HANDLE
 user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.POINTER(MONITORINFO)]
 user32.EnumDisplayMonitors.argtypes = [wt.HDC, ctypes.c_void_p, ctypes.c_void_p, wt.LPARAM]
 
@@ -1231,17 +1254,61 @@ def process_table():
     return out
 
 
-def notify_corner_rect():
-    """알림(토스트)이 뜨는 자리: 주 모니터 작업 영역의 오른쪽 아래."""
+def _corner_rect(w, h):
+    """주 모니터 작업 영역의 오른쪽 아래 귀퉁이(w, h = 96 DPI 기준)."""
     mi = MONITORINFO()
     mi.cbSize = ctypes.sizeof(MONITORINFO)
     mon = user32.MonitorFromPoint(wt.POINT(0, 0), 1)  # MONITOR_DEFAULTTOPRIMARY
     user32.GetMonitorInfoW(mon, ctypes.byref(mi))
     r = mi.rcWork
     sc = monitor_dpi_scale(r.left + 1, r.top + 1)
-    w = min(round(400 * sc), (r.right - r.left) // 2)
-    h = min(round(560 * sc), (r.bottom - r.top) * 2 // 3)
+    w = min(round(w * sc), (r.right - r.left) // 2)
+    h = min(round(h * sc), (r.bottom - r.top) * 2 // 3)
     return r.right - w, r.bottom - h, w, h
+
+
+def notify_corner_rect():
+    """알림들이 뜨는 자리."""
+    return _corner_rect(400, 560)
+
+
+# Windows 알림은 보통 창이 올라갈 수 없는 층에 떠서 가림막으로 덮을 수 없다. 그래서 알림이 뜨는 창을 완전히 투명하게 해 둔다(클릭도 그 아래로
+# 간다). 알림은 알림 센터에 그대로 쌓인다. 셸은 창 하나를 만들어 두고 계속 쓰므로 되돌려 놓아야 한다.
+CORE_WINDOW = "Windows.UI.Core.CoreWindow"
+TOAST_TITLES = {"새 알림", "New notification", "新しい通知", "新通知"}
+
+
+def toast_rect():
+    """Windows 알림 하나가 뜨는 자리(글이 가장 짧을 때)."""
+    return _corner_rect(396, 150)
+
+
+def toast_window():
+    """Windows 알림이 뜨는 창. 켜고 나서 알림이 온 적이 없으면 아직 없다(None)."""
+    h = None
+    while True:
+        h = user32.FindWindowExW(None, h, CORE_WINDOW, None)
+        if not h:
+            return None
+        if window_text(h) in TOAST_TITLES and process_name(window_pid(h)).lower() == "shellexperiencehost.exe":
+            return int(h)
+
+
+def toast_faded(h):
+    """알림 창이 완전히 투명한가."""
+    alpha, flags = ctypes.c_ubyte(255), wt.DWORD()
+    return bool(user32.GetLayeredWindowAttributes(h, None, ctypes.byref(alpha), ctypes.byref(flags))) and \
+        bool(flags.value & LWA_ALPHA) and alpha.value == 0
+
+
+def fade_toast(h, on):
+    ex, see = user32.GetWindowLongPtrW(h, GWL_EXSTYLE), WS_EX_LAYERED | WS_EX_TRANSPARENT
+    if on:
+        user32.SetWindowLongPtrW(h, GWL_EXSTYLE, ex | see)
+        user32.SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA)
+    else:
+        user32.SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA)
+        user32.SetWindowLongPtrW(h, GWL_EXSTYLE, ex & ~see)
 
 
 def monitor_dpi_scale(x, y):
@@ -1392,6 +1459,8 @@ class Overlay:
         self.marker = None        # 그럴 때 대상과 그 창 사이에 끼워 두는 보이지 않는 창
         self.capture_ok = True
         self.spot_ok = True       # '마우스 주변만 보기'에 쓸 창 내용을 받을 수 있는가
+        self.bar_ok = True        # 작업 표시줄에서 제목과 미리보기를 숨길 수 있는가
+        self.title_bad = False    # 제목을 못 바꾸게 하는 창인가
         self.admin = None         # 관리자 권한으로 실행한 프로그램이라 우리가 읽을 수 없는 창인가(None = 아직 안 봄)
         self.style = None         # 이 가림막만의 모양(없으면 전체 설정을 따름)
         self.special = None       # "notify" = 알림 자리(설정으로 켜고 끔, 저장하지 않음)
@@ -1403,7 +1472,10 @@ class Overlay:
         self.full_monitor = False  # 모니터 전체를 덮는 가림([가림 풀기] 버튼이 붙음)
         self.monitor_dev = None    # full_monitor 가 덮는 화면 장치(해상도·배치가 바뀌면 따라간다)
         self.monitor_id = ""       # 그 모니터의 고유 이름(monitor_ids)
-        self.away = False          # 그 모니터가 지금 연결되어 있지 않은가
+        self.stand = None          # 프리셋이 넣은 닫힌 창: 대신 가린 창의 번호(없으면 0)
+        self.old = None            # 닫힌 창: 열려 있을 때의 번호
+        self.place = rect          # 영역이 있어야 할 자리. 모니터를 뽑으면 Windows 가 창을 다른 모니터로 옮기기도 한다
+        self.away = False          # 그 모니터(영역은 그 자리)가 지금 연결되어 있지 않은가
         self.stray = False         # 그런데 그 자리에 다른 모니터가 들어와 있는가(엉뚱한 화면을 가리지 않게 숨긴다)
         self.parent = None         # 가린 창이 띄운 대화상자를 가리는 것이면 그 창의 id(목록에는 안 보인다)
         self.alpha = 1.0          # 서서히 전환용 현재 불투명 비율(0~1)
@@ -1426,6 +1498,7 @@ class Overlay:
         self.frame = None         # 조절하는 동안의 테두리 창 [hwnd, Dib, 그린 모습, 자리]
         self.bar = None           # 그 위의 막대 창 [hwnd, Dib, 그린 모습, 자리, [완료]의 왼쪽 끝]
         self.masked_title = None  # 우리가 마지막으로 써 넣은 제목(앱이 스스로 바꿨는지 가리기 위함)
+        self.title_saved = None   # 파일에 남긴 (원래 제목, 써 넣을 글)
         self.hook_pid = None      # 이 가림막이 쓰는 프로세스별 창 이벤트 훅의 pid
         self.decoy = None         # 마지막으로 올린 기본 위장 화면 (이름, QImage)
         self.shot = None          # 위장 화면으로 비춘 프로그램 창의 마지막 모습 (창, 그림, 달라졌는지 볼 키)
@@ -1435,6 +1508,11 @@ class Overlay:
         self.gpu = None           # GPU로 그리는 중이면 gpu.GpuCover(이때 hwnd 는 GPU 창)
         self.gpu_pending = None   # GPU로 바꾸는 중: (GpuCover, 새 창, 시작 시각) — 첫 화면이 나오면 바꿈
         self.gpu_fail = None      # GPU로 못 그린 이유(restyle 전까지 다시 시도하지 않음)
+
+    @property
+    def region(self):
+        """사용자가 그린 영역인가."""
+        return self.kind == "panel" and not self.full_monitor and not self.special
 
     @property
     def named(self):
@@ -1524,6 +1602,7 @@ class Engine:
         self._looked = {}           # 닫힌 창인지 본 창 -> 그때의 제목(_watch_new)
         self._tried = set()         # 프로그램만 같아도 되는지까지 본 창
         self._look_all = False      # 오래된 창까지 모두 다시 볼 것인가
+        self._looked_t = 0.0        # 프리셋이 넣은 것 때문에 마지막으로 모두 본 때
         self._ready_t = 0.0
         self._trace_t = 0.0         # 자취가 바뀌었는데 아직 저장하지 않은 때
         self._by_hwnd = {}          # 가림막 hwnd -> Overlay
@@ -1542,7 +1621,7 @@ class Engine:
         self.on_hotkey = None       # 단축키로 전체를 켜고 껐을 때 on_hotkey(on)
         self.on_event = None        # on_event(name, data): "region_done"(bool) 등
         self._wndproc = WNDPROC(self._proc)
-        self._evproc = WINEVENTPROC(self._event)
+        self._evproc, self._ownproc = WINEVENTPROC(self._event), WINEVENTPROC(self._own_shown)
         self._fg_hook = None
         self._interval = None
         self._last_change = 0.0
@@ -1554,6 +1633,7 @@ class Engine:
         self.window_hotkey_ok = None
         self._dismissed = set()
         self._previews = {}         # 미리보기와 애니메이션을 바꿔 둔 창 -> 무엇을 바꿨는가(_set_preview)
+        self._previews_bad = set()  # 미리보기를 바꾸지 못한 창
         self._last_scan = 0.0
         self._last_top = 0.0
         self._hl = None
@@ -1580,7 +1660,9 @@ class Engine:
         self._sign = None           # 모든 Gather 가 비추는 표시 창
         self._gather_miss, self._gather_rest = 0, 0.0      # _gather 가 잇따라 안 된 횟수, 이때까지는 해 보지 않는다
         self._name_hook = None      # 제목으로 자동 가리기를 쓰는 동안의 제목 바뀜 알림
-        self._shield_owner = None   # 클릭 막이를 부탁한 우리 창
+        self._own_hook = None       # 우리 창을 캡처에서 빼는 동안, 우리 프로그램에 뜨는 창 알림
+        self._shield = None         # 화면에서 고르는 동안의 클릭 막이
+        self._shield_owner = None   # 그것을 부탁한 우리 창
         self._remote_proc = False   # 살펴보는 스레드가 남긴 결과: 원격 접속을 받을 때만 도는 프로그램이 있는가
         self.panic = False          # 보스 키로 가리는 중
         self._boss_front = None     # 보스 키를 누를 때 쓰고 있던 창
@@ -1602,6 +1684,8 @@ class Engine:
         self._hold_until = 0.0      # 그 키를 이때까지는 누르고 있는 것으로 본다
         self._border = {}           # 가리는 곳 테두리 창 {가림막 id: (hwnd, Dib, 그림의 (너비, 높이, 배율))}
         self._notify_id = None      # 알림 자리 가림판 id
+        self._toast = None          # Windows 알림이 뜨는 창
+        self._toasts_off = False    # 그 창을 숨겨 두었는가
         self._in_tick = False
         self._draining = False
         self._drain_pending = False
@@ -1613,7 +1697,7 @@ class Engine:
         self._in_auto = False
         self._decoy_cache = None       # (exe, 시각, hwnd)
         self._decoys = decoys.Painter(lambda oid: self.post("decoy", oid), log)
-        self._decoy_times = {}         # 위장 화면 이름표 -> (처음 뜬 때, 마지막으로 본 때)
+        self._decoy_times = {}         # 위장 화면 이름표 -> (처음 뜬 때, 마지막으로 본 때, 처음 뜬 시각)
         self._moving = False           # 위장 화면의 움직이는 부분을 돌리는 타이머가 켜져 있는가
         self._dark = (-1e9, False)     # (확인한 때, Windows 앱 모드가 어두운가)
         self._pw_use = {}              # hwnd -> 마지막으로 쓴 시각
@@ -1684,13 +1768,13 @@ class Engine:
     def _row(self, o):
         t = o.id
         return dict(id=t, uid=o.uid, kind=o.kind, label=o.label, enabled=o.enabled, by_share=t in self._share_on or t in self._away_on, was=t in self._was(),
-                    capture_ok=o.capture_ok, locked=self._click_through(o), rect=o.rect,
+                    capture_ok=o.capture_ok, locked=self._click_through(o), rect=o.place if o.region else o.rect,
                     style=o.style, adjust=o.adjust,
                     special=o.special, lab=o.lab, tint=o.tint,
                     full_monitor=o.full_monitor, monitor_id=o.monitor_id, monitor_dev=o.monitor_dev, away=o.away,
                     named=o.named, who=o.who, gpu=o.gpu is not None,
-                    spot_ok=o.spot_ok, admin=bool(o.admin), in_use=o.in_use, own_title=o.own_title, auto=o.auto,
-                    closed=o.closed, trace=o.trace and o.trace.state())
+                    spot_ok=o.spot_ok, bar_ok=o.bar_ok, admin=bool(o.admin), in_use=o.in_use, own_title=o.own_title, auto=o.auto,
+                    closed=o.closed, trace=o.trace and o.trace.state(), stand=o.stand)
 
     def _was(self):
         """'모두 켜기'로 다시 켜질 것들(방송·회의가 끝난 뒤를 기준으로)."""
@@ -1711,12 +1795,12 @@ class Engine:
             if o.kind == "window":      # 제목은 개인 정보일 수 있으니 사용자가 붙인 이름만 적는다
                 out["windows"].append(dict(r, id=o.target or 0, who=o.who, locked=self._click_through(o), in_use=o.in_use,
                                            own_title=o.own_title, named=o.named, label=o.label if o.named else None, auto=o.auto,
-                                           closed=o.closed, trace=o.trace and o.trace.state()))
+                                           closed=o.closed, trace=o.trace and o.trace.state(), stand=o.stand))
             elif o.full_monitor:
                 out["monitors"].append(dict(r, rect=list(o.rect), named=o.named, label=o.label,
                                             monitor_id=o.monitor_id, monitor_dev=o.monitor_dev))
             else:
-                out["panels"].append(dict(r, rect=list(o.rect), label=o.label, locked=o.locked))
+                out["panels"].append(dict(r, rect=list(o.place), label=o.label, locked=o.locked))
         out["windows"] += [dict(id=h, who=window_who(h), out=True) for h in list(self._dismissed) if user32.IsWindow(h)]
         return out
 
@@ -1819,6 +1903,7 @@ class Engine:
         self.ready.set()
         self._restore_leftover_titles()
         self._restore_leftover_previews()
+        self._stage("toasts", self._restore_leftover_toasts)
         try:
             os.remove(os.path.join(DATA_DIR, "capture_hidden.json"))    # 예전 판이 쓰던 파일
         except OSError:
@@ -1849,7 +1934,7 @@ class Engine:
             user32.UnhookWinEvent(self._fg_hook)
         if self._auto_hook:
             user32.UnhookWinEvent(self._auto_hook)
-        for hk in (self._name_hook, self._cloak_hook):
+        for hk in (self._name_hook, self._cloak_hook, self._own_hook):
             if hk:
                 user32.UnhookWinEvent(hk)
         for hk, _n in list(self._pid_hooks.values()):
@@ -1891,7 +1976,7 @@ class Engine:
             if t0 - self._last_scan > 1.0:
                 self._last_scan = t0
                 for name, fn in (("windows", self._note_windows), ("auto", self._scan_auto_apps), ("share", self._scan_share_apps),
-                                 ("remote", self._scan_remote),
+                                 ("remote", self._scan_remote), ("own", self._sync_own_hook),
                                  ("notify", self._sync_notify_corner),
                                  ("monitors", self._sync_monitor_covers),
                                  ("titles", self._sync_titles), ("gc", self._gc_cache),
@@ -2066,13 +2151,12 @@ class Engine:
         for h, label in list_windows():
             why = None if h in self.overlays or h in self._dismissed else self._rule_of(h)
             added |= bool(why) and self._add_ruled(h, label, why)
-        self._dismissed = {h for h in self._dismissed if user32.IsWindow(h)}
         if added:
             self._notify()
 
     def _add_ruled(self, h, label, why):
         """'항상 가릴' 창을 가린다. 닫히기 전에 사용자가 바꿔 둔 것이 있으면 그 모습대로."""
-        o = self._closed_for(h, first=True)
+        o = self._closed_for(h)
         if o is not None:
             return self._take(o, h)
         if not self._add(h, label):
@@ -2093,7 +2177,7 @@ class Engine:
 
     def _title_changed(self, hwnd):
         words = [k for k in self.cfg.get("title_keywords", []) if k]
-        if not words or hwnd in self._dismissed or self._early():
+        if not words or hwnd in self._dismissed or self._early() or user32.GetAncestor(hwnd, GA_ROOT) != hwnd:
             return
         title = window_text(hwnd).lower()
         word = next((w for w in words if w.lower() in title), None)
@@ -2113,7 +2197,8 @@ class Engine:
         t = self._row(o)
         self._remove(h, notify=False)
         if o.parent is None and self.keeps(t):
-            self._keep(t, time.monotonic())
+            i = self._keep(t, time.monotonic())
+            self.closed[i].old = h
 
     def keeps(self, t):
         """닫힌 뒤에도 목록에 남길 것인가(t = snapshot_ex 의 한 줄). '항상 가릴' 창은 다시 열면 또 가려지니, 사용자가 바꾼 것이 있을 때만."""
@@ -2129,7 +2214,7 @@ class Engine:
         o = Overlay(0, "" if how["named"] else how["label"] or "")
         o.uid = how.get("uid") or o.uid
         o.id, o.target, o.closed, o.since, o.who = o.uid << 40, None, True, since, how.get("who")
-        o.trace = recall.Trace(self.cfg["salt"], how["trace"])
+        o.trace, o.stand = recall.Trace(self.cfg["salt"], how["trace"]), how.get("stand")
         o.click = self._click_default()
         self._set_up(o, how)
         rest = [c for c in self.closed.values() if c.id != o.id]
@@ -2145,15 +2230,15 @@ class Engine:
         self._was_on.discard(i)
         self._was_before.discard(i)
 
-    def _closed_for(self, h, first=False, picked=False):
+    def _closed_for(self, h, first=False, picked=False, covered=False):
         """창 h 는 닫힌 창 가운데 어느 것인가. first = 제목이 달라도, 그 프로그램을 새로 켜서 처음 뜬 창이면 된다.
         picked = 사용자가 골랐으니 언제 뜬 창이든 된다."""
-        if not self.closed or h in self.overlays:
+        if not self.closed or h in self.overlays and not covered:
             return None
         exes = {os.path.basename(p).lower() for p in (app_path(h), process_path(window_pid(h)))}
         title, born = self.title_of(h), self._there.get(h, time.monotonic())
         found, sure = None, 0
-        for o in self.closed.values():
+        for o in sorted(self.closed.values(), key=lambda o: not o.enabled):        # 제목으로 가리지 못하면 켜 둔 것부터
             fits = o.trace.fits(exes, title) if picked or o.since is None or born >= o.since - ANEW else 0
             if fits > sure and (fits > recall.PROGRAM or first and self._is_first(h, exes, o, born)):
                 found, sure = o, fits
@@ -2180,6 +2265,21 @@ class Engine:
         o = None if h in self._dismissed or self._early() or not is_pickable(h) else self._closed_for(h, first)
         return o is not None and self._take(o, h)
 
+    def _late(self, h):
+        """'항상 가릴' 목록 때문에 먼저 가린 창이, 제목이 정해지고 보니 닫힌 창이었으면 그 모습으로 바꾼다."""
+        o = self.overlays[h]
+        if not o.auto or self.keeps(self._row(o)):
+            return False
+        c = self._closed_for(h, covered=True)
+        if c is None:
+            return False
+        how = self._row(c)
+        self._forget(c.id)
+        self._set_up(o, how)
+        o.trace = recall.Trace(self.cfg["salt"], how["trace"], o.trace.path)
+        o.trace.see(self.title_of(h))
+        return True
+
     def _pick(self, h, label):
         """사용자가 고른 창을 가린다. 닫힌 채 목록에 남아 있던 창이면 그것을 잇는다."""
         self._dismissed.discard(h)
@@ -2193,7 +2293,7 @@ class Engine:
             return False
         for o in list(self.closed.values()):    # 제목으로 알아볼 수 없던 브라우저 창을 다시 골랐으면, 닫힌 채 남아 있던 것과 바꾼다
             new = self.overlays[h].trace
-            if new.many and (o.trace.exe, o.trace.tail) == (new.exe, new.tail) and not (
+            if (new.exe in recall.BROWSERS or len(new.marks) >= recall.MANY) and (o.trace.exe, o.trace.tail) == (new.exe, new.tail) and not (
                     o.style or o.named or o.own_title or o.in_use is not None):
                 self._forget(o.id)
                 break
@@ -2209,11 +2309,19 @@ class Engine:
             return True
         user32.EnumWindows(WNDENUMPROC(cb), 0)
         self._there = there
+        self._dismissed = {h for h in self._dismissed if user32.IsWindow(h)}
         self._looked = {h: v for h, v in self._looked.items() if h in there}
         self._tried &= there.keys()
+        same = []
         for o in self.overlays.values():
-            if o.trace is not None and o.trace.see(self.title_of(o.target)):
+            title = self.title_of(o.target) if o.trace is not None else ""
+            if title and o.trace.see(title):
                 self._trace_t = self._trace_t or now
+                same += [c.id for c in self.closed.values() if c.stand == o.id and c.trace.fits({o.trace.exe}, title) > recall.PROGRAM]
+        for i in same:              # 프리셋에서 대신 가린 창이 알고 보니 그 창이다
+            self._forget(i)
+        if same:
+            self._notify()
         if self._trace_t and now - self._trace_t > 20:      # 갑자기 꺼져도 알아볼 수 있게 가끔 저장한다
             self._trace_t = 0.0
             self._notify()
@@ -2223,10 +2331,13 @@ class Engine:
         if not self.closed or self._early():
             return
         now, everything, self._look_all = time.monotonic(), self._look_all, False
+        if now - self._looked_t > 1.0:          # 프리셋이 넣은 것은, 열려 있던 창의 제목이 그렇게 바뀌어도 그 창으로 본다
+            self._looked_t = now
+            everything |= any(c.stand is not None for c in self.closed.values())
         again = False
         for h, born in list(self._there.items()):
             fresh = now - born < FRESH
-            if not fresh and not everything:
+            if not fresh and not everything or window_pid(h) == MY_PID and not INCLUDE_OWN:
                 continue
             look = window_text(h), user32.FindWindowExW(h, None, "Windows.UI.Core.CoreWindow", None)
             first = fresh and now - born > FIRST_WAIT and h not in self._tried
@@ -2234,7 +2345,7 @@ class Engine:
                 self._looked[h] = look
                 if first:
                     self._tried.add(h)
-                again |= self._reopen(h, first)
+                again |= self._late(h) if h in self.overlays else self._reopen(h, first)
         if again:
             self.sync_all()
             self._kick()
@@ -2340,6 +2451,7 @@ class Engine:
             self._put_back_titles()
         for hw in list(self._previews):
             self._set_preview(hw, None)
+        self._stage("toasts", lambda: self._sync_toasts(False))
 
     # ------------------------------------------------- 보스 키
     take_focus = True               # 보스 키 화면이 키보드 입력을 받는가(시험할 때는 끈다)
@@ -2393,14 +2505,16 @@ class Engine:
             for o in covers:
                 self._remove(o.id, notify=False)
             self.sync_all()
+        self._stage("toasts", self._sync_toasts)
         self._sync_mute()
         log("panic " + ("on" if on else "off"))
         self._fire("panic", on)
         self._notify()
 
     def _sync_mute(self):
-        """소리를 끄거나 도로 켠다: 보스 키를 쓰는 동안(boss_mute), 가린 것이 있는 동안(cover_mute). 나에게 열려 있는 것은 치지 않는다."""
-        want = bool(self.panic and self.cfg.get("boss_mute", True) or self.cfg.get("cover_mute", False) and any(
+        """소리를 끄거나 도로 켠다: 보스 키를 쓰는 동안(boss_mute), 가린 것이 있는 동안(cover_mute. 통화가 안 들리게 되는 방송·회의 중은
+        빼고). 나에게 열려 있는 것은 치지 않는다."""
+        want = bool(self.panic and self.cfg.get("boss_mute", True) or self.cfg.get("cover_mute", False) and not self.sharing and any(
             o.enabled and not o.open and not o.special and not o.away for o in self.overlays.values()))
         if want != self._quiet:
             self._quiet = want
@@ -2621,10 +2735,12 @@ class Engine:
         self._at_once(steps)
 
     def _keep_above(self, o):
-        """가림막 o 를 맨 위로 올려도 그 위에 있어야 하는 우리 창들을 다시 올리는 단계: 화면 전체를 덮은 것(잠금, 보스 키), 그 위의 [가림 풀기]."""
-        over = ("away", "panic")[1 if o.special == "away" else 2 if o.special == "panic" else 0:]
+        """가림막 o 를 맨 위로 올려도 그 위에 있어야 하는 우리 창들을 다시 올리는 단계: 화면 전체를 덮은 것(잠금, 보스 키), 그 위의 [가림 풀기],
+        화면에서 고르는 동안의 막이."""
+        over, sel = ("away", "panic")[1 if o.special == "away" else 2 if o.special == "panic" else 0:], self._sel or {}
         hs = [c.hwnd for s in over for c in self.overlays.values() if c.special == s and c.shown]
         hs += [b.hwnd for b in self._unlock.values() if user32.IsWindowVisible(b.hwnd)]
+        hs += [h for h in (self._shield, sel.get("dim"), sel.get("box")) if h]
         return [(h, HWND_TOPMOST, (0, 0, 0, 0), KEEP_POS) for h in hs]
 
     @staticmethod
@@ -3168,7 +3284,7 @@ class Engine:
         try:
             if d:
                 os.makedirs(DATA_DIR, exist_ok=True)
-                with open(TITLE_STATE, "w", encoding="utf-8") as f:
+                with open(TITLE_STATE, "w", encoding="utf-8", errors="backslashreplace") as f:
                     json.dump(d, f, ensure_ascii=False)
             elif os.path.exists(TITLE_STATE):
                 os.remove(TITLE_STATE)
@@ -3195,7 +3311,7 @@ class Engine:
 
     def _sync_titles(self):
         for o in list(self.overlays.values()):
-            self._sync_title(o)
+            self._stage("title", lambda o=o: self._sync_title(o))
         if self._titles_due:
             self._put_back_titles()
 
@@ -3207,22 +3323,33 @@ class Engine:
         if want is not None:
             if o.orig_title is None and o.target in self._titles_due:       # 되돌리기 전에 다시 가렸다
                 o.orig_title, o.masked_title = self._titles_due.pop(o.target)
-            if o.orig_title is None:
+            if o.orig_title is None or cur != want and cur != o.masked_title:       # 가린 사이에 앱이 스스로 바꾼 제목도 새 '원래 제목'이다
                 o.orig_title = cur
-                self._save_titles()      # 가리기 전에 원래 제목을 파일에 남긴다
-            elif cur != want and cur != o.masked_title:
-                # 가린 사이에 앱이 스스로 제목을 바꿨다: 그게 새 '원래 제목'
-                o.orig_title = cur
+            if o.title_saved != (o.orig_title, want):       # 바꾸기 전에 파일에 남긴다
+                o.title_saved = o.orig_title, want
                 self._save_titles()
             if cur == want or self._set_title(o.target, want):
-                o.masked_title = want
-        elif o.orig_title is not None:
-            self._restore_title(o)
+                o.masked_title, o.title_bad = want, False
+            else:
+                o.title_bad = self._check_admin(o)      # 잠깐 바쁜 것은 다시 해 본다
+        else:
+            o.title_bad = False
+            if o.orig_title is not None:
+                self._restore_title(o)
+        self._check_bar(o)
+
+    def _check_bar(self, o):
+        """작업 표시줄에 제목이나 미리보기가 그대로 보이는 창인지 적어 둔다(화면에서 까닭을 알린다). Windows 는 관리자 권한 프로그램의
+        창에 손대지 못하게 한다."""
+        ok = not (o.enabled and (o.title_bad or o.target in self._previews_bad))
+        if ok != o.bar_ok:
+            o.bar_ok = ok
+            self._notify()
 
     def _restore_title(self, o):
         if o.orig_title is not None:
             self._titles_due[o.target] = (o.orig_title, o.masked_title)
-            o.orig_title = o.masked_title = None
+            o.orig_title = o.masked_title = o.title_saved = None
             self._put_back_titles()
 
     def _put_back_titles(self):
@@ -3264,6 +3391,7 @@ class Engine:
         for hw, what in want.items():
             if self._previews.get(hw) != what:
                 self._set_preview(hw, what)
+                self._check_bar(self.overlays[hw])
 
     def _set_preview(self, hwnd, what):
         """what: (미리보기에 내용 대신 아이콘만, 크게 보기 막기). 애니메이션은 늘 끈다. None = 모두 본래대로."""
@@ -3273,8 +3401,9 @@ class Engine:
             self._previews[hwnd] = what
             user32.SetPropW(hwnd, self.PREVIEW_MARK, MY_PID)
         icon, small = what or (False, False)
-        for attr, on in ((DWMWA_FORCE_ICONIC, icon), (DWMWA_DISALLOW_PEEK, small), (DWMWA_NO_ANIMATION, what is not None)):
-            dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(wt.BOOL(on)), 4)
+        done = [dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(wt.BOOL(on)), 4) == 0 for attr, on in (
+            (DWMWA_FORCE_ICONIC, icon), (DWMWA_DISALLOW_PEEK, small), (DWMWA_NO_ANIMATION, what is not None))]
+        (self._previews_bad.discard if all(done) or not (icon or small) else self._previews_bad.add)(hwnd)
         if what is None:
             user32.RemovePropW(hwnd, self.PREVIEW_MARK)
 
@@ -3558,7 +3687,7 @@ class Engine:
         for _ in range(10):
             if self._watch_quit.wait(1.0):
                 return True
-            if self.cfg.get("share_auto", False) or any(o.enabled for o in list(self.overlays.values()) if not o.special):
+            if self._quiet or self.cfg.get("share_auto", False) or any(o.enabled for o in list(self.overlays.values()) if not o.special):
                 break
         return False
 
@@ -3641,15 +3770,20 @@ class Engine:
 
     def _sync_monitor_covers(self):
         """해상도·배치가 바뀌면 모니터 전체 가림도 새 크기로(늘어난 자리가 드러나지 않게).
-        뽑힌(꺼진) 모니터의 것은 그 자리에 그대로 두어, 다시 켜지면 그 모니터를 계속 가린다."""
+        뽑힌(꺼진) 모니터의 것은 그 자리에 그대로 두어, 다시 켜지면 그 모니터를 계속 가린다. 영역도 사용자가 정한 자리를 지킨다."""
         if self.panic:
             self._add_panic_covers()        # 보스 키로 가린 사이에 켜진 모니터도
         if self.away == "screen":
             self._sync_curtains()
         covers = [o for o in self.overlays.values() if o.full_monitor and (o.monitor_dev or o.monitor_id)]
-        if not covers:
+        regions = [o for o in self.overlays.values() if o.region]
+        if not covers and not regions:
             return
-        rects, ids, was = monitor_devices(), monitor_ids(), [(o.away, o.stray) for o in covers]
+        rects, ids, was = monitor_devices(), monitor_ids() if covers else {}, [(o.away, o.stray) for o in covers + regions]
+        for o in regions:
+            o.away = not any(_intersect(o.place, r) for r in rects.values())
+            if tuple(o.rect) != tuple(o.place) and not (self._drag and self._drag[0] is o):
+                user32.SetWindowPos(o.hwnd, None, *o.place, SWP_NOACTIVATE | SWP_NOZORDER)
         for o in covers:
             now = find_monitor(o.monitor_id, o.monitor_dev, rects, ids)
             o.monitor_dev, r = now or o.monitor_dev, rects.get(now)
@@ -3658,7 +3792,7 @@ class Engine:
             if r and tuple(o.rect) != tuple(r):
                 user32.SetWindowPos(o.hwnd, None, r[0], r[1], r[2], r[3],
                                     SWP_NOACTIVATE | SWP_NOZORDER)
-        if was != [(o.away, o.stray) for o in covers]:
+        if was != [(o.away, o.stray) for o in covers + regions]:
             self._notify()
 
     def _add_monitor(self, no=None, how=None):
@@ -3714,6 +3848,35 @@ class Engine:
                 user32.SetWindowPos(o.hwnd, None, r[0], r[1], r[2], r[3],
                                     SWP_NOACTIVATE | SWP_NOZORDER)
                 o.rect = r
+        self._sync_toasts()
+
+    def _over_toasts(self):
+        """Windows 알림이 뜰 자리를 덮고 있는가."""
+        at = toast_rect()
+        for o in self.overlays.values():
+            if o.kind == "panel" and o.shown and not o.fading_out and o.special != "lab":
+                q = _intersect(o.rect, at)
+                if q and q[2] * q[3] >= 0.9 * at[2] * at[3]:
+                    return True
+        return False
+
+    def _sync_toasts(self, want=None):
+        """덮어 둔 자리에 뜨는 Windows 알림은 가림막보다 위에 나오므로 알림 창 자체를 숨긴다."""
+        want = self._over_toasts() if want is None else want
+        if not (want or self._toasts_off):
+            return
+        if not (self._toast and class_name(self._toast) == CORE_WINDOW):
+            self._toast = toast_window()
+        if self._toast and toast_faded(self._toast) != want:
+            fade_toast(self._toast, want)
+        self._toasts_off = want
+
+    @staticmethod
+    def _restore_leftover_toasts():
+        """지난번에 비정상 종료해서 숨은 채 남은 알림 창을 되돌린다."""
+        h = toast_window()
+        if h and toast_faded(h):
+            fade_toast(h, False)
 
     # ------------------------------------------------- 고르기 강조 테두리(캡처에는 안 잡힘)
     def _frame_image(self, w, h, scale, fill_alpha=40):
@@ -3743,6 +3906,34 @@ class Engine:
         """강조 테두리·공유 중 표시·영역 고르기 같은 도우미 표시의 캡처 설정.
         보통은 캡처에서 뺀다. 원격 접속으로 쓰는 중이면 원격 화면도 캡처라서 안 보이므로 빼지 않는다."""
         return WDA_NONE if self.remote_now() else WDA_EXCLUDEFROMCAPTURE
+
+    def _sync_own_hook(self):
+        """'창가리기 창 숨기기'를 쓰면, 우리 프로그램이 띄우는 Windows 의 창(파일 고르기, 오른쪽 단추 메뉴)이 뜨는 것을 듣고 캡처에서 뺀다.
+        Qt 로 만든 창은 GUI 가 스스로 한다."""
+        want = bool(self.cfg.get("hide_own_windows", False)) and not self.remote_now()
+        if want == bool(self._own_hook):
+            return
+        if want:
+            self._own_hook = user32.SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, self._ownproc, MY_PID, 0,
+                                                    WINEVENT_OUTOFCONTEXT)
+        else:
+            user32.UnhookWinEvent(self._own_hook)
+            self._own_hook = None
+
+        def one(h, _):
+            if user32.IsWindowVisible(h) and window_pid(h) == MY_PID:
+                self._own_shown(None, 0, h, 0, 0, 0, 0)
+            return True
+        user32.EnumWindows(WNDENUMPROC(one), 0)         # 벌써 떠 있는 것도
+
+    def _own_shown(self, _hook, _event, hwnd, id_obj, _child, _thread, _t):
+        try:
+            if id_obj == 0 and hwnd and user32.GetAncestor(hwnd, GA_ROOT) == hwnd:
+                name = class_name(hwnd)
+                if not name.startswith("Qt") and name != self.CLASS:
+                    user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE if self._own_hook else WDA_NONE)
+        except Exception:
+            log("own window error\n" + traceback.format_exc())
 
     def _apply_helper_affinity(self):
         hs = [self._hl] + [v[0] for v in self._border.values()] + list(self._handles) + [b.hwnd for b in self._unlock.values()]
@@ -3780,7 +3971,7 @@ class Engine:
 
     # ------------------------------------------------- 영역 고르기(끌어서 사각형)
     def _begin_select(self):
-        if self._sel:
+        if self._sel and user32.IsWindow(self._sel["dim"]):
             return
         vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
         vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
@@ -3845,7 +4036,7 @@ class Engine:
         self._shield_owner = owner if on else None
         if on:
             self._shield_closing = False
-        if on and not getattr(self, "_shield", None):
+        if on and not self._shield:
             vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
             vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
             h = user32.CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST
@@ -3855,7 +4046,7 @@ class Engine:
             user32.SetLayeredWindowAttributes(h, 0, 1, LWA_ALPHA)
             user32.ShowWindow(h, 4)   # SW_SHOWNOACTIVATE
             self._shield = h
-        elif not on and getattr(self, "_shield", None):
+        elif not on and self._shield:
             if not final and any(user32.GetAsyncKeyState(k) & 0x8000 for k in (1, 2)):
                 # 누른 채 없애면 떼는 신호가 아래 프로그램으로 가 메뉴가 뜬다: 뗄 때 없앤다
                 self._shield_closing = True
@@ -3949,10 +4140,15 @@ class Engine:
             return
         o.adjust = bool(on)
         if on:
-            o.adjust_from = tuple(o.rect)
+            o.adjust_from = tuple(o.place)
             if not o.enabled:           # 꺼 둔 영역은 보이지 않아서 조절할 수 없다
                 o.enabled, o.last = True, None
-        elif tuple(o.rect) != o.adjust_from:
+            if o.away:                  # 있던 모니터가 빠졌다: 보이는 곳으로
+                mx, my, mw, mh = monitor_rect_at_cursor()
+                w, h = min(o.place[2], mw), min(o.place[3], mh)
+                self._move_to(o, (mx + (mw - w) // 2, my + (mh - h) // 2, w, h))
+                o.away = False
+        elif tuple(o.place) != o.adjust_from:
             self._fire("adjusted", (o.id, o.adjust_from))
         self._sync_adjust(o)
         self._notify()
@@ -3960,8 +4156,8 @@ class Engine:
     def _move_to(self, o, rect):
         """영역을 그 자리·크기로."""
         least = round(24 * monitor_dpi_scale(rect[0] + rect[2] // 2, rect[1] + rect[3] // 2))
-        user32.SetWindowPos(o.hwnd, None, int(rect[0]), int(rect[1]), max(least, int(rect[2])), max(least, int(rect[3])),
-                            SWP_NOACTIVATE | SWP_NOZORDER)
+        o.place = int(rect[0]), int(rect[1]), max(least, int(rect[2])), max(least, int(rect[3]))
+        user32.SetWindowPos(o.hwnd, None, *o.place, SWP_NOACTIVATE | SWP_NOZORDER)
 
     def _handle_window(self, o, title):
         h = user32.CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TOPMOST, self.CLASS, title,
@@ -4124,6 +4320,7 @@ class Engine:
                              [v for r in screens for v in (r[1], r[1] + r[3])], round(7 * sc))
         if new == tuple(o.rect):
             return
+        o.place = new
         if part == adjust.MOVE:
             o.hint = ""                         # 옮기는 법을 알았다
         if self._views(o) or self._drag_slow > 2:       # 그리기가 느릴 만큼 크면 자리부터 옮긴다
@@ -4235,7 +4432,7 @@ class Engine:
                 if msg == WM_LBUTTONUP:
                     self._end_select(bool(s["start"]))
                     return 0
-                if msg == WM_RBUTTONUP or (msg == WM_KEYDOWN and wp == VK_ESCAPE):
+                if msg in (WM_RBUTTONUP, WM_CLOSE) or (msg == WM_KEYDOWN and wp == VK_ESCAPE):
                     self._end_select(False)
                     return 0
                 if msg == WM_CAPTURECHANGED and time.monotonic() - s["t0"] > 0.3:
@@ -4255,7 +4452,7 @@ class Engine:
                     self._unlock_all(at)
                     return 0
                 return user32.DefWindowProcW(hwnd, msg, wp, lp)
-            if hwnd and hwnd == getattr(self, "_shield", None):
+            if hwnd and hwnd == self._shield:
                 if msg == WM_SETCURSOR:
                     user32.SetCursor(user32.LoadCursorW(None, ctypes.c_void_p(IDC_CROSS)))
                     return 1
@@ -4298,6 +4495,13 @@ class Engine:
             if msg == WM_NCHITTEST:
                 return HTCLIENT  # 클릭 통과가 꺼져 있을 때는 클릭을 막는다(켜져 있으면 창 모양 때문에 여기로 오지 않는다)
             if o and o.kind == "panel":
+                if msg == 0x117 and self._own_hook:         # WM_INITMENUPOPUP: 메뉴가 곧 나타난다
+                    m = user32.FindWindowExW(None, None, "#32768", None)
+                    while m:
+                        if window_pid(m) == MY_PID:
+                            self._own_shown(None, 0, m, 0, 0, 0, 0)
+                        m = user32.FindWindowExW(None, m, "#32768", None)
+                    return 0
                 if msg == 0x204:            # 오른쪽 단추를 누름: 뗄 때 메뉴를 띄운다
                     return 0
                 if msg in (WM_RBUTTONUP, 0x7B):   # 0x7B = WM_CONTEXTMENU
@@ -4339,9 +4543,12 @@ class Engine:
                         self._sync_previews()
                     if int(hwnd) not in self.overlays:
                         self._owned_shown(int(hwnd))
-                    if self._peeking and self.cfg.get("capture_only_all", False):
-                        self._last_top = 0.0        # 영역 위로 뜬 메뉴 등을 바로 덮는다(나에게는 비쳐 보인다)
-                    if int(hwnd) in self.overlays or int(hwnd) in self._popups or self._peeking:
+                    if self._toasts_off and class_name(hwnd) == CORE_WINDOW:
+                        self._sync_toasts()
+                    over = self.panic or self._on_panel(int(hwnd))
+                    if over or self._peeking and self.cfg.get("capture_only_all", False):
+                        self._last_top = 0.0        # 영역이나 화면 전체 가림 위로 뜬 창을 바로 덮는다
+                    if over or int(hwnd) in self.overlays or int(hwnd) in self._popups or self._peeking:
                         self.sync_all()
                         self._kick()
                 return
@@ -4369,6 +4576,10 @@ class Engine:
                 self._auto_soon()
         except Exception:
             log("event error\n" + traceback.format_exc())
+
+    def _on_panel(self, hwnd):
+        """'항상 위' 창이 영역이나 모니터 전체 가림의 자리에 있는가."""
+        return _topmost(hwnd) and any(o.kind == "panel" and o.shown and _intersect(o.rect, window_rect(hwnd)) for o in self.overlays.values())
 
     def _hook_pid(self, pid):
         """프로세스별 창 이벤트 훅(없어짐·위치·이름 바뀜)은 pid 하나에 하나만 두고 센다."""
@@ -4413,6 +4624,8 @@ class Engine:
         finally:
             self._draining = False
 
+    BY_ID = {"set_up", "toggle", "enable", "remove", "rename", "style", "lock", "in_use", "own_title", "adjust", "rect"}     # 목록의 번호를 받는 명령
+
     def _drain_once(self):
         changed = False
         while True:
@@ -4422,6 +4635,8 @@ class Engine:
                 break
             op = cmd[0]
             try:
+                if op in self.BY_ID:
+                    cmd = (op, self._now(cmd[1]), *cmd[2:])
                 if op == "add":
                     if self._pick(int(cmd[1]), cmd[2]):
                         self.overlays[int(cmd[1])].auto, changed = None, True       # 직접 골랐다
@@ -4574,6 +4789,12 @@ class Engine:
         """목록에 있는 것(닫힌 창까지)."""
         return self.overlays.get(i) or self.closed.get(i)
 
+    def _now(self, i):
+        """명령을 보내는 사이에 그 창이 닫히거나 다시 열려 번호가 바뀌었으면 지금의 번호."""
+        if self._find(i) or not i or i < 0:
+            return i
+        return next((o.id for o in (*self.closed.values(), *self.overlays.values()) if i in (o.old, o.uid << 40)), i)
+
     def _click_default(self):
         """새로 만드는 가림막이 클릭을 통과시키는가(설정의 '가려도 클릭 가능'). 만든 뒤에는 저마다 바꾼다."""
         return bool(self.cfg.get("click_through", True))
@@ -4640,7 +4861,8 @@ class Engine:
                     self._set_up(self._find(now[i]["id"]), how)
             elif i not in then and i not in now and not any(       # 그 뒤에 다시 가렸으면 그대로
                     same_window(r, t) if r["kind"] == "window" else is_monitor(r) and is_monitor(t) and same_monitor(
-                        r["monitor_id"], r["monitor_dev"], t["monitor_id"], t["monitor_dev"]) for t in now.values()):
+                        r["monitor_id"], r["monitor_dev"], t["monitor_id"], t["monitor_dev"])
+                    for j, t in now.items() if r["kind"] != "window" or j not in was and j not in then):
                 self._restore(r)
         self._let_go([now[i]["id"] for i, r in then.items() if i not in was and i in now
                       and (not now[i]["enabled"] or chosen(r) == chosen(now[i]))])
@@ -4758,6 +4980,9 @@ class Engine:
             o.trace.see(self.title_of(target))
         if how:
             self._set_up(o, how, True)
+        there = restored_rect(target) if user32.IsIconic(target) else None
+        if there:                   # 처음 열 때도 나타나기 전에 덮게
+            o.home = self.cover_rect(target, there), there
         pid = window_pid(target)
         self._hook_pid(pid)
         o.hook_pid = pid
@@ -5842,10 +6067,10 @@ class Engine:
     def _decoy_age(self, kind):
         """그 위장 화면이 뜬 지 몇 초인가. 한동안 아무 데도 없었으면 처음부터 다시 센다."""
         now = time.monotonic()
-        t0, seen = self._decoy_times.get(kind, (now, now))
+        t0, seen, born = self._decoy_times.get(kind) or (now, now, time.time())
         if now - seen > 20:
-            t0 = now
-        self._decoy_times[kind] = t0, now
+            t0, born = now, time.time()
+        self._decoy_times[kind] = t0, now, born
         return now - t0
 
     def _drawn_decoy(self, o, st, kind, rect):
@@ -5860,9 +6085,12 @@ class Engine:
             full, dark = bool(o.full_monitor or o.special == "panic"), self._apps_dark()
         o.moving_frame = (cap, full)
         clock = full or kind == "lock"                              # 작업 표시줄과 잠금 화면에는 시계가 있다
-        key = (kind, w, h, sc, name, cap, full, dark, step, now[:5] if clock else now[:3])
-        im = self._decoys.get(o.id, key, lambda: decoys.draw(kind, w, h, sc, name, cap, full, dark, now, step))
-        return im, key + (im is not None,)
+        born = self._decoy_times[kind][2]
+        key = (kind, w, h, sc, name, cap, full, dark, step, int(born) if kind in decoys.STEPS else 0, now[:5] if clock else (*now[:3], decoys.phase(kind, now)))
+        im = self._decoys.get(o.id, key, lambda: decoys.draw(kind, w, h, sc, name, cap, full, dark, now, step, born=born))
+        if im is None:              # 느린 PC에서는 다음 장면이 될 때까지 다 못 그리기도 한다: 마지막으로 그린 장면을 쓴다
+            im = self._decoys.last(o.id, key[:8])
+        return im, key + (im.cacheKey() if im is not None else 0,)
 
     def _flat(self, o, st, rect):
         """단색·이미지·위장 화면 그림: (그림이 달라졌는지 볼 키, 그 크기 Dib 에 그리는 함수)."""
@@ -6121,8 +6349,17 @@ class Engine:
         user32.UpdateLayeredWindow(o.hwnd, None, ctypes.byref(wt.POINT(x, y)), None, None, None, 0, None, 0)
 
     def _update_layered(self, o, x, y, w, h):
+        """그림을 올린다. 모니터가 바뀌는 사이 등 Windows 가 받지 않을 때가 있다. 그대로 두면 가림막이 빈 채로 남으므로 다시 그린다:
+        처음에는 곧바로, 그래도 안 되면 0.2초마다."""
         o.thin = o.alpha < 1.0
-        _paint_layered(o.hwnd, o.big, x, y, self._blend(o))
+        if _paint_layered(o.hwnd, o.big, x, y, self._blend(o)):
+            o.refused = False
+            return
+        if getattr(o, "refused", False):
+            o.rest = time.monotonic() + 0.2
+        else:
+            self._kick(SOON_MS)
+        o.refused, o.prev_key = True, None
 
 
 def _num(label):

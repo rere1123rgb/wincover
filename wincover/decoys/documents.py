@@ -2,7 +2,7 @@
 """한글 문서 편집기와 PDF 문서 보기."""
 import datetime
 
-from .base import ICONS, Pen, caption_buttons, scrollbar, wrap
+from .base import ICONS, Pen, caption_buttons, holiday, scrollbar, workday, wrap
 
 
 # ───────────────────────── 공통: 쪽 나누기 ─────────────────────────
@@ -20,8 +20,11 @@ def _md(d):
 
 
 def _workday(now, days):
+    """days 일 뒤. 쉬는 날이면 그다음 평일."""
     d = _date(now, days)
-    return d + datetime.timedelta(days=7 - d.weekday()) if d.weekday() >= 5 else d
+    while d.weekday() >= 5 or holiday(d):
+        d += datetime.timedelta(days=1)
+    return d
 
 
 def _flow(blocks, room, count):
@@ -135,9 +138,10 @@ def _hwp_blocks(q, v):
     def num(mark, t):
         return _para(q, t, ML + 36, TW - 36, mark=mark)
 
+    met = workday(_date(now, -1))
     yield _title_box("회의 결과 보고")
     yield _gap(18)
-    info = (("일  시", f"{now.tm_year}. {_md(_date(now, -1))} 14:00 ~ 15:30"), ("장  소", "본관 3층 소회의실"),
+    info = (("일  시", f"{met.year}. {_md(met)} 14:00 ~ 15:30"), ("장  소", "본관 3층 소회의실"),
             ("참 석 자", "김민수 팀장, 이서연 과장, 박지훈 대리, 최유진 주임, 정하늘 사원"),
             ("안  건", "업무 요청 처리 절차 개선 방안 협의"))
     yield 114, _table(ML, (110, TW - 110), info, 28, False, "cl")[1], 0

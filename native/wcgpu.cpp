@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <thread>
 
 #pragma comment(lib, "d3d11.lib")
@@ -179,7 +180,9 @@ static com_ptr<ID3D11PixelShader> g_psDown, g_psGauss, g_psFinal, g_psSpots;
 static com_ptr<ID3D11SamplerState> g_lin, g_pnt;
 static com_ptr<ID3D11Buffer> g_cb;
 static std::atomic<int> g_dev_lost{0};
-static std::atomic<int> g_closing{0};        // background capture teardowns still running
+static std::mutex g_closing_lock;
+static std::multiset<ULONGLONG> g_closing;   // when each background capture teardown still running is due (tick)
+static HANDLE g_quitting = CreateEventW(nullptr, TRUE, FALSE, nullptr);   // set = do not wait before closing
 static int g_inited = 0;
 static wchar_t g_err[512] = L"";
 
@@ -500,18 +503,26 @@ struct Cover : std::enable_shared_from_this<Cover> {
     // the target window is being destroyed (for example in a WinEvent callback on EVENT_OBJECT_DESTROY), and
     // the caller is the engine's UI thread.
     static void drop(wgc::GraphicsCaptureItem it, wgc::Direct3D11CaptureFramePool pl, wgc::GraphicsCaptureSession ss) {
-        g_closing++;
+        const ULONGLONG due = GetTickCount64() + 1000;
+        auto done = [due] {
+            std::lock_guard<std::mutex> lk(g_closing_lock);
+            auto i = g_closing.find(due);
+            if (i != g_closing.end()) g_closing.erase(i);
+        };
+        { std::lock_guard<std::mutex> lk(g_closing_lock); g_closing.insert(due); }
         try {
-            std::thread([it, pl, ss]() mutable {
+            std::thread([it, pl, ss, done]() mutable {
                 CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-                trace("close: session (bg)");
-                try { if (ss) ss.Close(); } catch (...) {}
+                // 대상 창이 막 닫힌 때 바로 닫으면 세션 닫기가 영영 안 끝나기도 한다: 1초 뒤에 닫는다(끝낼 때는 바로)
+                WaitForSingleObject(g_quitting, 1000);
+                trace("close: capture (bg)");
                 try { if (pl) pl.Close(); } catch (...) {}
+                try { if (ss) ss.Close(); } catch (...) {}
                 ss = nullptr; pl = nullptr; it = nullptr;
                 trace("close: capture closed (bg)");
-                g_closing--;
+                done();
             }).detach();
-        } catch (...) { g_closing--; }
+        } catch (...) { done(); }
     }
 
     // The last picture was cut off and the window has not sent a whole one: it is standing still, and Windows only
@@ -760,10 +771,17 @@ __declspec(dllexport) void wcg_destroy(void* h) {
     } catch (...) {}
 }
 
-// Call before the process exits: waits (up to timeout_ms) for background capture teardowns.
+// Call before the process exits: starts the background capture teardowns that are still waiting and waits for them, up to
+// timeout_ms (at most half a second). One that hangs from earlier does not hold up quitting.
 __declspec(dllexport) void wcg_shutdown(int timeout_ms) {
-    DWORD end = GetTickCount() + (DWORD)std::max(0, timeout_ms);
-    while (g_closing > 0 && (int)(end - GetTickCount()) > 0) Sleep(10);
+    SetEvent(g_quitting);
+    const ULONGLONG begin = GetTickCount64(), limit = (ULONGLONG)std::clamp(timeout_ms, 0, 500);
+    for (;; Sleep(10)) {
+        std::lock_guard<std::mutex> lk(g_closing_lock);
+        const ULONGLONG now = GetTickCount64();
+        if (g_closing.empty() || now - begin >= limit || now >= *g_closing.rbegin() + limit) break;
+    }
+    ResetEvent(g_quitting);
     std::lock_guard<std::recursive_mutex> lk(g_lock);
     try {
         if (g_ctx) { g_ctx->ClearState(); g_ctx->Flush(); }

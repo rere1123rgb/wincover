@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """인터넷 창 속 화면: 사내 온라인 교육, 인터넷 끊김, 서버 모니터링."""
 import math
+import time
 
 from .base import wrap
 from .browser import frame
@@ -455,7 +456,7 @@ def _chart(v, x, y, w, h, n):
     for i in range(hours + 1):
         gx = px + pw * i / hours
         p.vline(min(gx, px + pw - 1), py, ph, GRID)
-        hour = 9 + i * HOURS // hours
+        hour = (v.now.tm_hour - HOURS + i * HOURS // hours) % 24
         p.text(min(max(gx - 20, px - 6), px + pw - 34), py + ph + 10, f"{hour:02d}:00", 10.5, DIM, w=40, align="c")
     count = max(12, min(160, int(pw / 4)))
     if kind == "heat":
@@ -575,14 +576,19 @@ def _table(v, x, y, w, h):
         p.hline(x + 10, cy + 12, w - 20, "#22262c")
 
 
+LOG_STEP = 5        # 서버 모니터링 장면 하나의 길이(초). 장면마다 로그가 한 줄 는다
+
+
 def _log(v, x, y, w, h):
     p = v.p
     _panel(p, x, y, w, h, "실시간 로그")
     rows = max(0, int((h - 36) // 19))
+    born = time.localtime(v.start(LOG_STEP))
+    newest = (born.tm_hour * 3600 + born.tm_min * 60 + born.tm_sec) // LOG_STEP + v.step - 1
     for i in range(rows):
-        k = v.step + rows - 1 - i                            # 위가 최신
+        k = (newest - i) % 17280                             # 하루에 5초마다 한 줄, 위가 최신
         level, text = LOGS[k % len(LOGS)]
-        t = 15 * 3600 - 420 + k * 5 - rows * 5 + int(_noise(5, k) * 4)
+        t = k * 5 + int(_noise(5, k) * 4)
         cy = y + 36 + i * 19
         lx = x + 10
         if w >= 260:
@@ -676,4 +682,4 @@ def dashboard(v):
 
 
 DRAW = {"lecture": lecture, "offline": offline, "dashboard": dashboard}
-STEPS = {"lecture": int, "dashboard": lambda sec: int(sec // 5)}
+STEPS = {"lecture": int, "dashboard": lambda sec: int(sec // LOG_STEP)}

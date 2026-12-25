@@ -2,7 +2,7 @@
 """메모장."""
 import datetime
 
-from .base import ICONS, caption_buttons, wrap
+from .base import ICONS, caption_buttons, workday, wrap
 
 
 # ───────────────────────── 메모장 ─────────────────────────
@@ -23,8 +23,7 @@ def _notes(now):
     day = datetime.date(now.tm_year, now.tm_mon, now.tm_mday)
     k = 0
     for i in range(40):
-        while day.weekday() >= 5:
-            day -= datetime.timedelta(days=1)
+        day = workday(day)
         out.append(f"■ {day.month}/{day.day} ({'월화수목금'[day.weekday()]})")
         for _ in range(5 - i % 2):
             out.append("  - " + TASKS[k % len(TASKS)])

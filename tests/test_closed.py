@@ -95,6 +95,24 @@ class FileTest(unittest.TestCase):
         for bad in ("", "x", "5a", 7, "zz" * 16):
             self.assertEqual(config.fit_all({"salt": bad}).get("salt", ""), "")
 
+    def test_presets_taken_to_another_pc(self):
+        """닫힌 채 프리셋에 담긴 창은 담은 PC에서만 알아볼 수 있다: 다른 PC로 가져가면 그것만 빠진다."""
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(d.name, "a.json")
+        shut = {"kind": "window", "exe": "a.exe", "title": "", "trace": trace("a.exe", "하나").state()}
+        there = {"kind": "window", "exe": "b.exe", "title": "둘"}
+        cfg = dict(copy.deepcopy(config.DEFAULTS), salt=SALT, presets={"가": {"targets": [shut, there]}})
+        config.export_settings(cfg, path)
+        with open(path, encoding="utf-8") as f:
+            self.assertNotIn(SALT, f.read())
+        kept = lambda salt: [t["exe"] for t in config.import_settings(path, salt)["presets"]["가"]["targets"]]      # noqa: E731
+        self.assertEqual((kept(SALT), kept("77" * 16), kept("")), (["a.exe", "b.exe"], ["b.exe"], ["b.exe"]))
+        for bad in (5, [], None, "zz"):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"app": config.APP_ID, "here": bad, "salt": bad, "settings": dict(copy.deepcopy(config.DEFAULTS), presets=cfg["presets"])}, f)
+            self.assertEqual(kept(SALT), ["b.exe"])
+
     def test_report_says_no_more_than_how_many(self):
         cfg = dict(config.DEFAULTS, salt=SALT)
         row = dict(closed(r"C:\Users\nobody\secret.exe", "비밀"), lab=None, full_monitor=False)
@@ -169,6 +187,17 @@ class ListTest(unittest.TestCase):
         self.assertEqual((self.asked[0][2], self.asked[0][3], self.eng.rows), ("‘카카오톡’을 목록에서 뺄까요?", gui.CLOSED_OUT, {}))
         self.assertTrue(self.core.undo())
         self.assertEqual([(r["uid"], r["closed"]) for r in self.eng.rows.values()], [(t["uid"], True)])
+
+    def test_closed_while_asking(self):
+        """[빼기]를 묻는 사이에 창이 닫혀도 그 줄이 빠지고, 되돌릴 수 있다."""
+        t = self.put(dict(window(7, "메모장"), trace=trace("notepad.exe", "메모").state(), closed=False))
+
+        def ask(*_a, **_k):
+            self.put(dict(t, id=t["uid"] << 40, closed=True))
+            return True, False
+        with mock.patch.object(gui, "ask", ask):
+            self.assertTrue(self.core.request_remove(7))
+        self.assertEqual((self.eng.rows, self.core.can_undo()), ({}, True))
 
     def test_undo_after_it_was_closed(self):
         """뺀 창이 그사이 닫혔으면 닫힌 창으로 되돌아온다."""

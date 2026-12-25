@@ -5,6 +5,7 @@ import functools
 import itertools
 import math
 import random
+import time
 
 from PySide6.QtGui import QColor, QPainterPath, QPen
 
@@ -365,8 +366,9 @@ DOWNLOADS = (("회의 자료", "powerpoint"), ("거래 명세서", "pdf"), ("견
 
 def _downloads(v):
     """설치 파일을 받아 둔 다운로드 폴더: 날짜 묶음마다 제목이 있고, 새것부터."""
-    today = work._today(v.now)
-    at = max(0, v.now.tm_hour * 60 + v.now.tm_min - v.step // 60 - 9)       # 설치를 시작하기 조금 전에 받았다
+    born = time.localtime(v.start(1))
+    today = work._today(born)
+    at = max(0, born.tm_hour * 60 + born.tm_min - 9)                        # 설치를 시작하기 조금 전에 받았다
     items = [(f"{v.name.replace(' ', '')}_설치_{VERSION}.exe", "install", today, at // 60, at % 60, "응용 프로그램", "186,432KB")]
     ago = 0
     for k in range(60):
