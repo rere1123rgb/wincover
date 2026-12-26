@@ -1,9 +1,50 @@
 # 창가리기 (WinCover)
 
-고른 창이나 화면 일부를 흐림, 모자이크, 단색 등으로 가려 주는 Windows 프로그램이에요.
+> **화면은 한국어만 지원합니다. / This program is available in Korean only.** [English summary](#english)
 
-[최신 릴리스](https://github.com/rere1123rgb/wincover/releases/latest)에서 `WinCover-날짜.zip`을 받아 압축을 풀고 `WinCover.exe`를 실행하세요. (Windows 10 2004 이상, 64비트)
+화면을 공유하거나 옆에 사람이 있을 때, 보여주기 싫은 창만 골라 가리는 무료 윈도우 프로그램입니다. 가린 채로 클릭하고 글자를 입력할 수 있습니다. 윈도우 10/11(64비트)에서 쓸 수 있습니다.
 
-## 라이선스
+![창가리기 사용 예](docs/demo.gif)
 
-MIT. 함께 들어 있는 오픈 소스의 라이선스는 [licenses](licenses) 폴더에 있어요.
+## 이럴 때 쓰세요
+
+- 화면을 공유하거나 녹화할 때 메신저나 메일을 상대방에게만 가리고 싶을 때
+- 옆이나 뒤에서 내 화면이 보이는 게 신경 쓰일 때
+- 화면의 일부만 흐리게 하거나 모자이크로 가리고 싶을 때
+- 급할 때 단축키 하나로 화면 전체를 바꾸고 싶을 때(보스 키)
+
+흐림, 모자이크, 단색, 이미지, 가까이서만 보이기, 위장 화면(엑셀·메일함 등 34가지) 중에서 가리는 모양을 고를 수 있습니다.
+
+## 다운로드
+
+1. [최신 버전](https://github.com/rere1123rgb/wincover/releases/latest)에서 `WinCover-날짜.zip`을 받아 압축을 풉니다.
+2. `WinCover` 폴더의 `WinCover.exe`를 실행합니다.
+
+코드 서명(유료 인증서)이 없는 개인 프로그램이라 처음 실행할 때 "Windows의 PC 보호" 창이 뜰 수 있습니다. **추가 정보 → 실행**을 누르면 됩니다. 윈도우 11에서 "스마트 앱 컨트롤"이 켜져 있으면 실행이 막힐 수 있습니다.
+
+사용 방법과 화면 사진: [블로그 글](https://you-jam.tistory.com/6)
+
+## 자주 묻는 질문
+
+**나는 그대로 보고 상대방에게만 가릴 수 있나요?**
+네. [설정] > [일반] > [가릴 화면]에서 [공유 화면만]을 고르면 됩니다.
+
+**화면을 공유했는데 안 가려졌어요.**
+회의 프로그램에서 "전체 화면" 공유를 골라야 가려집니다. 창 하나나 브라우저 탭 하나만 공유하면 가려지지 않습니다. [공유 화면 미리보기]로 상대방에게 보일 모습을 미리 볼 수 있습니다.
+
+**가린 창을 그대로 쓸 수 있나요?**
+네. 가린 채로 클릭, 스크롤, 글자 입력이 됩니다.
+
+**모니터 전체를 가렸더니 풀 수가 없어요.**
+마우스를 화면 오른쪽 아래로 옮기면 [가림 풀기]가 나옵니다. Ctrl+Alt+Shift+Space(기본 설정 단축키, 변경 가능)로도 풀립니다.
+
+**인터넷 연결이 필요한가요?**
+기본적으로 필요 없습니다. 새 버전을 확인하고 받을 때만 접속하고, 화면 내용이나 창 제목은 보내지 않습니다.
+
+## English
+
+**Korean only.** A free Windows 10/11 (64-bit) app that covers selected windows or parts of the screen with blur, mosaic, a solid color, an image or a decoy screen. You can keep clicking and typing in a covered window, or cover it only for the people watching your screen share or recording. When sharing, share the **entire screen**: covers do not appear if you share a single window or browser tab. Download the zip from [Releases](https://github.com/rere1123rgb/wincover/releases/latest), unzip it and run `WinCover.exe`.
+
+## 라이선스 (License)
+
+MIT. 함께 들어 있는 오픈 소스의 라이선스는 [licenses](licenses) 폴더에 있습니다.
