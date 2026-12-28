@@ -15,7 +15,7 @@ UIDS = itertools.count(1000)        # 가림막을 알아보는 번호
 class FakeEngine:
     """창을 만들지 않는 엔진. 목록을 통째로 바꾸고 되돌리는 셈은 진짜 엔진의 것이다."""
     state = None                    # covers_state() 가 돌려줄 것
-    panic = busy = False            # busy = 명령을 쌓아 두기만 한다(catch_up 까지)
+    panic = vanished = busy = False # busy = 명령을 쌓아 두기만 한다(catch_up 까지)
     _swap, _note, _revert, _let_go = (getattr(eng.Engine, k) for k in ("_swap", "_note", "_revert", "_let_go"))
     _scan_share_apps = _scan_auto_apps = sync_all = lambda self: None
     closed = {}                     # 닫힌 창도 rows 에 함께 둔다
@@ -262,7 +262,8 @@ class UndoTest(unittest.TestCase):
     def test_own_choice_beats_both_settings(self):
         """엔진: 따로 끈 창은 '사용 중'·'입력 중' 설정이 켜져 있어도 열리지 않고, 따로 켠 창은 꺼져 있어도 열린다."""
         import types
-        e = types.SimpleNamespace(idle=False, revealing=False, cfg={}, _typed_t=eng.time.monotonic())
+        mode = ["blur"]
+        e = types.SimpleNamespace(idle=False, revealing=False, cfg={}, _typed_t=eng.time.monotonic(), _st=lambda _o: {"cover_mode": mode[0]})
         o = types.SimpleNamespace(special=None, kind="window", parent=None, target=7, in_use=None)
         with mock.patch.object(eng.user32, "GetForegroundWindow", lambda: 7), mock.patch.object(eng.user32, "GetAncestor", lambda *_: 7):
             for use in (False, True):
@@ -271,11 +272,14 @@ class UndoTest(unittest.TestCase):
                     for own, want in ((None, use or typing), (True, True), (False, False)):
                         o.in_use = own
                         self.assertEqual(eng.Engine._revealed(e, o), want, (use, typing, own))
+                        mode[0] = "hide"                    # 숨긴 창은 열리지 않는다
+                        self.assertFalse(eng.Engine._revealed(e, o))
+                        mode[0] = "blur"
 
     def test_own_mouse_spot(self):
         """마우스 주변만 보기: 따로 정한 것이 설정보다 먼저고, 저장 파일과 프리셋에도 남는다."""
         import types
-        e = types.SimpleNamespace(idle=False, cfg={}, _only_shared=lambda _o: False)
+        e = types.SimpleNamespace(idle=False, cfg={}, _only_shared=lambda _o: False, _st=lambda _o: {"cover_mode": "blur"})
         for own, use, want in ((None, True, True), (None, False, False), (True, False, True), (True, True, True), (False, True, False), (False, False, False)):
             e.cfg["spot_mouse"] = use
             self.assertEqual(eng.Engine._spot_on(e, types.SimpleNamespace(special=None, spot=own)), want, (own, use))
@@ -296,7 +300,7 @@ class UndoTest(unittest.TestCase):
         for ok in (False, True):
             self.eng.rows = {7: dict(before)}
             d = StyleDialog(self.core, 7)
-            self.assertEqual(sorted(d.rows), ["in_use", "locked", "spot"])
+            self.assertEqual(sorted(d.rows), ["boss", "in_use", "locked", "spot"])
             for cb, _setting in d.choices.values():
                 self.assertEqual((cb.currentIndex(), cb.itemText(0)), (0, "설정대로 (꺼짐)"))
                 cb.setCurrentIndex(1)

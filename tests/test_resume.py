@@ -157,7 +157,7 @@ class CoreTest(unittest.TestCase):
         said = []
         with mock.patch.object(gui, "ask", lambda *a, **k: (said.append(a[3]), (False, False))[1]):
             self.core.ask_quit()
-        self.assertEqual(said, ["가리고 있는 1곳이 모두 풀려요. 다시 켜면 이어서 가려요."])
+        self.assertEqual(said, ["가리고 있는 1개가 모두 풀려요. 다시 켜면 이어서 가려요."])
 
 
 class NameTest(unittest.TestCase):

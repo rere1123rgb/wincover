@@ -184,6 +184,7 @@ QPushButton#toastUndo:hover { text-decoration: underline; }
 QFrame#helpPop { background: @tip; border: 1px solid @tip; }
 QFrame#helpPop QLabel { color: @tip_text; font-size: 12px; }
 QLabel#herotitle { font-size: 18px; font-weight: 700; }
+QLabel#herotitle[two="true"] { font-size: 15px; }
 QPushButton#herosub { border: none; background: transparent; padding: 1px 0; min-height: 0; font-size: 12px;
     color: @muted; text-align: left; }
 QPushButton#herosub:hover, QPushButton#herosub:focus { text-decoration: underline; }

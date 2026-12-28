@@ -48,7 +48,7 @@ DEFAULTS = {
     "click_through": True,
     "capture_blur": True,       # 캡처·화면 공유에도 흐림 유지(대상 창을 직접 받아 그림)
     "cover_titlebar": True,     # 창 맨 위 제목 줄도 가림
-    "cover_mode": "blur",       # blur(흐림) / mosaic(모자이크) / solid(단색) / near(가까이서만 보이기)
+    "cover_mode": "blur",       # blur(흐림) / mosaic(모자이크) / solid(단색) / near(가까이서만 보이기) / hide(창 숨기기)
     "color": "#505a64",         # 단색 가림막 색
     "opacity": 100,             # 가림막 불투명도 5~100
     "image": "",                # 이미지 가림막 파일
@@ -71,7 +71,10 @@ DEFAULTS = {
     "salt": "",                 # 그 표시에 섞는 값. 이 PC에서 처음 켤 때 정한다
     "title_keywords": [],       # 창 제목에 이 글이 있으면 자동으로 가림(대소문자 무시)
     "share_border": False,      # 가리개가 켜져 있으면 화면 가장자리에 테두리(캡처엔 안 찍힘)
-    "panic_hotkey": "",         # 보스 키(기본 없음)
+    "panic_hotkey": "",         # 보스 키(화면 가리기, 기본 없음)
+    "vanish_hotkey": "",        # 보스 키(창 숨기기, 기본 없음)
+    "vanish_active": False,     # 〃 지금 쓰는 창도 함께
+    "vanish_mute": True,        # 〃 소리도 끄기
     "boss_style": {"cover_mode": "decoy", "decoy_image": "update"},     # 보스 키를 누르면 띄울 화면
     "boss_monitors": {},        # 따로 정한 모니터 {고유 이름: 화면(boss_style 과 같은 모양) / "black" / "off"(가리지 않기)}
     "boss_mute": True,          # 보스 키를 누르면 소리도 끄기
@@ -94,6 +97,7 @@ DEFAULTS = {
     "keep_images": True,        # 그것을 기억하기
     "presets": START_PRESETS,
     "preset_set": 1,            # START_PRESETS 를 넣어 준 적이 있는가(지운 것을 다시 넣지 않게)
+    "hide_bar": True,           # 창 숨기기: 작업 표시줄과 Alt+Tab 에서도
     "two_tone": False,          # 저대비(색을 빼고 비슷한 밝기의 어두운 회색으로)
     "reveal_key": "",           # 누르고 있는 동안만 보이기 키(없음)
     "reveal_typing": False,     # 글자 치는 동안 그 창만 보이기
@@ -135,7 +139,7 @@ DEFAULTS = {
 LIMITS = {"strength": (0, 100), "opacity": (5, 100), "dim": (0, 90), "text_size": (0, 200),
           "spot_radius": (30, 200), "spot_strength": (10, 100), "idle_cover_sec": (0, 3600),
           "reveal_typing_sec": (0.3, 10.0), "ui_scale": (50, 300)}
-CHOICES = {"cover_mode": ("blur", "mosaic", "solid", "image", "near", "decoy"),
+CHOICES = {"cover_mode": ("blur", "mosaic", "solid", "image", "near", "decoy", "hide"),
            "image_fit": ("cover", "contain", "stretch", "tile"), "text_align": ("left", "center", "right"),
            "title_mask": ("off", "clear", "custom"), "spot_shape": ("circle", "band"),
            "own_name": ("off", "clear", "custom"),
@@ -147,7 +151,7 @@ RECENT_IMAGES = 4           # 지금 쓰는 그림까지 이만큼 기억한다
 STYLE_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "image_fit",
               "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline",
               "text_align",
-              "decoy_exe", "dim", "two_tone", "decoy_title", "decoy_image", "decoy_name")
+              "decoy_exe", "dim", "two_tone", "decoy_title", "decoy_image", "decoy_name", "hide_bar")
 LOCAL_KEYS = ("first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors", "recent_images",
               "boss_monitors", "preset_set", "own_name", "own_name_text", "own_icon", "own_icon_file",
               "ui_scale", "salt")   # 이 PC에서만 뜻이 있는 값
@@ -157,11 +161,11 @@ IMPORT_MAX = 8 * 1024 * 1024
 
 # 프리셋에 담는 설정(가릴 대상 목록은 따로 "targets" 로 담는다. "panels" 는 옛 프리셋의 영역)
 PRESET_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "image_fit",
-               "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline", "text_align", "decoy_exe", "decoy_title", "decoy_image", "decoy_name", "dim", "two_tone", "spot_mouse", "spot_caret", "spot_radius", "spot_strength", "spot_shape", "capture_blur",
+               "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline", "text_align", "decoy_exe", "decoy_title", "decoy_image", "decoy_name", "dim", "two_tone", "hide_bar", "spot_mouse", "spot_caret", "spot_radius", "spot_strength", "spot_shape", "capture_blur",
                "cover_titlebar", "click_through", "reveal_when_active", "auto_apps",
                "title_keywords", "share_border", "notify_cover", "notify_only_sharing",
                "share_auto", "share_apps", "idle_cover_sec", "idle_mode", "lock_cover", "lock_mode", "reveal_typing", "reveal_typing_sec", "fade",
-               "title_mask", "title_text", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "boss_button", "cover_mute", "panels")
+               "title_mask", "title_text", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "boss_button", "vanish_active", "vanish_mute", "cover_mute", "panels")
 BOSS_KEYS = ("cover_mode", "color", "image", "decoy_exe", "decoy_title", "decoy_image", "decoy_name")
 
 
@@ -241,6 +245,10 @@ def _row_ok(p):
     for k in ("in_use", "spot"):                    # 없으면 설정을 따른다
         if not isinstance(p.get(k), bool):
             p.pop(k, None)
+    if p.get("boss") is not False:                  # 없으면 보스 키로 함께 숨긴다
+        p.pop("boss", None)
+    if p.get("hid") is not True:
+        p.pop("hid", None)
     if not isinstance(p.get("label"), str):
         p["label"] = None
     return p

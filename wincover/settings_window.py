@@ -790,8 +790,14 @@ class SettingsWindow(QWidget, OnScreen):
 
     def _boss(self, p):
         core = self.core
-        b = p.box()
-        self.keys.append(b.add(HotkeyRow(core, "panic_hotkey", title="단축키")))
+        b = p.box("창 숨기기")
+        self.keys.append(b.add(HotkeyRow(core, "vanish_hotkey", "목록에 있는 창이 모두 사라져요. 꺼 둔 창도 숨겨요. 한 번 더 누르면 돌아와요.", title="단축키")))
+        self.btn_vanish = button("실행", on_click=lambda: core.engine.post("vanish"))
+        b.add(Row("지금 해 보기", self.btn_vanish))
+        b.add(Row("지금 쓰고 있는 창도 같이 숨기기", self._switch("vanish_active"), note="목록에 없는 창이어도 숨겨요."))
+        b.add(Row("소리도 끄기", self._switch("vanish_mute")))
+        b = p.box("화면 가리기")
+        self.keys.append(b.add(HotkeyRow(core, "panic_hotkey", "모니터 전체를 다른 화면으로 덮어요. 한 번 더 누르면 닫혀요.", title="단축키")))
         b.add(Row("지금 해 보기", button("실행", on_click=self._try_boss),
                   note="단축키를 한 번 더 누르거나, 마우스를 화면 오른쪽 아래로 옮기면 나오는 [가림 풀기]로 닫아요."))
         self.boss_box = p.box("모니터")
@@ -849,6 +855,7 @@ class SettingsWindow(QWidget, OnScreen):
             self._set_boss(what, no)
 
     def _sync_boss(self):
+        self.btn_vanish.setText("다시 보기" if self.core.engine.vanished else "실행")
         m, mons = self.boss_map, self.core.monitors()
         m.show_monitors(mons, self.core.monitor_keys)
         now = boss.screens(self.cfg, m.keys)
@@ -887,6 +894,7 @@ class SettingsWindow(QWidget, OnScreen):
     def _keys(self, p):
         b = p.box()
         for key, note in (("hotkey", ""), ("window_hotkey", "한 번 더 누르면 풀려요."),
+                          ("vanish_hotkey", "목록에 있는 창을 모두 숨겨요. 한 번 더 누르면 돌아와요."),
                           ("panic_hotkey", "‘보스 키’에서 정한 화면을 바로 띄워요. 한 번 더 누르면 닫혀요."), ("reveal_key", REVEAL_NOTE)):
             self.keys.append(b.add(HotkeyRow(self.core, key, note)))
 

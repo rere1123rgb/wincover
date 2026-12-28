@@ -35,7 +35,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 from PySide6.QtCore import QRect, QRectF
 from PySide6.QtGui import QColor, QImage, QPainter, QRadialGradient
 
-from . import adjust, decoys, labfx, meeting, recall, sound
+from . import adjust, decoys, labfx, meeting, recall, sound, veil
 from . import gpu as gpu_mod
 from .config import DATA_DIR, STYLE_KEYS, log
 from .win import is_admin, window_affinity
@@ -152,6 +152,8 @@ user32.EndDeferWindowPos.argtypes = [wt.HANDLE]
 user32.IsZoomed.argtypes = [wt.HWND]
 user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
 user32.GetWindow.restype = wt.HWND
+user32.GetTopWindow.argtypes, user32.GetTopWindow.restype = [wt.HWND], wt.HWND
+user32.ShowWindowAsync.argtypes = [wt.HWND, ctypes.c_int]
 user32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
 user32.GetAncestor.restype = wt.HWND
 user32.GetForegroundWindow.restype = wt.HWND
@@ -208,7 +210,7 @@ SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 0x1, 0x2, 0x4, 0x10
 SWP_SHOWWINDOW, SWP_HIDEWINDOW, SWP_NOOWNERZORDER, SWP_ASYNCWINDOWPOS = 0x40, 0x80, 0x200, 0x4000
 KEEP_POS = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER     # 순서만 바꾼다
 HWND_TOP, HWND_TOPMOST, HWND_NOTOPMOST = wt.HWND(0), wt.HWND(-1), wt.HWND(-2)
-GW_OWNER, GW_HWNDPREV = 4, 3
+GW_OWNER, GW_HWNDPREV, GW_HWNDNEXT = 4, 3, 2
 GA_ROOT, GA_ROOTOWNER = 2, 3
 # 차례로: 최소화·복원 애니메이션 끄기, 미리보기에 내용 대신 아이콘만, 크게 미리 보기 막기, 다른 창을 크게 미리 볼 때 안 사라지기
 DWMWA_NO_ANIMATION, DWMWA_FORCE_ICONIC, DWMWA_DISALLOW_PEEK, DWMWA_STAY = 3, 7, 11, 12
@@ -511,7 +513,7 @@ def window_at_point(px, py):
             x, y, w, h = frame_rect(hwnd)
             if x <= pt.x < x + w and y <= pt.y < y + h:
                 ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-                if ex & WS_EX_TRANSPARENT:
+                if ex & WS_EX_TRANSPARENT or window_alpha(hwnd) <= 1:
                     return True          # 클릭이 통과하는 창(다른 프로그램의 가림막 등)
                 if not any(r and is_pickable(r) for r in (hwnd, user32.GetAncestor(hwnd, GA_ROOTOWNER))):
                     return True          # 고를 수 없는 창(떠 있는 도구 창 등)은 건너뛰고 아래를 본다
@@ -730,7 +732,7 @@ TPM_RETURNCMD, TPM_RIGHTBUTTON = 0x100, 0x2
 MF_STRING, MF_CHECKED, MF_SEPARATOR = 0x0, 0x8, 0x800
 LWA_ALPHA = 2
 VK_ESCAPE = 0x1B
-MODES = ("blur", "mosaic", "solid", "image", "near", "decoy")
+MODES = ("blur", "mosaic", "solid", "image", "near", "decoy", "hide")
 LOW_CONTRAST = (52, 57, 64), (98, 106, 118)     # '저대비'의 가장 어두운 색과 밝은 색(wcgpu.cpp 와 같게)
 ACCENT = (36, 104, 229)         # 화면 위에 그리는 버튼·테두리 색(theme 의 accent 와 같다)
 # 보스 키 화면의 바탕: 가림 효과의 다른 설정(흑백·밝기·문구 등)이 섞이지 않게 한다
@@ -1123,7 +1125,7 @@ def chosen(t):
     """목록의 한 줄에서 사용자가 정한 것만(되돌릴 때 견주려고). 방송·회의 때문에 켜진 것은 꺼진 것으로 보고, 창 제목과 모니터의 크기처럼
     저절로 바뀌는 것은 뺀다."""
     region = is_region(t)
-    return dict({k: t.get(k) for k in ("style", "locked", "in_use", "spot", "own_title", "was")}, enabled=bool(t["enabled"] and not t.get("by_share")),
+    return dict({k: t.get(k) for k in ("style", "locked", "in_use", "spot", "own_title", "boss", "was")}, enabled=bool(t["enabled"] and not t.get("by_share")),
                 label=t["label"] if region or t.get("named") else None, rect=tuple(t["rect"]) if region else None)
 
 
@@ -1484,8 +1486,13 @@ class Overlay:
         self.thin = False         # 올려 둔 그림이 옅어진 것인가
         self.orig_title = None    # 제목 바꾸기 전 원래 제목
         self.click = None         # 창 가림막의 클릭 통과(None = 설정의 기본값을 따름)
+        self.blank = False        # '창 숨기기': 대상 창이 투명하니 가림막도 아무것도 그리지 않는다
+        self.veil_bad = False     # 숨길 수 없는 창(흐림으로 가린다)
         self.in_use = None        # 쓰는 동안에는 보이기(None = 설정의 '사용 중에는 보기'를 따름)
         self.spot = None          # 마우스 주변만 보기(None = 설정을 따름)
+        self.boss = True          # 보스 키로 창을 숨길 때 함께 숨길 창인가
+        self.hid = False          # 목록의 눈 단추로 숨겨 둔 창. 켜고 끈 것과 효과는 그대로다. 창이 닫히면 풀린다
+        self.folded = 0           # 숨길 수 없어서 대신 최소화한 창: 되돌릴 때 쓸 ShowWindow 값
         self.own_title = None     # 이 창만의 '작업 표시줄 제목' {"mode": off/clear/custom, "text": 글}(None = 설정을 따름)
         self.adjust = False       # 위치·크기를 조절하는 중인 영역인가(그동안만 테두리와 막대가 보이고 끌 수 있다. 저장하지 않는다)
         self.adjust_from = None   # 조절을 시작할 때의 자리(되돌리기용)
@@ -1631,6 +1638,7 @@ class Engine:
         self._thread = None
         self.hotkey_ok = None
         self.panic_hotkey_ok = None
+        self.vanish_hotkey_ok = None
         self.window_hotkey_ok = None
         self._dismissed = set()
         self._previews = {}         # 미리보기와 애니메이션을 바꿔 둔 창 -> 무엇을 바꿨는가(_set_preview)
@@ -1666,6 +1674,9 @@ class Engine:
         self._shield_owner = None   # 그것을 부탁한 우리 창
         self._remote_proc = False   # 살펴보는 스레드가 남긴 결과: 원격 접속을 받을 때만 도는 프로그램이 있는가
         self.panic = False          # 보스 키로 가리는 중
+        self._was_hid = set()       # 모두 끌 때 숨겨 두었던 것
+        self.vanished = False       # 보스 키로 창을 숨긴 동안
+        self._vanish_front = None   # 그때 쓰고 있던 창
         self._boss_front = None     # 보스 키를 누를 때 쓰고 있던 창
         self._muter = sound.Muter(MUTE_STATE)
         self._quiet = False         # 소리를 끄게 했는가(_sync_mute)
@@ -1738,6 +1749,7 @@ class Engine:
         add_monitor(번호)
         lab_panel(기능, 제목, 실험실 창의 자리) = 실험실 기능을 보여 줄 시험용 영역(저장 안 함). 기능이 None 이면 없앤다
         select_region() lock(id,bool) style(id, dict|None) in_use(id, bool|None) spot(id, bool|None) own_title(id, dict|None)
+        hide(id, bool) = 창 하나를 바로 숨긴다  boss(id, bool) = 보스 키로 함께 숨길 것인가  vanish() = 보스 키로 창을 숨기거나 되돌린다
         adjust(id,bool) = 영역의 위치·크기 조절  rect(id, 사각형)  add_sized(가로, 세로, 모니터 번호=None)
         ready() = 저장해 둔 가림막을 다 되살렸다(그 뒤부터 방송·회의를 살핀다)
         shield(bool, 부탁한 창) = 고르는 동안 화면 전체에 클릭 막이(투명, 캡처엔 안 찍힘) quit()
@@ -1760,7 +1772,7 @@ class Engine:
     def snapshot_ex(self):
         """목록에 보일 것: [{id, kind, label, enabled, capture_ok, locked, rect, …}]. by_share = 방송·회의나 자리 비움 때문에 저절로 켜졌다"""
         with self.lock:
-            return [self._row(o) for o in self._in_order() if o.parent is None and o.special != "away"]
+            return [self._row(o) for o in self._in_order() if o.parent is None and o.special not in ("away", "vanish")]
 
     def _in_order(self):
         """목록에 보이는 차례: 가린 순서대로, 닫힌 창은 맨 뒤(다시 열리면 제자리로 돌아간다)."""
@@ -1770,11 +1782,11 @@ class Engine:
         t = o.id
         return dict(id=t, uid=o.uid, kind=o.kind, label=o.label, enabled=o.enabled, by_share=t in self._share_on or t in self._away_on, was=t in self._was(),
                     capture_ok=o.capture_ok, locked=self._click_through(o), rect=o.place if o.region else o.rect,
-                    style=o.style, spot=o.spot, adjust=o.adjust,
+                    style=o.style, spot=o.spot, boss=o.boss, hid=o.hid, adjust=o.adjust,
                     special=o.special, lab=o.lab, tint=o.tint,
                     full_monitor=o.full_monitor, monitor_id=o.monitor_id, monitor_dev=o.monitor_dev, away=o.away,
                     named=o.named, who=o.who, gpu=o.gpu is not None,
-                    spot_ok=o.spot_ok, bar_ok=o.bar_ok, admin=bool(o.admin), in_use=o.in_use, own_title=o.own_title, auto=o.auto,
+                    spot_ok=o.spot_ok, bar_ok=o.bar_ok, hide_ok=not o.veil_bad, admin=bool(o.admin), in_use=o.in_use, own_title=o.own_title, auto=o.auto,
                     closed=o.closed, trace=o.trace and o.trace.state(), stand=o.stand)
 
     def _was(self):
@@ -1794,7 +1806,7 @@ class Engine:
             # 회의 때문에 켠 것은 꺼 둔 것으로 적는다(다시 켰을 때 아직 회의 중이면 다시 켜진다)
             r = dict(at=uids.index(o.uid), enabled=o.enabled and o.id not in self._share_on | self._away_on, was=o.id in was, style=o.style, spot=o.spot)
             if o.kind == "window":      # 제목은 개인 정보일 수 있으니 사용자가 붙인 이름만 적는다
-                out["windows"].append(dict(r, id=o.target or 0, who=o.who, locked=self._click_through(o), in_use=o.in_use,
+                out["windows"].append(dict(r, id=o.target or 0, who=o.who, locked=self._click_through(o), in_use=o.in_use, boss=None if o.boss else False, hid=o.hid or None,
                                            own_title=o.own_title, named=o.named, label=o.label if o.named else None, auto=o.auto,
                                            closed=o.closed, trace=o.trace and o.trace.state(), stand=o.stand))
             elif o.full_monitor:
@@ -1808,7 +1820,7 @@ class Engine:
     def any_on(self):
         """가리기가 켜져 있는가. 열린 것이 없으면 닫힌 창이 켜져 있는지로 본다."""
         with self.lock:
-            return any(o.enabled for o in [o for o in self.overlays.values() if not o.special] or self.closed.values())
+            return any(o.enabled or o.hid for o in [o for o in self.overlays.values() if not o.special] or self.closed.values())
 
     def title_of(self, hwnd):
         """창의 제목. '창 제목 숨기기'로 우리가 바꿔 둔 창이면 원래 제목."""
@@ -1905,6 +1917,7 @@ class Engine:
         self._restore_leftover_titles()
         self._restore_leftover_previews()
         self._stage("toasts", self._restore_leftover_toasts)
+        self._stage("veils", self._restore_leftover_veils)
         try:
             os.remove(os.path.join(DATA_DIR, "capture_hidden.json"))    # 예전 판이 쓰던 파일
         except OSError:
@@ -1925,6 +1938,8 @@ class Engine:
         self._watch_quit.set()
         if self._quiet:
             self._muter.set(False).join(2)
+        if self.vanished:
+            self._set_vanish(False)
         self._shutdown_restore()
         for t in list(self.overlays):
             self._remove(t, notify=False, final=True)
@@ -1941,7 +1956,7 @@ class Engine:
         for hk, _n in list(self._pid_hooks.values()):
             user32.UnhookWinEvent(hk)
         self._pid_hooks.clear()
-        for hid in (1, 2, 3, 4):
+        for hid in (1, 2, 3, 4, 5):
             user32.UnregisterHotKey(self.msgwnd, hid)
         self._highlight(None)
         self._end_select(False, notify=False)
@@ -2037,9 +2052,9 @@ class Engine:
 
     # ------------------------------------------------- 단축키
     def _register_hotkey(self):
-        """1 = 전체 켜기/끄기, 2 = 급할 때 모니터 전체 가리기, 3 = 현재 창 가리기. 결과는 ..._ok."""
+        """1 = 전체 켜기/끄기, 2 = 급할 때 모니터 전체 가리기, 3 = 현재 창 가리기, 5 = 급할 때 창 숨기기. 결과는 ..._ok."""
         for hid, key, attr in ((1, "hotkey", "hotkey_ok"), (2, "panic_hotkey", "panic_hotkey_ok"),
-                               (3, "window_hotkey", "window_hotkey_ok")):
+                               (3, "window_hotkey", "window_hotkey_ok"), (5, "vanish_hotkey", "vanish_hotkey_ok")):
             user32.UnregisterHotKey(self.msgwnd, hid)
             text = self.cfg.get(key, "")
             spec = parse_hotkey(text)
@@ -2056,15 +2071,18 @@ class Engine:
         here = [o for o in self.overlays.values() if not o.special]   # 보스 키·알림 자리는 각자 자기 설정으로
         own = here + list(self.closed.values())
         was = self._was_on & {o.id for o in own} if on else set()
-        if not was & {o.id for o in here or own}:       # 닫힌 창만 켜지면 켠 보람이 없다
+        hid = self._was_hid & {o.id for o in here} if on else set()
+        if not (was | hid) & {o.id for o in here or own}:       # 닫힌 창만 켜지면 켠 보람이 없다
             was = set()
         if not on and any(o.enabled for o in own):
             self._was_on = {o.id for o in own if o.enabled}
+        if not on:
+            self._was_hid = {o.id for o in here if o.hid}
         for o in own:
-            o.enabled = on and (not was or o.id in was)
+            o.enabled, o.hid = on and (not (was or hid) or o.id in was), o.id in hid
             o.last = None
         if on:
-            self._was_on = set()
+            self._was_on = self._was_hid = set()
 
     def _on_hotkey(self):
         if self._lock_hold is not None:      # 잠금 뒤 가림 중이면 먼저 그것을 푼다
@@ -2197,7 +2215,7 @@ class Engine:
             return
         t = self._row(o)
         self._remove(h, notify=False)
-        if o.parent is None and self.keeps(t):
+        if o.parent is None and not o.special and self.keeps(t):
             i = self._keep(t, time.monotonic())
             self.closed[i].old = h
 
@@ -2207,7 +2225,7 @@ class Engine:
         if not known or not t.get("auto"):
             return known
         same = self._click_default()
-        return bool(t["style"] or t["named"] or t["in_use"] is not None or t.get("spot") is not None or t["own_title"] or t.get("locked", same) != same
+        return bool(t["style"] or t["named"] or t["in_use"] is not None or t.get("spot") is not None or not t.get("boss", True) or t["own_title"] or t.get("locked", same) != same
                     or not (t["enabled"] and not t.get("by_share") or t.get("was")))
 
     def _keep(self, how, since=None):
@@ -2218,6 +2236,7 @@ class Engine:
         o.trace, o.stand = recall.Trace(self.cfg["salt"], how["trace"]), how.get("stand")
         o.click = self._click_default()
         self._set_up(o, how)
+        o.hid = False               # 다시 열었는데 안 보이면 고장 난 줄 안다
         rest = [c for c in self.closed.values() if c.id != o.id]
         with self.lock:
             self.closed = {c.id: c for c in [o, *rest][:CLOSED_MAX]}
@@ -2295,7 +2314,7 @@ class Engine:
         for o in list(self.closed.values()):    # 제목으로 알아볼 수 없던 브라우저 창을 다시 골랐으면, 닫힌 채 남아 있던 것과 바꾼다
             new = self.overlays[h].trace
             if (new.exe in recall.BROWSERS or len(new.marks) >= recall.MANY) and (o.trace.exe, o.trace.tail) == (new.exe, new.tail) and not (
-                    o.style or o.named or o.own_title or o.in_use is not None or o.spot is not None):
+                    o.style or o.named or o.own_title or o.in_use is not None or o.spot is not None or not o.boss):
                 self._forget(o.id)
                 break
         return True
@@ -2513,10 +2532,10 @@ class Engine:
         self._notify()
 
     def _sync_mute(self):
-        """소리를 끄거나 도로 켠다: 보스 키를 쓰는 동안(boss_mute), 가린 것이 있는 동안(cover_mute. 통화가 안 들리게 되는 방송·회의 중은
+        """소리를 끄거나 도로 켠다: 보스 키를 쓰는 동안(boss_mute, vanish_mute), 가린 것이 있는 동안(cover_mute. 통화가 안 들리게 되는 방송·회의 중은
         빼고). 나에게 열려 있는 것은 치지 않는다."""
-        want = bool(self.panic and self.cfg.get("boss_mute", True) or self.cfg.get("cover_mute", False) and not self.sharing and any(
-            o.enabled and not o.open and not o.special and not o.away for o in self.overlays.values()))
+        want = bool(self.panic and self.cfg.get("boss_mute", True) or self.vanished and self.cfg.get("vanish_mute", True) or self.cfg.get("cover_mute", False) and not self.sharing and any(
+            self._on(o) and not o.open and not o.special and not o.away for o in self.overlays.values()))
         if want != self._quiet:
             self._quiet = want
             self._muter.set(want)
@@ -2525,6 +2544,61 @@ class Engine:
         """창가리기를 또 켰다. [가림 풀기]가 없는 보스 키 화면이 떠 있으면, 단축키를 잊은 것으로 보고 걷는다."""
         if self.panic and not self._boss_button():
             self._set_panic(False)
+
+    # ---- 창 숨기기: 목록에 있는 창을 켜고 끈 것과 효과에 상관없이 숨긴다. 켜고 끈 값은 바꾸지 않으므로, 풀면 누르기 전으로 돌아간다
+    def _gone(self, o):
+        """효과와 상관없이 숨겨 둔 창인가: 보스 키("boss"), 목록의 눈 단추("hid"). 대화상자는 띄운 창을 따른다."""
+        p = self.overlays.get(o.parent) if o.parent else o
+        if o.kind != "window" or p is None:
+            return ""
+        return "boss" if self.vanished and (p.special == "vanish" or not p.special and p.boss) else "hid" if p.hid else ""
+
+    def _on(self, o):
+        return bool(o.enabled or self._gone(o))
+
+    def _set_vanish(self, on, trying=False):
+        """trying = 설정에서 해 보는 것(우리 창은 그대로 둔다)."""
+        if on == self.vanished:
+            return
+        fg = user32.GetForegroundWindow()
+        if on:
+            now = next((int(w) for w in (fg and user32.GetAncestor(fg, GA_ROOTOWNER), fg) if w and is_pickable(w)), None)
+            if (self.cfg.get("vanish_active", False) and not trying and now and now not in self.overlays and window_pid(now) != MY_PID
+                    and self._add(now)):
+                self.overlays[now].special = "vanish"
+            if not any(o.kind == "window" and (o.boss or o.special == "vanish") for o in self.overlays.values()):
+                self._fire("vanish", (None, trying))        # 숨길 창이 없다
+                return
+            self._vanish_front = fg
+        self.vanished = on
+        self._scan_dialogs()
+        if not on:
+            for o in [o for o in self.overlays.values() if o.special == "vanish"]:
+                self._remove(o.id, notify=False)
+        self.sync_all()
+        if on and self.take_focus and not trying:       # 누르는 키가 숨긴 창으로 가지 않게
+            front = user32.GetForegroundWindow()
+            if not front or window_pid(front) == MY_PID or window_alpha(front) <= 1 or user32.IsIconic(front):
+                self._focus_next(None)
+        elif not on and self.take_focus and self._vanish_front and user32.IsWindow(self._vanish_front) and window_pid(self._vanish_front) != MY_PID:
+            user32.SetForegroundWindow(self._vanish_front)
+        self._sync_mute()
+        log("vanish " + ("on" if on else "off"))
+        self._fire("vanish", (on, trying))
+        self._notify()
+
+    def _fold(self, o, on):
+        """숨길 수 없는 창은 대신 최소화한다."""
+        t = o.target
+        if on and not o.folded and not user32.IsIconic(t) and user32.IsWindowVisible(t):
+            o.folded = 3 if user32.IsZoomed(t) else 4       # SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE
+            user32.ShowWindowAsync(t, 7)                    # SW_SHOWMINNOACTIVE
+            veil.off_bar(t)
+        elif not on and o.folded:
+            veil.on_bar(t)
+            if user32.IsIconic(t):
+                user32.ShowWindowAsync(t, o.folded)
+            o.folded = 0
 
     def _hides_pointer(self, o):
         """마우스 포인터가 보이면 어색한 보스 키 화면인가(업데이트 중, 꺼진 듯한 까만 화면). [가림 풀기]가 나와 있으면 보인다."""
@@ -2588,7 +2662,7 @@ class Engine:
             return False
         if self.revealing:
             return True
-        if o.kind != "window" or o.in_use is False:         # 이 창만 따로 끈 것이 설정보다 먼저다
+        if o.kind != "window" or o.in_use is False or self._st(o)["cover_mode"] == "hide":    # 따로 끈 것이 설정보다 먼저고, 숨긴 창은 쓸 일이 없다
             return False
         typing = (self.cfg.get("reveal_typing", False) and time.monotonic() - self._typed_t
                   <= float(self.cfg.get("reveal_typing_sec", 1.2)))
@@ -2613,7 +2687,8 @@ class Engine:
 
     def _how(self, o):
         """이 가림막을 지금 어떻게 둘 것인가: "cover" = 가린다, "open" = 공유 화면에서는 가린 채 나에게만 보여 준다, "hide" = 걷는다."""
-        revealed, only = self._revealed(o), self._only_shared(o)
+        gone = self._gone(o)
+        revealed, only = gone != "boss" and self._revealed(o), not gone and self._only_shared(o)
         if not (revealed or only):
             return "cover"
         if self._hides_itself(o) or revealed and not self._private(o):
@@ -2884,7 +2959,7 @@ class Engine:
 
     def _transparent(self, o):
         """클릭이 지금 아래 창으로 가는가. 통째로 연 동안에는 늘 그렇다(가림막을 걷은 것과 같게)."""
-        return bool(self._click_through(o) or o.peek or o.mirror)
+        return bool(o.blank or self._click_through(o) or o.peek or o.mirror)
 
     def _pass_clicks(self, o):
         if not user32.IsWindow(o.hwnd):
@@ -2918,7 +2993,8 @@ class Engine:
             for hw in at:
                 if self._icon_only(hw):
                     self._set_preview(hw, (False,) + self._previews[hw][1:])
-        moved, old = self._aim(p, rect, at, p.alpha, o.target)
+        shown = {v.target for v in self.overlays.values() if v.blank and v.open}        # 숨겼지만 나에게는 보이는 창
+        moved, old = self._aim(p, rect, at, p.alpha, o.target, shown)
         if p.rect != tuple(rect):       # 그림을 먼저 맞춰 두면 창이 커질 때 가장자리에 가림막이 비치지 않는다
             p.rect = tuple(rect)
             user32.SetWindowPos(p.hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)
@@ -2928,9 +3004,9 @@ class Engine:
             self._kick()                # 아래의 창이 움직이는 중이다
 
     @staticmethod
-    def _aim(p, rect, at, alpha=1.0, sure=None):
+    def _aim(p, rect, at, alpha=1.0, sure=None, shown=()):
         """p(Peek, Gather)에 창들 at {창: 자리}(맨 아래부터)의 실시간 그림을 화면에서와 같게 겹쳐 놓는다. sure 는 그림의
-        크기를 볼 것 없는 창. 돌려주는 것: (바뀐 것이 있는가, 이제 없앨 그림들)."""
+        크기를 볼 것 없는 창, shown 은 숨기지 않은 모습으로 비출 창. 돌려주는 것: (바뀐 것이 있는가, 이제 없앨 그림들)."""
         x, y = rect[:2]
         old, moved = [], False
         if list(at) != p.wins:
@@ -2947,7 +3023,7 @@ class Engine:
                 if abs(size.cx - fw) > 64 or abs(size.cy - fh) > 64:
                     continue
                 t[3] = False
-            now = (fx - x, fy - y, fw, fh, round(window_alpha(t[0]) * alpha))
+            now = (fx - x, fy - y, fw, fh, round((veil.own_alpha if t[0] in shown else window_alpha)(t[0]) * alpha))
             if now != t[2]:
                 t[2], moved = now, True
                 pr = THUMBNAIL(flags=0x1 | 0x4 | 0x8 | 0x10, opacity=now[4], visible=True, client_only=False)
@@ -3268,6 +3344,95 @@ class Engine:
             r = self._rect_of(o)
             self._update_layered(o, r[0], r[1], o.big.w, o.big.h)
         return o.alpha <= 0.0 if o.fading_out else True
+
+    # ------------------------------------------------- 창 숨기기
+    # 대상 창을 투명하게 하고, 가림막은 아무것도 그리지 않은 채 제자리에 둔다(나에게만 보이는 창들이 그 위에 놓인다). 완전히 투명한 창은
+    # 클릭도 뒤로 지나간다. 나에게만 보이는 동안에는 클릭을 받도록 불투명도를 1로 둔다.
+    def _sync_veil(self, o):
+        t, on = o.target, self._on(o)
+        self._fold(o, bool(o.veil_bad and self._gone(o)))
+        if not (on and self._st(o)["cover_mode"] == "hide"):
+            if o.folded:
+                return
+            if o.blank and on and o.shown:
+                self._set_blank(o, False)       # 먼저 덮고 나서 드러낸다
+                dwmapi.DwmFlush()
+            self._unveil(o)
+            if not o.shown:
+                self._set_blank(o, False)
+            if not on:
+                o.veil_bad = False
+            return
+        how = self._how(o)
+        alpha = {"cover": 0, "open": 1}.get(how, 255)
+        alpha = veil.own_alpha(t) if alpha == 255 else alpha
+        if not veil.right(t, alpha):
+            if not self._answers(t):
+                return                          # 바쁜 프로그램: 답할 때까지는 회색으로 덮어 둔다
+            front = alpha == 0 and t in (user32.GetForegroundWindow(), user32.GetAncestor(user32.GetForegroundWindow(), GA_ROOTOWNER))
+            if not (veil.fits(t) and veil.veil(t, alpha)):
+                o.veil_bad = True
+                self._check_admin(o)
+                self._set_blank(o, False)
+                veil.on_bar(t)
+                self._fold(o, bool(self._gone(o)))
+                self._notify()
+                return
+            if front and self.take_focus:
+                self._focus_next(t)
+        self._set_blank(o, True)
+        (veil.off_bar if self._st(o).get("hide_bar") is not False else veil.on_bar)(t)
+
+    def _unveil(self, o):
+        t = o.target
+        if veil.owner(t):
+            veil.unveil(t, self._answers(t))
+            veil.on_bar(t)
+
+    def _set_blank(self, o, on):
+        """가림막을 비우거나(on) 다시 회색으로 채운다. 내용은 다음에 그릴 때 그린다."""
+        if o.blank == on:
+            return
+        o.blank, o.prev_key = on, None
+        if o.shown and o.gpu is None and o.big is not None:
+            if not on:
+                ctypes.memmove(o.big.bits, b"\x80\x80\x80\xff" * (o.big.w * o.big.h), o.big.nbytes)
+            r = self._rect_of(o)
+            self._update_layered(o, r[0], r[1], o.big.w, o.big.h)
+        self._pass_clicks(o)
+
+    def _render_hidden(self, o, x, y, w, h):
+        if o.lens is not None:
+            self._drop_lens(o)
+        if not o.blank or o.prev_key == ("hide", w, h):
+            return False
+        o.prev_key = ("hide", w, h)
+        self._update_layered(o, x, y, w, h)
+        if not (o.capture_ok and o.spot_ok):
+            o.capture_ok = o.spot_ok = True
+            self._notify()
+        return True
+
+    @staticmethod
+    def _focus_next(t):
+        """숨긴 창에 글자가 쳐지지 않게, 그 아래에 있던 창을 쓰는 창으로. t = None 이면 맨 위의 창부터."""
+        w = user32.GetWindow(t, GW_HWNDNEXT) if t else user32.GetTopWindow(None)
+        while w and not (is_pickable(w) and window_pid(w) != MY_PID and not user32.IsIconic(w) and window_alpha(w) > 1):
+            w = user32.GetWindow(w, GW_HWNDNEXT)
+        if w:
+            user32.SetForegroundWindow(w)
+
+    @staticmethod
+    def _restore_leftover_veils():
+        """지난번에 비정상 종료해서 숨은 채 남은 창을 되돌린다. 아직 켜져 있는 창가리기가 숨긴 것은 둔다."""
+        def cb(hwnd, _):
+            pid = veil.owner(hwnd)
+            if pid and (pid == MY_PID or not process_name(pid).lower().startswith(("wincover", "python"))):
+                veil.unveil(hwnd)
+                veil.on_bar(hwnd)
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(cb), 0)
 
     # ------------------------------------------------- 가린 창 제목 바꾸기
     def _title_for(self, o):
@@ -3594,7 +3759,7 @@ class Engine:
         want = bool(self.cfg.get("share_border", False))
         live = {}
         for oid, o in self.overlays.items():
-            if (not (self.panic or self.away == "screen") and (want or o.open and self._outlined(o)) and o.shown and o.enabled and o.hwnd and not o.frame
+            if (not (self.panic or self.away == "screen") and (want or o.open and self._outlined(o)) and o.shown and o.enabled and o.hwnd and not o.frame and not self._gone(o)
                     and o.special not in ("panic", "dialog", "away") and user32.IsWindowVisible(o.hwnd)):
                 live[oid] = o
         if not isinstance(self._border, dict):
@@ -4407,7 +4572,9 @@ class Engine:
                         self._sync_curtains()       # 잠긴 사이 모니터가 달라졌을 수 있다
                     return 0
                 if msg == WM_HOTKEY:
-                    if wp == 2:
+                    if wp == 5:
+                        self._set_vanish(not self.vanished)
+                    elif wp == 2:
                         self._set_panic(not self.panic)
                     elif wp == 3:
                         self._on_window_hotkey()
@@ -4627,7 +4794,7 @@ class Engine:
         finally:
             self._draining = False
 
-    BY_ID = {"set_up", "toggle", "enable", "remove", "rename", "style", "lock", "in_use", "spot", "own_title", "adjust", "rect"}     # 목록의 번호를 받는 명령
+    BY_ID = {"set_up", "toggle", "enable", "remove", "rename", "style", "lock", "in_use", "spot", "boss", "hide", "own_title", "adjust", "rect"}     # 목록의 번호를 받는 명령
 
     def _drain_once(self):
         changed = False
@@ -4738,6 +4905,18 @@ class Engine:
                 elif op == "watch":
                     self._stage("remote", self._scan_remote)
                     self._stage("share", self._scan_share_apps)
+                elif op == "vanish":
+                    self._set_vanish(not self.vanished, trying=True)
+                elif op == "hide":          # 창 하나를 바로 숨기거나 다시 보인다
+                    o = self._find(cmd[1])
+                    if o and o.kind == "window" and not o.closed:
+                        o.hid, o.last = bool(cmd[2]), None
+                        changed = True
+                elif op == "boss":          # 보스 키로 함께 숨길 창인가
+                    o = self._find(cmd[1])
+                    if o:
+                        o.boss = bool(cmd[2])
+                        changed = True
                 elif op == "panic":
                     self._set_panic(not self.panic, trying=True)
                 elif op == "reopened":
@@ -4893,7 +5072,7 @@ class Engine:
     def _restore(self, how, at=None):
         """저장해 둔 대상 하나를 그 모습대로 되살리고 그 번호를 돌려준다(다시 켰을 때, 되돌리기, 프리셋). how = snapshot_ex 나 covers_state 의
         한 줄. 이미 가리는 창·모니터면 그것을 바꾼다. at = 새로 만들지 않고 바꿀 영역의 번호."""
-        how = dict({"enabled": True, "style": None, "label": None, "named": False, "in_use": None, "spot": None, "own_title": None}, **how)
+        how = dict({"enabled": True, "style": None, "label": None, "named": False, "in_use": None, "spot": None, "boss": True, "hid": False, "own_title": None}, **how)
         if how["kind"] == "window":
             h = int(how["id"])
             if not window_open(how):
@@ -4947,6 +5126,10 @@ class Engine:
         if o.kind == "window":
             if "in_use" in how:
                 o.in_use = how["in_use"]
+            if "boss" in how:
+                o.boss = how["boss"] is not False
+            if "hid" in how:
+                o.hid = how["hid"] is True
             if "own_title" in how:
                 o.own_title = how["own_title"]
             if "auto" in how:
@@ -4967,6 +5150,8 @@ class Engine:
         target = int(target)
         if target in self.overlays:
             o = self.overlays[target]
+            if o.special == "vanish":       # 숨겨 둔 사이에 목록에 넣었다
+                o.special = None
             if how:
                 self._set_up(o, how)
             elif not o.enabled:
@@ -5015,12 +5200,14 @@ class Engine:
             o = self.overlays.pop(oid, None)
         if not o:
             return
-        for ids in (self._was_on, self._was_before, self._share_on, self._away_on):    # 영역은 빈 번호를 다시 쓴다
+        for ids in (self._was_on, self._was_hid, self._was_before, self._share_on, self._away_on):    # 영역은 빈 번호를 다시 쓴다
             ids.discard(oid)
         for h in [h for h, c in self.overlays.items() if c.parent == oid]:
             self._remove(h, notify=False, final=final)
         if not final:
             self._restore_title(o)
+        if o.kind == "window":
+            self._unveil(o)
         self._decoys.forget(oid)
         if o.hook_pid is not None:
             self._unhook_pid(o.hook_pid)
@@ -5043,7 +5230,7 @@ class Engine:
         """사라질 때 서서히 사라지게 할 것인가(통째로 열려 있었으면 가림막이 안 보이니 바로 없앤다). 최소화되거나 숨은 창의 것도 바로:
         옅어진 그림이 남아 있으면 창이 다시 나타날 때 내용이 비친다."""
         t = o.target
-        return (o.shown and self.cfg.get("fade", True) and o.alpha > 0.0 and not (o.peek and o.peek.alpha >= 1.0)
+        return (o.shown and not o.blank and self.cfg.get("fade", True) and o.alpha > 0.0 and not (o.peek and o.peek.alpha >= 1.0)
                 and (t is None or bool(user32.IsWindowVisible(t)) and not user32.IsIconic(t)))
 
     def _destroy(self, o):
@@ -5072,7 +5259,14 @@ class Engine:
             st.update({k: v for k, v in o.style.items() if k in STYLE_KEYS})
         if st["cover_mode"] not in MODES:
             st["cover_mode"] = "blur"
-        if self.away == "solid" and o.special != "panic":      # 자리 비움: 무조건 단색으로
+        gone = self._gone(o)
+        if gone:
+            st["cover_mode"] = "hide"
+            if gone == "boss":
+                st["hide_bar"] = True
+        if st["cover_mode"] == "hide" and (o.kind != "window" or o.veil_bad):      # 영역에는 숨길 창이 없다
+            st["cover_mode"] = "blur"
+        if self.away == "solid" and o.special != "panic" and st["cover_mode"] != "hide":      # 자리 비움: 무조건 단색으로
             st.update(cover_mode="solid", opacity=100, cover_text="")
         return st
 
@@ -5211,8 +5405,9 @@ class Engine:
 
     def _sync(self, o):
         t = o.target
+        self._sync_veil(o)
         how = "hide"
-        if o.enabled and user32.IsWindowVisible(t) and not user32.IsIconic(t) and not is_cloaked(t):
+        if self._on(o) and user32.IsWindowVisible(t) and not user32.IsIconic(t) and not is_cloaked(t):
             how = self._how(o)
         o.open = how == "open"
         if how == "hide":
@@ -5546,7 +5741,8 @@ class Engine:
     # ------------------------------------------------- 그리기
     def _spot_on(self, o):
         """마우스 주변을 덜 가릴 가림막인가. '공유 화면만'이면 내 화면에는 어차피 다 보인다."""
-        return bool(self.cfg.get("spot_mouse", False) if o.spot is None else o.spot) and not (self.idle or o.special == "panic" or self._only_shared(o))
+        return bool(self.cfg.get("spot_mouse", False) if o.spot is None else o.spot) and not (
+            self.idle or o.special == "panic" or self._only_shared(o) or self._st(o)["cover_mode"] == "hide")
 
     def _spots(self, o, rect):
         """덜 가릴 곳(마우스, 글자 입력 위치) [(cx, cy)] — 가림막 안 좌표."""
@@ -5579,6 +5775,13 @@ class Engine:
             return False
         st = self._st(o)
         mode = st["cover_mode"]
+        if mode == "hide":
+            self._sync_veil(o)
+            st = self._st(o)
+            mode = st["cover_mode"]
+        elif o.blank:                           # 다른 효과로 바꿨다: 덮은 다음에 _sync 가 창을 드러낸다
+            self._set_blank(o, False)
+            force = True
         if mode != "decoy" and (o.decoy or o.shot):
             o.decoy, o.shot, o.moving = None, None, ""
             self._decoys.forget(o.id)
@@ -5591,6 +5794,8 @@ class Engine:
                 o.big.free()
             o.big = Dib(w, h)
             o.prev_key = None
+        if mode == "hide":
+            return self._render_hidden(o, x, y, w, h)
         if o.special == "lab" and not self.idle:
             return self._render_lab(o, rect, force, reuse, st)
         if mode in ("solid", "image", "decoy"):
@@ -6345,6 +6550,8 @@ class Engine:
 
     def _blend(self, o):
         """가림막 전체 불투명도(설정 불투명도 x 서서히 전환 알파)."""
+        if o.blank:
+            return BLENDFUNCTION(0, 0, 0, 0)
         op = self._st(o).get("opacity")
         op = 100 if op is None else max(5, min(100, int(op)))
         # AlphaFormat=0: 픽셀마다의 알파는 쓰지 않는다. 가림막 그림은 늘 불투명하게 그리는데,

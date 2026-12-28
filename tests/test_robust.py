@@ -96,7 +96,7 @@ class SettingsFileTest(unittest.TestCase):
 
 
 class Eng:
-    sharing = panic = False
+    sharing = panic = vanished = False
     away = ""
 
     def __init__(self):
@@ -132,7 +132,7 @@ class CoreTest(unittest.TestCase):
                                           reveal_key="", targets=[])}
         self.assertEqual(self.core.preset_diff("회의"), [])
         self.cfg["panic_hotkey"] = "F9"
-        self.assertEqual(self.core.preset_diff("회의"), ["보스 키 단축키: F9 → 없음"])
+        self.assertEqual(self.core.preset_diff("회의"), ["보스 키: 화면 가리기 단축키: F9 → 없음"])
 
     def test_shortcut_problems(self):
         self.cfg["hotkey"] = "Ctrl+Alt+B"

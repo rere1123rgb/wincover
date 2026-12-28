@@ -41,13 +41,14 @@ from .widgets import (CLICK_NOTE, FITS, MODES, STYLE_KEYS, EffectBar, EffectTile
 # 프리셋에 담긴 것을 보여 줄 때: 고른 가림 효과에서 쓰지 않는 값은 뺀다
 ONLY_FOR = {"strength": ("blur", "mosaic", "near"), "gray": ("blur", "mosaic", "near"), "dim": ("blur", "mosaic", "near"),
             "two_tone": ("blur", "mosaic", "near"), "color": ("solid",), "image": ("image",), "image_fit": ("image",),
-            "decoy_exe": ("decoy",), "decoy_title": ("decoy",), "decoy_image": ("decoy",), "decoy_name": ("decoy",)}
-HOTKEY_KEYS = ("hotkey", "window_hotkey", "panic_hotkey", "reveal_key")
+            "hide_bar": ("hide",), "decoy_exe": ("decoy",), "decoy_title": ("decoy",), "decoy_image": ("decoy",), "decoy_name": ("decoy",)}
+HOTKEY_KEYS = ("hotkey", "window_hotkey", "vanish_hotkey", "panic_hotkey", "reveal_key")
 HOTKEY_COMMON = {"Ctrl+" + c for c in "ACFNOPSTVWXYZ"} | {"Alt+F4"}   # 전역 단축키로 잡으면 PC 전체에서 못 쓰게 된다
 HOTKEY_LABELS = {"hotkey": "가리기 켜기/끄기", "window_hotkey": "현재 창 가리기",
-                 "panic_hotkey": "보스 키", "reveal_key": "키를 누르는 동안 보기"}
-BOSS_HELP = ("급할 때 단축키 한 번으로 모니터 화면을 Windows 업데이트 화면이나 업무 화면으로 바꿔요.\n"
-             "단축키를 다시 누르면 원래 화면으로 돌아와요.")
+                 "vanish_hotkey": "보스 키: 창 숨기기", "panic_hotkey": "보스 키: 화면 가리기",
+                 "reveal_key": "키를 누르는 동안 보기"}
+BOSS_HELP = ("급할 때 단축키 한 번으로 목록에 있는 창을 숨기거나, 모니터 화면을 Windows 업데이트 화면이나 업무 화면으로 바꿔요.\n"
+             "단축키를 다시 누르면 원래대로 돌아와요.")
 IDLE_MODES = {"solid": "가리는 중인 곳을 단색으로", "all": "설정해 둔 가리기 모두 켜기"}
 LOCK_MODES = {"solid": "화면 전체를 단색으로", "all": "설정해 둔 가리기 모두 켜기"}
 PRESET_LABELS = {
@@ -55,7 +56,7 @@ PRESET_LABELS = {
     "opacity": "투명도", "image": "이미지", "image_fit": "이미지 맞춤",
     "cover_text": "문구", "text_font": "글꼴", "text_size": "글자 크기",
     "text_color": "글자 색", "text_shadow": "글자 그림자", "text_underline": "글자 밑줄", "text_align": "문구 맞춤",
-    "dim": "밝기", "two_tone": "저대비", "decoy_exe": "위장 화면 프로그램",
+    "dim": "밝기", "two_tone": "저대비", "hide_bar": "작업 표시줄과 Alt+Tab에서도 숨기기", "decoy_exe": "위장 화면 프로그램",
     "decoy_title": "위장 화면 프로그램의 창", "decoy_image": "위장 화면", "decoy_name": "위장 화면 창 이름", "spot_mouse": "마우스 주변만 보기",
     "spot_caret": "글자 입력하는 곳도 보기", "spot_radius": "마우스 주변 범위", "spot_strength": "마우스 주변 선명도", "spot_shape": "마우스 주변 모양",
     "cover_titlebar": "제목 표시줄도 가리기", "click_through": "가려도 클릭 가능", "reveal_when_active": "사용 중에는 보기",
@@ -68,8 +69,9 @@ PRESET_LABELS = {
     "reveal_typing": "입력 중에는 보기", "reveal_typing_sec": "입력을 멈춘 뒤 다시 가리기까지",
     "fade": "페이드 효과", "title_mask": "작업 표시줄 제목", "preview_mask": "작업 표시줄 미리보기 가리기",
     "title_text": "바꿀 제목", "boss_style": "보스 키 화면", "boss_monitors": "보스 키: 모니터별 화면",
-    "cover_mute": "가릴 때 소리도 끄기", "boss_mute": "보스 키: 소리도 끄기", "boss_click": "보스 키: 가려도 클릭 가능",
+    "cover_mute": "가릴 때 소리도 끄기", "boss_mute": "보스 키(화면 가리기): 소리도 끄기", "boss_click": "보스 키: 가려도 클릭 가능",
     "boss_button": "보스 키: 가림 풀기 버튼",
+    "vanish_active": "보스 키(창 숨기기): 지금 쓰고 있는 창도 같이 숨기기", "vanish_mute": "보스 키(창 숨기기): 소리도 끄기",
 }
 VALUE_NAMES = {     # 화면에 보이는 말로
     "image_fit": dict(FITS), "text_align": {"left": "왼쪽", "center": "가운데", "right": "오른쪽"},
@@ -193,7 +195,7 @@ def preset_lines(raw):
     return out + [("가릴 대상", ", ".join(preset_targets(raw)) or "바꾸지 않아요")]
 
 
-HOTKEY_ATTR = {"hotkey": "hotkey_ok", "window_hotkey": "window_hotkey_ok", "panic_hotkey": "panic_hotkey_ok",
+HOTKEY_ATTR = {"hotkey": "hotkey_ok", "window_hotkey": "window_hotkey_ok", "panic_hotkey": "panic_hotkey_ok", "vanish_hotkey": "vanish_hotkey_ok",
                "reveal_key": "reveal_key_ok"}   # 엔진이 폴링하므로 등록 실패가 없다(None)
 HINT_PICK = "가릴 창을 클릭하세요 (취소: Esc)"
 HINT_REGION = "가릴 영역을 끌어서 지정하세요 (취소: Esc)"
@@ -204,6 +206,8 @@ CAPTURE_WARN_ADMIN = "관리자 권한으로 실행한 프로그램이라 흐림
 SPOT_WARN = "이 창은 ‘마우스 주변만 보기’를 쓸 수 없어요."
 SPOT_WARN_ADMIN = "관리자 권한으로 실행한 프로그램이라 ‘마우스 주변만 보기’를 쓸 수 없어요."
 BAR_WARN_ADMIN = "관리자 권한으로 실행한 프로그램이라 작업 표시줄에 제목과 미리보기가 그대로 보여요."
+HIDE_WARN = "이 창은 숨길 수 없어서 흐림으로 가려요."
+HIDE_WARN_ADMIN = "관리자 권한으로 실행한 프로그램이라 숨기지 못하고 회색으로 가려요."
 CLOSED_OUT = "다시 열어도 가리지 않아요."
 UPDATE_CHECK_MS = 12 * 3600 * 1000
 
@@ -269,6 +273,7 @@ class Core(QObject):
     popup_update = Signal(object)       # 켤 때 알림 창을 띄우라는 신호
     dl_progress = Signal(int, int)
     update_error = Signal(str)          # 받기·설치 실패(빈 글이면 취소)
+    vanished = Signal(object, bool)     # 보스 키로 창을 숨겼다(None = 숨길 창이 없다), 설정에서 해 본 것인가
     region_active = Signal(bool)        # 화면에서 영역을 고르는 중(우리 창은 비켜 준다)
     presets_changed = Signal()
     undo_changed = Signal()             # 되돌릴 수 있는 일이 늘거나 줄었음
@@ -353,9 +358,14 @@ class Core(QObject):
         rows = self.targets()
         return next((t for t in rows if t["id"] == tid), None) or next((t for t in rows if uid and t.get("uid") == uid), None)
 
+    def counts(self):
+        """(가리는 중인 곳, 숨기는 중인 창). 알림 자리·보스 키처럼 저절로 생긴 것과 닫힌 창은 세지 않는다."""
+        own = [t for t in self.targets() if not t.get("special") and not t.get("closed")]
+        hid = [t for t in own if self.gone(t)]
+        return sum(bool(t["enabled"]) for t in own if t not in hid), len(hid)
+
     def active_count(self):
-        """가리는 중인 곳. 알림 자리·보스 키처럼 저절로 생긴 것과 닫힌 창은 세지 않는다."""
-        return sum(1 for t in self.targets() if t["enabled"] and not t.get("special") and not t.get("closed"))
+        return sum(self.counts())
 
     @property
     def sharing(self):
@@ -409,12 +419,15 @@ class Core(QObject):
                 self.notify.emit("이 창은 가릴 수 없어요")
             elif data == "on" and self.scope() == "share":      # 내 화면에는 달라지는 게 없으니 알려 준다
                 self.notify.emit("이 창을 공유 화면에서만 가려요")
-            elif data == "on" and self.cfg["reveal_when_active"]:       # 새로 가린 창은 설정을 따른다
+            elif data == "on" and self.cfg["reveal_when_active"] and self.cfg["cover_mode"] != "hide":       # 새로 가린 창은 설정을 따른다
                 self.notify.emit("이 창을 가렸어요. 다른 창으로 옮겨 갈 때까지 나에게만 보여요" if self.peek_private() else
                                  "다른 창으로 옮겨 가면 이 창이 가려져요")
             self.changed.emit()
         elif name == "unlocked":
             self.notify.emit("모니터 가림을 풀었어요")
+            self.changed.emit()
+        elif name == "vanish":
+            self.vanished.emit(*data)
             self.changed.emit()
         elif name == "panic":           # 알림을 띄우면 위장한 보람이 없다
             self.changed.emit()
@@ -449,7 +462,7 @@ class Core(QObject):
 
     def _covering(self):
         """무엇이든 가리고 있는가(보스 키, 자리 비움·잠금 포함). 그동안 저절로 업데이트하면 가림이 풀린다."""
-        return bool(self.active_count() or self.engine.panic or self.engine.away)
+        return bool(self.active_count() or self.engine.panic or self.engine.vanished or self.engine.away)
 
     def toggle_all(self):
         self.engine.post("all", not self.engine.any_on())
@@ -459,6 +472,9 @@ class Core(QObject):
 
     def enable(self, hwnd, on):
         self.engine.post("enable", hwnd, bool(on))
+        t = None if on else self.target(hwnd)
+        if t is not None and t.get("hid") and self.hidden(t):       # '창 숨기기' 효과인 창을 껐는데 그대로 숨어 있지 않게
+            self.engine.post("hide", hwnd, False)
 
     # ---- 빼기(확인) · 되돌리기
     def _name_of(self, t):
@@ -792,6 +808,13 @@ class Core(QObject):
         own = t.get("in_use")
         return bool(self.cfg["reveal_when_active"] if own is None else own)
 
+    def hidden(self, t):
+        """'창 숨기기'로 가리는 항목인가(영역과 모니터는 숨길 창이 없어 흐림으로 가린다)."""
+        return self._hides(t) and t["kind"] == "window" and t.get("hide_ok", True)
+
+    def _hides(self, t):
+        return ((t.get("style") or {}).get("cover_mode") or self.cfg["cover_mode"]) == "hide"
+
     def set_in_use(self, tid, on):
         """이 창만 바꾼다. 고른 값은 설정을 바꿔도 그대로다. on = None 이면 설정을 따른다."""
         self.engine.post("in_use", tid, None if on is None else bool(on))
@@ -799,6 +822,32 @@ class Core(QObject):
     def set_spot(self, tid, on):
         """이 항목만의 '마우스 주변만 보기'. on = None 이면 설정을 따른다."""
         self.engine.post("spot", tid, None if on is None else bool(on))
+
+    def boss_hid(self, t):
+        """보스 키로 숨겨 둔 창인가."""
+        return bool(self.engine.vanished) and t["kind"] == "window" and not t.get("special") and t.get("boss", True)
+
+    def gone(self, t):
+        """지금 숨어 있는 창인가: 눈 단추, 보스 키, 켜 둔 '창 숨기기' 효과."""
+        return t["kind"] == "window" and not t.get("closed") and bool(
+            t.get("hid") or self.boss_hid(t) or t["enabled"] and self.hidden(t))
+
+    def set_gone(self, tid, on):
+        """목록의 눈 단추. 효과가 '창 숨기기'인 창은 켜고 끄는 것이 곧 숨기고 보이는 것이라 스위치와 함께 바뀐다.
+        다른 효과인 창은 켜고 끈 것과 효과를 그대로 두고 숨기기만 한다."""
+        t = self.target(tid)
+        if t is None:
+            return
+        if self.hidden(t):
+            self.enable(tid, on)
+        elif on:
+            self.engine.post("hide", tid, True)
+        if not on and t.get("hid"):
+            self.engine.post("hide", tid, False)
+
+    def set_boss(self, tid, on):
+        """보스 키로 창을 숨길 때 이 창도 숨길 것인가."""
+        self.engine.post("boss", tid, bool(on))
 
     def set_own_title(self, tid, mode, text=""):
         """창 하나의 '작업 표시줄 제목'. mode = "" 이면 설정을 따른다."""
@@ -1200,7 +1249,7 @@ class Core(QObject):
         """지금 가림막을 프리셋에 담는 모양으로(창은 프로그램·제목, 영역은 위치, 모니터는 고유 이름).
         프리셋이 없는 창 대신 가린 창은, 고친 것이 없으면 담지 않는다: 원래 창이 닫힌 창으로 남아 있다."""
         def look(t):
-            return bool(t["enabled"]), bool(t.get("locked")), t.get("style") or None, t.get("in_use"), t.get("spot"), t.get("own_title") or None
+            return bool(t["enabled"]), bool(t.get("locked")), t.get("style") or None, t.get("in_use"), t.get("spot"), t.get("boss", True), t.get("own_title") or None
         tg = []
         stood = {t["stand"]: look(t) for t in self._own_targets() if t.get("closed") and t.get("stand")}
         for t in self._own_targets():
@@ -1224,6 +1273,8 @@ class Core(QObject):
                     tg[-1]["many"] = True
                 if t.get("in_use") is not None:
                     tg[-1]["in_use"] = bool(t["in_use"])
+                if not t.get("boss", True):
+                    tg[-1]["boss"] = False
                 if t.get("own_title"):
                     tg[-1]["own_title"] = dict(t["own_title"])
                 if t.get("named"):
@@ -1590,7 +1641,7 @@ class Core(QObject):
             self.update_busy = False
             self.update_error.emit("")
             return True
-        if self.engine.panic or self.engine.away or self.active_count() and not self._agreed or self._auto_run and self._modal():    # 받는 사이에 켰다
+        if self.engine.panic or self.engine.vanished or self.engine.away or self.active_count() and not self._agreed or self._auto_run and self._modal():    # 받는 사이에 켰다
             self.update_busy, self.auto_pending = False, self._auto_run         # 저절로 하던 것은 꺼지면 다시 한다
             self.update_error.emit("" if self._auto_run else "가리는 중이라 설치하지 않았어요. 가림을 푼 뒤 다시 눌러 주세요.")
             return True
@@ -1605,7 +1656,7 @@ class Core(QObject):
             self._confirming = True
             try:
                 if not ask(parent, "종료", "종료할까요?" if disguise.hidden() else "%s를 종료할까요?" % APP_NAME,
-                           "가리고 있는 %d곳이 모두 풀려요. 다시 켜면 이어서 가려요." % n, "종료", danger=True)[0]:
+                           ("가리거나 숨긴 %d개가" if self.counts()[1] else "가리고 있는 %d개가") % n + " 모두 풀려요. 다시 켜면 이어서 가려요.", "종료", danger=True)[0]:
                     return
             finally:
                 self._confirming = False
@@ -2094,6 +2145,8 @@ class FlowLayout(QLayout):
         r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
         x, y, line_h, gap = r.x(), r.y(), 0, px(self._h)
         for it in self._items:
+            if it.isEmpty():            # 숨긴 것
+                continue
             sz = it.sizeHint()
             if x + sz.width() > r.right() + 1 and line_h > 0:
                 x = r.x()
@@ -2576,12 +2629,15 @@ class Hero(QFrame):
         lay.addWidget(self.switch)
         self.setMinimumHeight(px(78))
 
-    def set_state(self, n, on, has, scope, hotkey, sharing):
-        """n = 가리는 중인 곳의 수. 닫힌 창뿐이면 켜져 있어도 0이다."""
+    def set_state(self, n, hid, on, has, scope, hotkey, sharing):
+        """n, hid = 가리는 것과 숨기는 것의 수. 닫힌 창뿐이면 켜져 있어도 0이다."""
         on = on and has
         set_checked(self.switch, on)
         self.switch.setEnabled(has)
-        self.title.setText("%d곳 가리는 중" % n if n else "켜짐" if on else "꺼짐")
+        self.title.setText(disguise.counted(n, hid) or ("켜짐" if on else "꺼짐"))
+        if self.title.property("two") != bool(n and hid):       # 둘 다 적으면 작은 글씨로
+            self.title.setProperty("two", bool(n and hid))
+            repolish(self.title)
         self.scope.setText(SCOPE_NAMES[scope] + "  ›")
         self.key.setText(hotkey if has else "")
         self.badge.setVisible(sharing)
@@ -2824,7 +2880,7 @@ class TargetRow(QFrame):
         self.btn_lock = self.btn_adjust = self.btn_use = self.hint = None
         self.region = not (self.special or self.monitor or self.is_window)
         if not self.special and not self.monitor and not self.closed:
-            pills = QWidget()
+            pills = self.pills = QWidget()
             flow = FlowLayout(pills, 6, 4)                  # 좁으면 두 줄로
             flow.setContentsMargins(0, 0, 0, 0)
             self.btn_lock = _pill("가려도 클릭 가능", CLICK_NOTE)
@@ -2863,6 +2919,11 @@ class TargetRow(QFrame):
         self.cb = Switch(small=True, name="%s 가리기" % name)
         self.cb.toggled.connect(lambda v: core.enable(self.tid, v))
         lay.addWidget(self.cb)
+        self.btn_eye = None
+        if self.is_window and not self.closed and not self.special:
+            self.btn_eye = icon_button("eye", "", lambda: core.set_gone(self.tid, not self._gone))
+            btns.insertWidget(0, self.btn_eye)
+        self._gone = self._eye = None   # 숨어 있는가, 눈 단추가 보여 주는 것(〃, 보스 키 때문인가)
         self.btn_style.setVisible(self.special != "panic")      # 보스 키는 단축키로만 다룬다
         self.btn_remove.setVisible(not self.special)
         self.cb.setVisible(not self.special)
@@ -2886,7 +2947,9 @@ class TargetRow(QFrame):
             self._draw_icon()
         if self.warn is not None:
             admin = bool(t.get("admin"))
-            if not t["capture_ok"]:
+            if not t.get("hide_ok", True):
+                text = HIDE_WARN_ADMIN if admin else HIDE_WARN
+            elif not t["capture_ok"]:
                 text = CAPTURE_WARN_ADMIN if admin else CAPTURE_WARN
             elif not t.get("spot_ok", True):
                 text = SPOT_WARN_ADMIN if admin else SPOT_WARN
@@ -2899,6 +2962,13 @@ class TargetRow(QFrame):
             self.warn.setVisible(bool(text))
             self.btn_admin.setVisible(bool(text and admin))
         set_checked(self.cb, t["enabled"])
+        now = self.core.gone(t), self.core.boss_hid(t)
+        if self.btn_eye is not None and self._eye != now:
+            self._eye, self._gone = now, now[0]
+            theme.set_icon(self.btn_eye, "hidden" if now[0] else "eye", "accent_text" if now[0] else "muted")
+            self.btn_eye.setEnabled(not now[1])
+            self.btn_eye.setToolTip("보스 키로 숨겨 두었어요" if now[1] else "창 다시 보기" if now[0] else "창 숨기기")
+            self.btn_eye.setAccessibleName(self.btn_eye.toolTip())
         why = self.core.auto_why(self.tid, self.exe) if self.is_window and not self.closed else ""
         self.tag_auto.setVisible(bool(why))
         self.tag_auto.setToolTip(why)
@@ -2908,7 +2978,7 @@ class TargetRow(QFrame):
             mode = MODE_NAMES[own.get("cover_mode") or self.core.cfg["cover_mode"]]
             self.line.words = ("개별 설정 적용 중 · " + mode, "개별 설정 적용 중", "개별 설정")
         self.line.refresh()
-        off = not t["enabled"]
+        off = not t["enabled"] and not t.get("hid")
         if bool(self.name.property("off")) != (off or self.closed):
             self.name.setProperty("off", off or self.closed)
             repolish(self.name)
@@ -2917,14 +2987,17 @@ class TargetRow(QFrame):
                 set_checked(b, t.get(key))
         if self.btn_use is not None:
             set_checked(self.btn_use, self.core.in_use(t))
-            for b in (self.btn_lock, self.btn_use):         # '공유 화면만'이면 나에게는 늘 그대로라 고를 것이 없다
-                b.setVisible(self.core.scope() != "share")
+            for b in (self.btn_lock, self.btn_use):         # '공유 화면만'이거나 숨긴 창이면 고를 것이 없다
+                b.setVisible(self.core.scope() != "share" and not self.core.hidden(t))
+            self.pills.setVisible(not self.btn_use.isHidden())
         if self.hint is not None:
             text = (("닫힌 창" if off else "닫힌 창 · 다시 열면 가려요") if self.closed else
                     "한 번 더 누르면 풀려요" if self.special == "panic" else
                     "설정의 자동 가리기에서 끌 수 있어요" if self.special else "" if off else
-                    ("이 영역이 있던 모니터가 지금은 연결되어 있지 않아요" if t.get("away") else "") if self.region else
+                    ("이 영역이 있던 모니터가 지금은 연결되어 있지 않아요" if t.get("away") else
+                     "영역은 숨길 수 없어서 흐림으로 가려요" if self.core._hides(t) else "") if self.region else
                     "지금은 연결되어 있지 않아요" if t.get("away") else
+                    "모니터 전체는 숨길 수 없어서 흐림으로 가려요" if self.core._hides(t) else
                     "화면 오른쪽 아래의 [가림 풀기]로도 풀 수 있어요")
             self.hint.setFullText(text)
             self.hint.setVisible(bool(text))
@@ -2961,6 +3034,7 @@ class MainWindow(QWidget, OnScreen):
         self._update_dlg = self._picker = self._preview = self._lab = None
         self._settings = self._effect_dlg = self._preset_dlg = self._wizard = None
         self._style_dlgs = {}
+        self._gone_ours = []            # 보스 키로 창을 숨기는 동안 숨겨 둔 우리 창들
         self._hidden = []               # 화면에서 고르는 동안 숨겨 둔 우리 창들
         self._front = self              # 마지막으로 쓴 우리 창(알림을 띄울 곳)
         self.setWindowTitle(APP_NAME)
@@ -2980,6 +3054,15 @@ class MainWindow(QWidget, OnScreen):
         ll.addWidget(button("가림 풀기", on_click=lambda: core.engine.post("release_lock")))
         self.lock_box.hide()
         root.addWidget(self.lock_box)
+        self.vanish_box = QFrame()
+        self.vanish_box.setObjectName("notice")
+        vl = QHBoxLayout(self.vanish_box)
+        vl.setContentsMargins(px(14), px(8), px(8), px(8))
+        vl.setSpacing(px(6))
+        vl.addWidget(QLabel("보스 키로 창을 숨겨 두었어요"), 1)
+        vl.addWidget(button("다시 보기", on_click=lambda: core.engine.post("vanish")))
+        self.vanish_box.hide()
+        root.addWidget(self.vanish_box)
         self._build_toolbar(root)
         self._build_list(root)
         self._build_effect(root)
@@ -2996,6 +3079,7 @@ class MainWindow(QWidget, OnScreen):
         core.pick_label.connect(self._on_pick_label)
         core.popup_update.connect(self._popup_update)
         core.region_active.connect(self._on_region)
+        core.vanished.connect(self._on_vanish)
 
         self._tip = PickHint()
         self._region_tip = PickHint()
@@ -3014,7 +3098,7 @@ class MainWindow(QWidget, OnScreen):
 
     def _set_least(self, screen):
         av = screen.availableGeometry()
-        self.setMinimumSize(min(px(440), int(av.width() * 0.9)), min(px(470), int(av.height() * 0.85)))
+        self.setMinimumSize(min(px(490), int(av.width() * 0.9)), min(px(470), int(av.height() * 0.85)))
 
     def rescaled(self):
         self._set_least(self.screen())
@@ -3227,8 +3311,9 @@ class MainWindow(QWidget, OnScreen):
         core = self.core
         targets = [t for t in core.targets() if t.get("special") != "lab"]   # 실험실 가림판은 목록에 안 보인다
         own = [t for t in targets if not t.get("special")]     # 켜기/끄기가 실제로 다루는 것만
-        self.hero.set_state(core.active_count(), core.engine.any_on(), bool(own), core.scope(), core.hotkey_value(), core.sharing)
+        self.hero.set_state(*core.counts(), core.engine.any_on(), bool(own), core.scope(), core.hotkey_value(), core.sharing)
         self.hero.badge.setToolTip(core.sharing_name())
+        self.vanish_box.setVisible(core.engine.vanished)
         self.lock_box.setVisible(getattr(core.engine, "_lock_hold", None) is not None)
 
         sig = tuple((t["id"], t["kind"], t["label"], t["special"], t["capture_ok"]) for t in targets)
@@ -3257,7 +3342,11 @@ class MainWindow(QWidget, OnScreen):
         n = sum(bool(t.get("style")) for t in own)
         self.own_note.setFullText("‘개별 설정 적용 중’인 %d개는 여기서 바꿔도 바뀌지 않아요." % n if n else "")
         show_if(self.own_note, n)
-        self.peek.setVisible(core.scope() != "share")           # 그때는 나에게 늘 그대로 보인다
+        share, hides = core.scope() == "share", self.cfg["cover_mode"] == "hide"
+        keep = self.peek.sizePolicy()
+        keep.setRetainSizeWhenHidden(hides and not share)       # 효과를 고를 때 화면이 움직이지 않게
+        self.peek.setSizePolicy(keep)
+        self.peek.setVisible(not share and not hides)           # 나에게 늘 그대로 보이거나, 숨긴 창이라 쓸 일이 없다
         for key, b in self.peek_pills.items():
             set_checked(b, self.cfg[key])
         self.btn_upd.setVisible(core.update_available())
@@ -3394,7 +3483,7 @@ class MainWindow(QWidget, OnScreen):
     def _popup_update(self, result):
         """켤 때의 새 버전 알림. 간단 설정이나 창 고르기처럼 하던 일이 있으면 끝난 뒤에 띄운다."""
         if self._wizard is not None or self._hidden or QApplication.activeModalWidget() is not None \
-                or (self._picker is not None and self._picker.isVisible()) or self.core.engine.panic:
+                or (self._picker is not None and self._picker.isVisible()) or self.core.engine.panic or self.core.engine.vanished:
             QTimer.singleShot(1000, lambda: self._popup_update(result))
         elif self.core.update_available() and not self.core.update_busy:
             self.open_update(result)
@@ -3465,6 +3554,29 @@ class MainWindow(QWidget, OnScreen):
                 pass
         if self._back_to in hidden:
             self._back_to.show_and_raise()
+
+    def _on_vanish(self, on, trying):
+        """보스 키로 창을 숨기면 우리 창도 비켜 준다. 되돌릴 때는 쓰던 창을 가로채지 않게 뒤에서 나타난다."""
+        if on is None:
+            if trying:
+                self.core.toast.emit("숨길 창이 없어요. 먼저 창을 추가하세요")
+        elif on and not trying:
+            while QApplication.activeModalWidget() is not None:     # 묻던 것은 취소한 것으로 친다
+                w = QApplication.activeModalWidget()
+                w.close()
+                if QApplication.activeModalWidget() is w:
+                    break
+            self._hide_ours()
+            self._gone_ours, self._hidden = self._hidden, []
+        elif not on:
+            for w in self._gone_ours:
+                try:
+                    w.setAttribute(Qt.WA_ShowWithoutActivating, True)
+                    w.show()
+                    w.setAttribute(Qt.WA_ShowWithoutActivating, False)
+                except RuntimeError:
+                    pass
+            self._gone_ours = []
 
     def _on_picking(self, on):
         if on:
@@ -3540,7 +3652,7 @@ class Tray(QObject):
 
     def message(self, text, on_undo=None, always=False):
         """화면 귀퉁이의 알림. always = '창가리기 알림'을 꺼 두었어도."""
-        if not (always or self.core.cfg["notices"]) or self.core.engine.panic or quiet():      # 위장한 보람이 없게 된다
+        if not (always or self.core.cfg["notices"]) or self.core.engine.panic or self.core.engine.vanished or quiet():      # 위장한 보람이 없게 된다
             return
         if self._notice is not None:
             self._notice.close()
@@ -3560,10 +3672,9 @@ class Tray(QObject):
             self.window.show_and_raise()
 
     def refresh(self):
-        n = self.core.active_count()
         on = self.core.engine.any_on()
         self.tray.setIcon(disguise.tray_icon(on))
-        self.tray.setToolTip(disguise.tooltip(n, on, " (방송·회의 중)" if self.core.sharing else ""))
+        self.tray.setToolTip(disguise.tooltip(*self.core.counts(), on, " (방송·회의 중)" if self.core.sharing else ""))
 
     def rebuild(self):
         core, m = self.core, self.menu
@@ -3578,6 +3689,8 @@ class Tray(QObject):
         hk = core.hotkey_value()
         m.addAction(("가리기 끄기" if core.engine.any_on() else "가리기 켜기") + ("\t" + hk if hk else "")
                     ).triggered.connect(core.toggle_all)
+        if core.engine.vanished:
+            m.addAction("숨긴 창 다시 보기").triggered.connect(lambda: core.engine.post("vanish"))
         if getattr(core.engine, "_lock_hold", None) is not None:
             m.addAction("화면 잠금 후 가림 풀기").triggered.connect(
                 lambda: core.engine.post("release_lock"))

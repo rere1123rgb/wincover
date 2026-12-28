@@ -27,11 +27,12 @@ from .controls import (TAB_FOCUS, Box, ClearEdit, ElidedLabel, HelpDot, Row, Swi
 from .theme import px
 
 MODES = (("blur", "흐림"), ("mosaic", "모자이크"), ("solid", "단색"), ("image", "이미지"),
-         ("near", "가까이서만 보이기"), ("decoy", "위장 화면"))
+         ("near", "가까이서만 보이기"), ("decoy", "위장 화면"), ("hide", "창 숨기기"))
 MODE_SHORT = {"near": "가까이서만"}
 # 이름과 그림만으로 알 수 있는 효과는 설명하지 않는다
 MODE_DESC = {"near": "가까이서는 글자가 읽히고, 멀어지면 회색으로 보여요.",
-             "decoy": "다른 화면이 떠 있는 것처럼 보여요."}
+             "decoy": "다른 화면이 떠 있는 것처럼 보여요.",
+             "hide": "창이 없는 것처럼 뒤의 화면이 보이고, 클릭도 뒤로 가요.\n창에만 쓸 수 있어요. 영역과 모니터 전체는 흐림으로 가려요."}
 FITS = (("cover", "꽉 채우기"), ("contain", "전체 보이기"), ("stretch", "늘이기"),
         ("tile", "바둑판식"))
 STYLE_DEFAULT_EMPTY = ("decoy_exe", "decoy_title", "decoy_image", "decoy_name", "text_font")   # 설정에 없으면 ''(안 고름)
@@ -839,6 +840,15 @@ def effect_sample(mode, v):
         img = v.get("decoy_image") or decoys.DEFAULT
         kind = decoys.kind_of(img)
         im = _cover_picture(decoy_picture(kind) if kind else img) or Image.new("RGB", (_W, _H), (236, 240, 246))
+    elif mode == "hide":
+        im = _sample_picture()
+        d = ImageDraw.Draw(im)
+        for a in range(0, 160, 16):             # 창이 있던 자리
+            for y in (30, 118):
+                d.rectangle([34 + a, y, 34 + a + 8, y + 3], fill=(255, 255, 255))
+            if a < 88:
+                for x in (34, 191):
+                    d.rectangle([x, 30 + a, x + 3, 30 + a + 8], fill=(255, 255, 255))
     if mode in ("blur", "mosaic", "decoy") and v.get("gray"):
         im = im.convert("L").convert("RGB")
     if mode in ("blur", "mosaic", "near") and v.get("two_tone"):
@@ -853,7 +863,7 @@ class EffectTile(PictureTile):
 
     # 이 효과의 그림에 영향을 주는 값
     USES = {"blur": ("strength", "gray", "two_tone"), "mosaic": ("strength", "gray", "two_tone"), "near": ("strength", "two_tone", "dim"),
-            "solid": ("color",), "image": ("image",), "decoy": ("decoy_image", "gray")}
+            "solid": ("color",), "image": ("image",), "decoy": ("decoy_image", "gray"), "hide": ()}
 
     def __init__(self, key, text, tip):
         super().__init__(text, tip)
@@ -1026,9 +1036,11 @@ class EffectBar(QWidget):
         self.i_box = form_line("이미지", width, self.lbl_image, self.recent, self.btn_image)
         self.i_box.layout().insertWidget(1, now)
         self.d_box = form_line("위장 화면", width, self.lbl_decoy, self.btn_decoy)
-        for w in (self.c_box, self.i_box, self.d_box):
+        self.hide_bar = QCheckBox("작업 표시줄과 Alt+Tab에서도 숨기기")
+        self.hide_bar.toggled.connect(lambda v: self._emit("hide_bar", bool(v)))
+        for w in (self.c_box, self.i_box, self.d_box, self.hide_bar):
             lay.addWidget(w)
-        for w in (self.strength, self.c_box, self.i_box, self.d_box):       # 어느 효과를 골라도 높이가 같게
+        for w in (self.strength, self.c_box, self.i_box, self.d_box, self.hide_bar):       # 어느 효과를 골라도 높이가 같게
             w.setMinimumHeight(px(32))
 
     def set_values(self, v):
@@ -1045,6 +1057,8 @@ class EffectBar(QWidget):
         self.c_box.setVisible(mode == "solid")
         self.i_box.setVisible(mode == "image")
         self.d_box.setVisible(mode == "decoy")
+        self.hide_bar.setVisible(mode == "hide")
+        set_checked(self.hide_bar, v.get("hide_bar") is not False)
         paint_swatch(self.btn_color, v.get("color") or "#505a64", "바꾸기")
         path = v.get("image") or ""
         self.lbl_image.setFullText(os.path.basename(path) if path else "선택 안 함")
@@ -1158,7 +1172,7 @@ class StyleEditor(QWidget):
                    "opacity": 100, "image": "", "image_fit": "cover", "cover_text": "",
                    "text_font": "", "text_size": 0, "text_color": "#ffffff", "text_shadow": True,
                    "text_underline": False, "text_align": "center", "decoy_exe": "", "dim": 0, "two_tone": False,
-                   "decoy_title": "", "decoy_image": "", "decoy_name": ""}
+                   "decoy_title": "", "decoy_image": "", "decoy_name": "", "hide_bar": True}
         cw = 66                                            # 이름 칸 너비(FormLabel)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -1266,7 +1280,7 @@ class StyleEditor(QWidget):
         mode = v["cover_mode"]
         typed = bool((v.get("cover_text") or "").strip())
         shown = self._rows(mode, typed)
-        for w in (self.fit_box, self.dim, self.t_box, self.tf_box, self.tx_box, self.g_box, self.desc):
+        for w in (self.fit_box, self.dim, self.t_box, self.tf_box, self.tx_box, self.g_box, self.opacity, self.desc):
             w.setVisible(w in shown)
         self.two_tone.setVisible(mode in ("blur", "mosaic", "near"))
         self.desc.setText(MODE_DESC.get(mode, ""))
@@ -1276,8 +1290,8 @@ class StyleEditor(QWidget):
         """효과 그림 아래에 보일 줄들. typed = 화면에 표시할 문구를 적었는가."""
         plain = mode in ("solid", "image")
         return [w for w, on in ((self.fit_box, mode == "image"), (self.dim, mode == "near"), (self.t_box, plain),
-                                (self.tf_box, plain and typed), (self.tx_box, plain and typed), (self.g_box, not plain),
-                                (self.opacity, True), (self.desc, mode in MODE_DESC)) if on]
+                                (self.tf_box, plain and typed), (self.tx_box, plain and typed), (self.g_box, not plain and mode != "hide"),
+                                (self.opacity, mode != "hide"), (self.desc, mode in MODE_DESC)) if on]
 
     def tallest(self):
         """어느 효과를 고르고 무엇을 적어도 들어가는 높이. 이만큼 잡아 두면 고를 때마다 창이 커졌다 작아졌다 하지 않는다."""
@@ -1424,6 +1438,10 @@ class StyleDialog(QDialog):
                 self.title_cb.activated.connect(self._title_edited)
                 self.title_ed.textEdited.connect(self._title_edited)
                 body.add(Row("작업 표시줄 제목", self.title_ed, self.title_cb))
+            if t.get("kind") == "window" and not t.get("special"):
+                sw = Switch(small=True)
+                sw.toggled.connect(lambda on: core.set_boss(self.tid, on))
+                self.rows["boss"] = body.add(Row("보스 키로 함께 숨기기", sw, note="보스 키로 창을 숨길 때 이 창도 숨겨요. 꺼 둔 창도 숨겨요."))
             if not t.get("special"):
                 self._own_choice(body, "spot", "spot_mouse", "마우스 주변만 보기", "", core.set_spot)
             self.sw_own = Switch(small=True)
@@ -1461,7 +1479,11 @@ class StyleDialog(QDialog):
         row.addWidget(self.btn_ok)
         row.addWidget(self.btn_cancel)
         lay.addLayout(row)
-        self.setMinimumWidth(px(460))
+        if tid is not None and t.get("kind") != "window":
+            tile = self.editor.bar.tiles["hide"]
+            tile.setEnabled(False)
+            tile.setToolTip("창에만 쓸 수 있어요")
+        self.setMinimumWidth(px(480))
         core.changed.connect(self._sync)
         self._sync()
         QTimer.singleShot(0, self._fit_size)
@@ -1509,7 +1531,7 @@ class StyleDialog(QDialog):
         """여기서 바꾼 것들의 바꾸기 전 값(이름은 [확인]을 눌러야 바뀐다)."""
         now = self.core.target(self.tid) or self._row
         same = lambda a, b: a == b or a in (None, {}) and b in (None, {})        # noqa: E731
-        out = {k: self._row.get(k) for k in ("style", "locked", "in_use", "spot", "own_title") if not same(now.get(k), self._row.get(k))}
+        out = {k: self._row.get(k) for k in ("style", "locked", "in_use", "spot", "boss", "own_title") if not same(now.get(k), self._row.get(k))}
         was = list(self._row.get("rect") or ())
         if self.size and (list(now["rect"]) != was or self._sent not in (None, was)):       # 방금 보낸 것은 아직 안 바뀌었을 수 있다
             out["rect"] = self._row["rect"]
@@ -1591,9 +1613,9 @@ class StyleDialog(QDialog):
         self.tid = t["id"]              # 창이 닫히거나 다시 열리면 바뀐다
         for key, r in self.rows.items():
             if r.switch is not None:
-                set_checked(r.switch, t.get(key))
-            if t["kind"] == "window" or key == "spot":      # '공유 화면만'이면 나에게는 늘 그대로라 고를 것이 없다
-                r.setVisible(self.core.scope() != "share")
+                set_checked(r.switch, t.get(key, key == "boss"))
+            if key != "boss" and (t["kind"] == "window" or key == "spot"):      # '공유 화면만'이면 나에게는 늘 그대로라 고를 것이 없다
+                r.setVisible(self.core.scope() != "share" and not self.core.hidden(t))
         if self.size:
             for b, v in zip(self.pos + self.size, t["rect"]):
                 edit = b.lineEdit()             # 고치는 중인 칸은 둔다
@@ -1625,6 +1647,8 @@ class StyleDialog(QDialog):
     def _own_toggled(self, on):
         if on:                          # 지금의 공통 효과를 통째로 받아 둔다: 그 뒤에 공통 효과를 바꿔도 그대로이게
             self._ov = self._global()
+            if self._ov["cover_mode"] == "hide" and self._row.get("kind") != "window":
+                self._ov["cover_mode"] = "blur"
         else:
             self._ov = {}
         self.core.set_target_style(self.tid, self._working_style())     # 미리보기

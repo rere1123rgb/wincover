@@ -716,9 +716,9 @@ class StateTest(Case):
         self.zoom(100)
         self.assertFalse(sc.verticalScrollBar().isVisible())
         self.assertEqual(self.picture(self.win), before)
-        self.win.resize(self.win.minimumWidth() + 20, 600)  # 한 번 스크롤되었던 창도 좁히면 접힌다
+        self.win.resize(self.win.minimumWidth(), 600)       # 한 번 스크롤되었던 창도 좁히면 접힌다
         pump()
-        self.assertEqual((self.win.btn_boss.text(), sc.horizontalScrollBar().maximum()), ("", 0))
+        self.assertEqual((self.win.btn_settings.text(), sc.horizontalScrollBar().maximum()), ("", 0))
 
 
 class LeftoverTest(Case):

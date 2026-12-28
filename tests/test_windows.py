@@ -340,6 +340,141 @@ class WindowsTest(unittest.TestCase):
         self.assertEqual((self.cfg["cover_mode"], self.cfg["strength"], self.cfg["mode_strength"]["blur"]), ("mosaic", 75, 20))
         self.assertEqual(config.fit("mode_strength", {"blur": 20.0, "near": 300, "solid": 5, "x": 1, "mosaic": "a"}), {"blur": 20, "near": 100})
 
+    def test_eye_and_counts(self):
+        """목록의 눈 단추로 창 하나를 바로 숨긴다. 맨 위에는 가리는 것과 숨기는 것을 따로 센다."""
+        self.eng.rows = {7: window(7, "메모"), 8: window(8, "그림", enabled=False), -1: panel(-1, "영역 1", (0, 0, 300, 200))}
+        self.core.changed.emit()
+        title = lambda: self.win.hero.title.text()          # noqa: E731
+        self.assertEqual(title(), "2개 가리는 중")
+        row = lambda i: self.win._rows[i]                   # noqa: E731
+        self.assertIsNone(row(-1).btn_eye)
+        for i, want in ((7, "1개 가리는 중, 1개 숨기는 중"), (8, "1개 가리는 중, 2개 숨기는 중")):
+            row(i).btn_eye.click()
+            self.assertEqual(self.eng.posts[-1], ("hide", i, True))
+            self.eng.rows[i]["hid"] = True
+            self.core.changed.emit()
+            self.assertEqual((title(), row(i).btn_eye.toolTip()), (want, "창 다시 보기"))
+        row(7).btn_eye.click()
+        self.assertEqual(self.eng.posts[-1], ("hide", 7, False))
+        self.eng.rows[7]["hid"] = self.eng.rows[8]["hid"] = False
+        self.eng.vanished = True                            # 보스 키: 꺼 둔 것도, 뺀 것만 빼고
+        self.eng.rows[7]["boss"] = False
+        self.core.changed.emit()
+        self.assertEqual((title(), self.win.vanish_box.isHidden()), ("2개 가리는 중, 1개 숨기는 중", False))
+        self.eng.vanished = False
+        self.core.set_value("cover_mode", "hide")
+        self.assertEqual(self.core.counts(), (1, 1))        # 영역은 숨길 수 없다
+        # 효과가 '창 숨기기'면 눈 단추와 스위치는 같은 것이다. 개별 설정으로 벗어난 창은 가리는 중이다
+        self.assertEqual((row(7).btn_eye.toolTip(), row(8).btn_eye.toolTip()), ("창 다시 보기", "창 숨기기"))
+        for want in (False, True):
+            row(7).btn_eye.click()
+            self.assertEqual(self.eng.posts[-1], ("enable", 7, want))
+            self.core.changed.emit()
+            self.assertEqual((row(7).cb.isChecked(), row(7).btn_eye.toolTip()), (want, "창 다시 보기" if want else "창 숨기기"))
+        row(7).cb.click()
+        self.core.changed.emit()
+        self.assertEqual((self.eng.rows[7]["enabled"], row(7).btn_eye.toolTip()), (False, "창 숨기기"))
+        row(7).cb.click()
+        self.eng.rows[7]["hid"] = True
+        self.core.changed.emit()
+        row(7).cb.click()                                   # 끄면 눈 단추로 숨긴 것도 함께 풀린다
+        self.assertIn(("hide", 7, False), self.eng.posts[-2:])
+        self.eng.rows[7]["hid"] = False
+        row(7).cb.click()
+        self.core.set_target_style(7, {"cover_mode": "blur"})
+        self.core.changed.emit()
+        self.assertEqual((self.core.counts(), row(7).btn_eye.toolTip()), ((2, 0), "창 숨기기"))
+        self.core.set_target_style(7, None)
+        d = StyleDialog(self.core, 7, self.win)
+        d.rows["boss"].switch.click()
+        self.assertEqual(self.eng.posts[-1], ("boss", 7, True))
+        d.reject()
+
+    def test_same_state_everywhere(self):
+        """여러 곳에서 바꿀 수 있는 설정은, 열려 있는 모든 곳에 늘 같은 값으로 보인다. 어디서 바꾸든 마찬가지다."""
+        self.eng.rows = {7: window(7, "메모", locked=True)}
+        self.core.changed.emit()
+        self.cfg.update(notify_cover=True, spot_mouse=True, reveal_typing=True, share_auto=True)      # 딸린 스위치도 누를 수 있게
+        s, one = self.settings(), StyleDialog(self.core, 7, self.win)
+        both = StyleDialog(self.core, None, self.win)
+        places = {k: [s.sw[k]] for k in s.sw}
+        for k, b in self.win.peek_pills.items():
+            places[k].append(b)
+        for k, r in both.general.items():
+            places[k].append(r.switch)
+        places["keep_images"].append(both.editor.keep)
+        places["hide_bar"] = [self.win.effect.hide_bar, both.editor.bar.hide_bar]
+        skip = {"remote_view", "use_gpu", "pick_own_windows"}                       # 이 PC 의 사정에 따라 다르게 보이는 것
+        self.assertGreaterEqual(sum(len(v) > 1 for v in places.values()), 7)
+        for k, ws in places.items():
+            for w in [] if k in skip else ws * 2:
+                if not w.isEnabled():
+                    continue
+                before = self.cfg[k]
+                w.click()
+                self.assertEqual(self.cfg[k], not before, k)
+                self.assertEqual({x.isChecked() for x in ws}, {not before}, k)
+        for mode in ("hide", "decoy", "mosaic"):            # 효과와 강도: 메인 화면과 효과 창
+            for bar, other in ((self.win.effect, both.editor.bar), (both.editor.bar, self.win.effect)):
+                bar.tiles[mode].click()
+                self.assertTrue(other.tiles[mode].isChecked() and one.editor.bar.tiles[mode].isChecked(), mode)
+                self.core.set_value("cover_mode", "blur")
+        self.win.effect.strength.slider.setValue(33)
+        self.assertEqual((both.editor.bar.strength.value(), one.editor.bar.strength.value()), (33, 33))
+        row = self.win._rows[7]                             # 창 하나: 목록과 그 창의 설정
+        for _ in range(2):
+            for w, other in ((row.btn_lock, one.rows["locked"].switch), (one.rows["locked"].switch, row.btn_lock)):
+                w.click()
+                self.core.changed.emit()
+                self.assertEqual({w.isChecked(), other.isChecked()}, {self.eng.rows[7]["locked"]})
+        row.btn_use.click()
+        self.core.changed.emit()
+        self.assertEqual(one.choices["in_use"][0].currentIndex(), 1 if row.btn_use.isChecked() else 2)
+        cb = one.choices["in_use"][0]
+        for i, want in ((1, True), (2, False), (0, self.cfg["reveal_when_active"])):
+            cb.setCurrentIndex(i)
+            cb.activated.emit(i)
+            self.core.changed.emit()
+            self.assertEqual(row.btn_use.isChecked(), want)
+        one.reject()
+        both.reject()
+
+    def test_hidden_windows(self):
+        """창 숨기기: 창에만 쓴다. 클릭은 늘 뒤로 가니 그 단추가 없고, 영역은 흐림으로 가린다고 알린다."""
+        from wincover import engine as eng
+        self.eng.rows = {7: window(7, "메모"), -1: panel(-1, "영역 1", (0, 0, 300, 200))}
+        self.core.set_value("cover_mode", "hide")
+        self.assertTrue(self.cfg["hide_bar"])
+        w, r = self.core.target(7), self.core.target(-1)
+        self.assertEqual((self.core.hidden(w), self.core.hidden(r), self.core.hidden(dict(w, hide_ok=False))), (True, False, False))
+        self.assertFalse(self.core.hidden(dict(w, style={"cover_mode": "blur"})))
+        d = StyleDialog(self.core, None, self.win)
+        shown = lambda x: not x.isHidden()                  # noqa: E731
+        ed = d.editor
+        self.assertEqual([shown(x) for x in (ed.bar.hide_bar, ed.opacity, ed.g_box, ed.bar.strength)], [True, False, False, False])
+        ed.bar.hide_bar.click()
+        self.assertFalse(self.cfg["hide_bar"])
+        d.reject()
+        self.assertTrue(self.cfg["hide_bar"])
+        d = StyleDialog(self.core, 7, self.win)
+        self.assertEqual([shown(d.rows[k]) for k in ("in_use", "locked", "spot")], [False, False, False])
+        self.assertFalse(shown(self.win.peek))              # 숨긴 창에는 ‘잠깐 보기’를 쓸 일이 없다
+        self.core.set_value("cover_mode", "blur")
+        self.assertTrue(shown(self.win.peek))
+        self.core.set_value("cover_mode", "hide")
+        d.reject()
+        d = StyleDialog(self.core, -1, self.win)
+        self.assertFalse(d.editor.bar.tiles["hide"].isEnabled())
+        d.sw_own.click()
+        self.assertEqual(d.editor.values()["cover_mode"], "blur")
+        d.reject()
+        e = mock.Mock(cfg=self.cfg, away="")
+        o = mock.Mock(style=None, special=None, veil_bad=False, kind="window")
+        self.assertEqual(eng.Engine._st(e, o)["cover_mode"], "hide")
+        for more in ({"kind": "panel"}, {"veil_bad": True}):
+            self.assertEqual(eng.Engine._st(e, mock.Mock(**dict(dict(style=None, special=None, veil_bad=False, kind="window"), **more)))["cover_mode"], "blur")
+        self.assertEqual(config.fit("cover_mode", "hide"), "hide")
+
     def test_effect_window_switches(self):
         """가림 효과 창의 스위치 둘은 [설정]의 것과 같은 값이고, 취소하면 되돌아간다."""
         both = lambda: (self.cfg["cover_titlebar"], self.cfg["cover_mute"])         # noqa: E731

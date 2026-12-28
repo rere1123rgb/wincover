@@ -151,7 +151,7 @@ class ListTest(unittest.TestCase):
     def test_not_counted(self):
         a, b = self.put(window(7, "메모장"), closed(r"C:\x\kakaotalk.exe", "친구"))
         m = self.main()
-        self.assertEqual((self.core.active_count(), m.hero.title.text(), m.hero.switch.isChecked()), (1, "1곳 가리는 중", True))
+        self.assertEqual((self.core.active_count(), m.hero.title.text(), m.hero.switch.isChecked()), (1, "1개 가리는 중", True))
         a["enabled"] = False
         m.refresh()
         self.assertEqual((self.core.active_count(), m.hero.title.text(), m.hero.switch.isChecked()), (0, "꺼짐", False))      # 열린 것이 다 꺼져 있다
@@ -161,7 +161,8 @@ class ListTest(unittest.TestCase):
         b["enabled"] = False
         m.refresh()
         self.assertEqual((m.hero.title.text(), m.hero.switch.isChecked()), ("꺼짐", False))
-        self.assertEqual([disguise.tooltip(*x) for x in ((2, True), (0, True), (0, False))], ["창가리기 - 2곳 가리는 중", "창가리기 - 켜짐", "창가리기 - 꺼짐"])
+        self.assertEqual([disguise.tooltip(*x) for x in ((2, 0, True), (1, 2, True), (0, 3, True), (0, 0, True), (0, 0, False))],
+                         ["창가리기 - 2개 가리는 중", "창가리기 - 1개 가리는 중, 2개 숨기는 중", "창가리기 - 3개 숨기는 중", "창가리기 - 켜짐", "창가리기 - 꺼짐"])
         self.eng.away = ""
         self.assertFalse(self.core._covering())
 

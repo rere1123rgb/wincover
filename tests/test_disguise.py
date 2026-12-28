@@ -283,7 +283,7 @@ class TrayTest(Case):
                 self.core.changed.emit()
                 out.append(t.tray.toolTip())
             return out
-        self.assertEqual(tips(), ["창가리기 - 2곳 가리는 중", "창가리기 - 꺼짐"])
+        self.assertEqual(tips(), ["창가리기 - 2개 가리는 중", "창가리기 - 꺼짐"])
         for kw, name in zip(HIDE, NAMES):
             self.set(**kw)
             self.assertEqual(tips(), [name + " · 2" if name else "2", name])
@@ -508,7 +508,8 @@ class PreviewButtonTest(Case):
         m.resize(900, 700)
         app.processEvents()
         self.assertEqual((b.text(), m.PREVIEW in b.toolTip()), (m.PREVIEW, False))
-        m.resize(m.minimumSize())
+        m.setMinimumWidth(0)
+        m.resize(420, 700)
         app.processEvents()
         self.assertEqual((b.text(), b.toolTip().split("\n")[0]), ("", m.PREVIEW))
 
