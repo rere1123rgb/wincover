@@ -340,6 +340,26 @@ class WindowsTest(unittest.TestCase):
         self.assertEqual((self.cfg["cover_mode"], self.cfg["strength"], self.cfg["mode_strength"]["blur"]), ("mosaic", 75, 20))
         self.assertEqual(config.fit("mode_strength", {"blur": 20.0, "near": 300, "solid": 5, "x": 1, "mosaic": "a"}), {"blur": 20, "near": 100})
 
+    def test_effect_window_switches(self):
+        """가림 효과 창의 스위치 둘은 [설정]의 것과 같은 값이고, 취소하면 되돌아간다."""
+        both = lambda: (self.cfg["cover_titlebar"], self.cfg["cover_mute"])         # noqa: E731
+        s = self.settings()
+        for end, want in (("reject", (True, False)), ("accept", (False, True))):
+            d = StyleDialog(self.core, None, self.win)
+            for r in d.general.values():
+                r.switch.click()
+            self.assertEqual(both(), (False, True))
+            self.assertEqual((s.sw["cover_titlebar"].isChecked(), s.sw["cover_mute"].isChecked()), (False, True))
+            getattr(d, end)()
+            self.assertEqual(both(), want)
+        d = StyleDialog(self.core, None, self.win)
+        self.core.set_scope("share")
+        self.assertFalse(d.general["cover_mute"].isEnabled())
+        self.core.set_scope("both")
+        self.assertTrue(d.general["cover_mute"].isEnabled())
+        d.reject()
+        self.assertEqual(StyleDialog(self.core, 7, self.win).general, {})
+
     def test_recent_images(self):
         """이미지 효과에서 고른 그림을 셋까지 다시 고를 수 있고, 하나씩 지우거나 아예 기억하지 않게 할 수 있다."""
         pics = [widgets.decoy_picture(k) for k in ("lock", "broken", "colorbar", "boot", "update")]

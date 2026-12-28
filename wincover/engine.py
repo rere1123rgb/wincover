@@ -1123,7 +1123,7 @@ def chosen(t):
     """목록의 한 줄에서 사용자가 정한 것만(되돌릴 때 견주려고). 방송·회의 때문에 켜진 것은 꺼진 것으로 보고, 창 제목과 모니터의 크기처럼
     저절로 바뀌는 것은 뺀다."""
     region = is_region(t)
-    return dict({k: t.get(k) for k in ("style", "locked", "in_use", "own_title", "was")}, enabled=bool(t["enabled"] and not t.get("by_share")),
+    return dict({k: t.get(k) for k in ("style", "locked", "in_use", "spot", "own_title", "was")}, enabled=bool(t["enabled"] and not t.get("by_share")),
                 label=t["label"] if region or t.get("named") else None, rect=tuple(t["rect"]) if region else None)
 
 
@@ -1485,6 +1485,7 @@ class Overlay:
         self.orig_title = None    # 제목 바꾸기 전 원래 제목
         self.click = None         # 창 가림막의 클릭 통과(None = 설정의 기본값을 따름)
         self.in_use = None        # 쓰는 동안에는 보이기(None = 설정의 '사용 중에는 보기'를 따름)
+        self.spot = None          # 마우스 주변만 보기(None = 설정을 따름)
         self.own_title = None     # 이 창만의 '작업 표시줄 제목' {"mode": off/clear/custom, "text": 글}(None = 설정을 따름)
         self.adjust = False       # 위치·크기를 조절하는 중인 영역인가(그동안만 테두리와 막대가 보이고 끌 수 있다. 저장하지 않는다)
         self.adjust_from = None   # 조절을 시작할 때의 자리(되돌리기용)
@@ -1736,7 +1737,7 @@ class Engine:
         add_panel(rect, locked=설정값, label=None, style=None, enabled=True)
         add_monitor(번호)
         lab_panel(기능, 제목, 실험실 창의 자리) = 실험실 기능을 보여 줄 시험용 영역(저장 안 함). 기능이 None 이면 없앤다
-        select_region() lock(id,bool) style(id, dict|None) in_use(id, bool|None) own_title(id, dict|None)
+        select_region() lock(id,bool) style(id, dict|None) in_use(id, bool|None) spot(id, bool|None) own_title(id, dict|None)
         adjust(id,bool) = 영역의 위치·크기 조절  rect(id, 사각형)  add_sized(가로, 세로, 모니터 번호=None)
         ready() = 저장해 둔 가림막을 다 되살렸다(그 뒤부터 방송·회의를 살핀다)
         shield(bool, 부탁한 창) = 고르는 동안 화면 전체에 클릭 막이(투명, 캡처엔 안 찍힘) quit()
@@ -1769,7 +1770,7 @@ class Engine:
         t = o.id
         return dict(id=t, uid=o.uid, kind=o.kind, label=o.label, enabled=o.enabled, by_share=t in self._share_on or t in self._away_on, was=t in self._was(),
                     capture_ok=o.capture_ok, locked=self._click_through(o), rect=o.place if o.region else o.rect,
-                    style=o.style, adjust=o.adjust,
+                    style=o.style, spot=o.spot, adjust=o.adjust,
                     special=o.special, lab=o.lab, tint=o.tint,
                     full_monitor=o.full_monitor, monitor_id=o.monitor_id, monitor_dev=o.monitor_dev, away=o.away,
                     named=o.named, who=o.who, gpu=o.gpu is not None,
@@ -1791,7 +1792,7 @@ class Engine:
         was, uids = self._was(), sorted(o.uid for o in own)
         for o in own:
             # 회의 때문에 켠 것은 꺼 둔 것으로 적는다(다시 켰을 때 아직 회의 중이면 다시 켜진다)
-            r = dict(at=uids.index(o.uid), enabled=o.enabled and o.id not in self._share_on | self._away_on, was=o.id in was, style=o.style)
+            r = dict(at=uids.index(o.uid), enabled=o.enabled and o.id not in self._share_on | self._away_on, was=o.id in was, style=o.style, spot=o.spot)
             if o.kind == "window":      # 제목은 개인 정보일 수 있으니 사용자가 붙인 이름만 적는다
                 out["windows"].append(dict(r, id=o.target or 0, who=o.who, locked=self._click_through(o), in_use=o.in_use,
                                            own_title=o.own_title, named=o.named, label=o.label if o.named else None, auto=o.auto,
@@ -2206,7 +2207,7 @@ class Engine:
         if not known or not t.get("auto"):
             return known
         same = self._click_default()
-        return bool(t["style"] or t["named"] or t["in_use"] is not None or t["own_title"] or t.get("locked", same) != same
+        return bool(t["style"] or t["named"] or t["in_use"] is not None or t.get("spot") is not None or t["own_title"] or t.get("locked", same) != same
                     or not (t["enabled"] and not t.get("by_share") or t.get("was")))
 
     def _keep(self, how, since=None):
@@ -2294,7 +2295,7 @@ class Engine:
         for o in list(self.closed.values()):    # 제목으로 알아볼 수 없던 브라우저 창을 다시 골랐으면, 닫힌 채 남아 있던 것과 바꾼다
             new = self.overlays[h].trace
             if (new.exe in recall.BROWSERS or len(new.marks) >= recall.MANY) and (o.trace.exe, o.trace.tail) == (new.exe, new.tail) and not (
-                    o.style or o.named or o.own_title or o.in_use is not None):
+                    o.style or o.named or o.own_title or o.in_use is not None or o.spot is not None):
                 self._forget(o.id)
                 break
         return True
@@ -2422,9 +2423,9 @@ class Engine:
         if p is None:
             return False
         o.in_use = p.in_use
-        now = (p.enabled, p.style, p.click)
-        if now != (o.enabled, o.style, o.click):
-            o.enabled, o.style, o.click = now
+        now = (p.enabled, p.style, p.click, p.spot)
+        if now != (o.enabled, o.style, o.click, o.spot):
+            o.enabled, o.style, o.click, o.spot = now
             o.last = o.prev_key = None
             self._style(o)
         return True
@@ -2587,9 +2588,11 @@ class Engine:
             return False
         if self.revealing:
             return True
+        if o.kind != "window" or o.in_use is False:         # 이 창만 따로 끈 것이 설정보다 먼저다
+            return False
         typing = (self.cfg.get("reveal_typing", False) and time.monotonic() - self._typed_t
                   <= float(self.cfg.get("reveal_typing_sec", 1.2)))
-        if o.kind != "window" or not (typing or (self.cfg.get("reveal_when_active", False) if o.in_use is None else o.in_use)):
+        if not (typing or o.in_use or self.cfg.get("reveal_when_active", False)):
             return False
         fg = user32.GetForegroundWindow()
         return bool(fg) and (o.parent or o.target) in (fg, user32.GetAncestor(fg, GA_ROOTOWNER))
@@ -4624,7 +4627,7 @@ class Engine:
         finally:
             self._draining = False
 
-    BY_ID = {"set_up", "toggle", "enable", "remove", "rename", "style", "lock", "in_use", "own_title", "adjust", "rect"}     # 목록의 번호를 받는 명령
+    BY_ID = {"set_up", "toggle", "enable", "remove", "rename", "style", "lock", "in_use", "spot", "own_title", "adjust", "rect"}     # 목록의 번호를 받는 명령
 
     def _drain_once(self):
         changed = False
@@ -4768,6 +4771,14 @@ class Engine:
                     if o and o.kind == "window":
                         o.in_use = cmd[2]
                         changed = True
+                elif op == "spot":          # 마우스 주변만 보기(None = 설정을 따름)
+                    o = self._find(cmd[1])
+                    if o:
+                        o.spot = cmd[2]
+                        o.prev_key = None
+                        if o.shown:
+                            self._render(o, self._rect_of(o), force=True)
+                        changed = True
                 elif op == "own_title":
                     o = self._find(cmd[1])
                     if o and o.kind == "window":
@@ -4882,7 +4893,7 @@ class Engine:
     def _restore(self, how, at=None):
         """저장해 둔 대상 하나를 그 모습대로 되살리고 그 번호를 돌려준다(다시 켰을 때, 되돌리기, 프리셋). how = snapshot_ex 나 covers_state 의
         한 줄. 이미 가리는 창·모니터면 그것을 바꾼다. at = 새로 만들지 않고 바꿀 영역의 번호."""
-        how = dict({"enabled": True, "style": None, "label": None, "named": False, "in_use": None, "own_title": None}, **how)
+        how = dict({"enabled": True, "style": None, "label": None, "named": False, "in_use": None, "spot": None, "own_title": None}, **how)
         if how["kind"] == "window":
             h = int(how["id"])
             if not window_open(how):
@@ -4921,6 +4932,8 @@ class Engine:
             o.enabled = on
         if "style" in how:
             o.style = dict(how["style"]) if how["style"] else None
+        if "spot" in how:
+            o.spot = how["spot"] if isinstance(how["spot"], bool) else None
         o.last = o.prev_key = None
         o.uid = how.get("uid") or o.uid
         if "was" in how:
@@ -5533,7 +5546,7 @@ class Engine:
     # ------------------------------------------------- 그리기
     def _spot_on(self, o):
         """마우스 주변을 덜 가릴 가림막인가. '공유 화면만'이면 내 화면에는 어차피 다 보인다."""
-        return bool(self.cfg.get("spot_mouse", False)) and not (self.idle or o.special == "panic" or self._only_shared(o))
+        return bool(self.cfg.get("spot_mouse", False) if o.spot is None else o.spot) and not (self.idle or o.special == "panic" or self._only_shared(o))
 
     def _spots(self, o, rect):
         """덜 가릴 곳(마우스, 글자 입력 위치) [(cx, cy)] — 가림막 안 좌표."""

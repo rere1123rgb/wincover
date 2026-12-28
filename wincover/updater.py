@@ -169,7 +169,7 @@ class Updater:
         try:
             return self._check_once()
         except Exception as e:  # 인터넷 없음 등: 조용히 failed
-            self.note("새 판 확인 실패: %r" % (e,))
+            self.note("새 버전 확인 실패: %r" % (e,))
             return CheckResult("failed", None, CERT_FAIL_REASON if _is_cert_error(e) else None)
 
     def _check_once(self):

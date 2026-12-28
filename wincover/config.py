@@ -238,8 +238,9 @@ def _row_ok(p):
     for k in ("locked", "enabled", "named", "was", "out", "closed"):
         if k in p:
             p[k] = p[k] is True
-    if not isinstance(p.get("in_use"), bool):       # 없으면 설정의 '사용 중에는 보기'를 따른다
-        p.pop("in_use", None)
+    for k in ("in_use", "spot"):                    # 없으면 설정을 따른다
+        if not isinstance(p.get(k), bool):
+            p.pop(k, None)
     if not isinstance(p.get("label"), str):
         p["label"] = None
     return p

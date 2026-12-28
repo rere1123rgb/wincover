@@ -793,8 +793,12 @@ class Core(QObject):
         return bool(self.cfg["reveal_when_active"] if own is None else own)
 
     def set_in_use(self, tid, on):
-        """이 창만 바꾼다. 설정과 같아지면 다시 설정을 따른다."""
-        self.engine.post("in_use", tid, None if bool(on) == bool(self.cfg["reveal_when_active"]) else bool(on))
+        """이 창만 바꾼다. 고른 값은 설정을 바꿔도 그대로다. on = None 이면 설정을 따른다."""
+        self.engine.post("in_use", tid, None if on is None else bool(on))
+
+    def set_spot(self, tid, on):
+        """이 항목만의 '마우스 주변만 보기'. on = None 이면 설정을 따른다."""
+        self.engine.post("spot", tid, None if on is None else bool(on))
 
     def set_own_title(self, tid, mode, text=""):
         """창 하나의 '작업 표시줄 제목'. mode = "" 이면 설정을 따른다."""
@@ -1196,7 +1200,7 @@ class Core(QObject):
         """지금 가림막을 프리셋에 담는 모양으로(창은 프로그램·제목, 영역은 위치, 모니터는 고유 이름).
         프리셋이 없는 창 대신 가린 창은, 고친 것이 없으면 담지 않는다: 원래 창이 닫힌 창으로 남아 있다."""
         def look(t):
-            return bool(t["enabled"]), bool(t.get("locked")), t.get("style") or None, t.get("in_use"), t.get("own_title") or None
+            return bool(t["enabled"]), bool(t.get("locked")), t.get("style") or None, t.get("in_use"), t.get("spot"), t.get("own_title") or None
         tg = []
         stood = {t["stand"]: look(t) for t in self._own_targets() if t.get("closed") and t.get("stand")}
         for t in self._own_targets():
@@ -1232,6 +1236,8 @@ class Core(QObject):
                            "locked": bool(t.get("locked"))})
             else:
                 continue
+            if t.get("spot") is not None:
+                tg[-1]["spot"] = bool(t["spot"])
             tg[-1].update(style=copy.deepcopy(t.get("style")) or None, enabled=bool(t["enabled"]) and not t.get("by_share"))
         return tg
 
@@ -3008,7 +3014,7 @@ class MainWindow(QWidget, OnScreen):
 
     def _set_least(self, screen):
         av = screen.availableGeometry()
-        self.setMinimumSize(min(px(430), int(av.width() * 0.9)), min(px(470), int(av.height() * 0.85)))
+        self.setMinimumSize(min(px(440), int(av.width() * 0.9)), min(px(470), int(av.height() * 0.85)))
 
     def rescaled(self):
         self._set_least(self.screen())
@@ -3079,7 +3085,7 @@ class MainWindow(QWidget, OnScreen):
         head = QHBoxLayout()
         head.addWidget(label("가림 효과", "h2"))
         head.addStretch(1)
-        head.addWidget(button("자세히", "link", on_click=self.open_effect))
+        head.addWidget(button("효과 설정", "link", on_click=self.open_effect))
         lay.addLayout(head)
         self.effect = EffectBar()
         self.effect.edited.connect(self.core.set_value)
@@ -3094,7 +3100,7 @@ class MainWindow(QWidget, OnScreen):
             b = self.peek_pills[key] = _pill(text, tip)
             b.clicked.connect(lambda v, k=key: self.core.set_option(k, v))
         self.peek = form_line("잠깐 보기", 0, *self.peek_pills.values(), stretch=True)
-        self.peek.layout().addWidget(button("자세히", "link", on_click=lambda: self.show_settings("peek")))
+        self.peek.layout().addWidget(button("보기 설정", "link", on_click=lambda: self.show_settings("peek")))
         lay.addWidget(self.peek)
         root.addWidget(card)
 

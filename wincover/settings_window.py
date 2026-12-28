@@ -23,7 +23,8 @@ from .gui import (BOSS_HELP, HOTKEY_LABELS, IDLE_MODES, LOCK_MODES, SCOPES, WITH
                   qt_to_hotkey, tell)
 from .iconpick import IconStrip
 from .theme import px
-from .widgets import NOTIFY_NOTE, TITLE_MODES, ProgramPickerDialog, SliderValue, friendly_name, title_choice
+from .widgets import (MUTE_HELP, MUTE_NOTE, NOTIFY_NOTE, TITLE_MODES, ProgramPickerDialog, SliderValue, friendly_name,
+                      sync_mute_row, title_choice)
 from .win import is_admin
 
 
@@ -68,8 +69,6 @@ class Chips(QWidget):
 
 # ------------------------------------------------------------------ 단축키 한 줄
 REMOTE_NOTE = "구글 원격 데스크톱, RustDesk, TeamViewer에서 가림이 안 보이면 켜세요."
-MUTE_NOTE = "가린 것이 있는 동안 PC 전체의 소리를 꺼요."
-MUTE_HELP = "‘방송·회의 중 자동 가리기’를 켜 두었으면, 방송·회의 중에는 소리를 끄지 않아요."
 HIDE_NOTE = "창가리기 프로그램 창이 캡처, 녹화, 화면 공유에 나오지 않게 해요."
 REVEAL_NOTE = "정해 둔 키를 누르고 있는 동안만 가린 내용이 보이고, 손을 떼면 다시 가려져요."
 
@@ -1007,13 +1006,12 @@ class SettingsWindow(QWidget, OnScreen):
         self.peek_note.setText(text)
         self.peek_note.setVisible(bool(text))
         for r in self.spot_rows:
-            r.setEnabled(cfg["spot_mouse"])
+            r.setEnabled(cfg["spot_mouse"] or any(t.get("spot") for t in core.targets()))
 
         self._sync_boss()
         self._sync_button()
 
-        self.r_mute.setEnabled(scope != "share")
-        self.r_mute.set_note("‘공유 화면만’ 가릴 때는 끄지 않아요." if scope == "share" else MUTE_NOTE)
+        sync_mute_row(self.r_mute, scope)
         seen = bool(getattr(core.engine, "remote_on", False)) and not cfg["remote_view"]       # 원격 접속을 알아채서 저절로 켜진 것
         set_checked(self.sw["remote_view"], cfg["remote_view"] or seen)
         self.sw["remote_view"].setEnabled(not seen)

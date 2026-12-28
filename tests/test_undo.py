@@ -47,7 +47,7 @@ class FakeEngine:
             self._set_up(self.rows[a[1]], a[2])
         elif a[0] == "in_use":
             self.rows[a[1]]["in_use"] = a[2]
-        elif a[0] in ("lock", "own_title"):
+        elif a[0] in ("lock", "own_title", "spot"):
             self.rows[a[1]][{"lock": "locked"}.get(a[0], a[0])] = a[2]
         elif a[0] == "rename":
             self.rows[a[1]].update(label=a[2], named=True)
@@ -108,7 +108,7 @@ class FakeEngine:
         self.rows[i] = dict(how, id=i, uid=r.get("uid") or next(UIDS), kind="window" if win else "panel", capture_ok=True, adjust=False,
                             label=how["label"] or first or "이름 없음", first=first,
                             rect=tuple(r["rect"]) if r.get("rect") else None, special=None, full_monitor=mon, named=r.get("named"),
-                            in_use=r.get("in_use"), monitor_id=r.get("monitor_id", ""), monitor_dev=r.get("monitor_dev"))
+                            in_use=r.get("in_use"), spot=r.get("spot"), monitor_id=r.get("monitor_id", ""), monitor_dev=r.get("monitor_dev"))
         return i
 
     def snapshot_ex(self):
@@ -237,7 +237,7 @@ class UndoTest(unittest.TestCase):
         self.assertEqual([(i, r["rect"]) for i, r in self.eng.rows.items()], [(-1, (10, 20, 300, 200))])
 
     def test_shown_while_in_use_for_one_window(self):
-        """창마다 따로 정한 '사용 중에는 보기'. 설정과 같아지면 다시 설정을 따른다."""
+        """창마다 따로 정한 '사용 중에는 보기'. 설정을 먼저 바꾸든 나중에 바꾸든 따로 정한 것이 먼저다."""
         c, on = self.core, lambda: self.core.in_use(self.core.target(7))
         self.eng.rows = {7: window(7, "메모장", in_use=None)}
         self.assertFalse(on())
@@ -247,10 +247,44 @@ class UndoTest(unittest.TestCase):
         self.assertTrue(on())
         c.set_in_use(7, False)
         self.assertFalse(on())
-        c.set_in_use(7, True)
-        self.assertIsNone(self.eng.rows[7]["in_use"])
-        c.cfg["reveal_when_active"] = False
-        self.assertFalse(on())
+        for own in (True, False):
+            for first in (True, False):                     # 고를 때 설정과 같았든 달랐든
+                c.cfg["reveal_when_active"] = first
+                c.set_in_use(7, own)
+                for now in (not first, first):
+                    c.cfg["reveal_when_active"] = now
+                    self.assertEqual(on(), own)
+        c.set_in_use(7, None)                               # 다시 설정을 따른다
+        for now in (True, False):
+            c.cfg["reveal_when_active"] = now
+            self.assertEqual(on(), now)
+
+    def test_own_choice_beats_both_settings(self):
+        """엔진: 따로 끈 창은 '사용 중'·'입력 중' 설정이 켜져 있어도 열리지 않고, 따로 켠 창은 꺼져 있어도 열린다."""
+        import types
+        e = types.SimpleNamespace(idle=False, revealing=False, cfg={}, _typed_t=eng.time.monotonic())
+        o = types.SimpleNamespace(special=None, kind="window", parent=None, target=7, in_use=None)
+        with mock.patch.object(eng.user32, "GetForegroundWindow", lambda: 7), mock.patch.object(eng.user32, "GetAncestor", lambda *_: 7):
+            for use in (False, True):
+                for typing in (False, True):
+                    e.cfg = {"reveal_when_active": use, "reveal_typing": typing, "reveal_typing_sec": 60}
+                    for own, want in ((None, use or typing), (True, True), (False, False)):
+                        o.in_use = own
+                        self.assertEqual(eng.Engine._revealed(e, o), want, (use, typing, own))
+
+    def test_own_mouse_spot(self):
+        """마우스 주변만 보기: 따로 정한 것이 설정보다 먼저고, 저장 파일과 프리셋에도 남는다."""
+        import types
+        e = types.SimpleNamespace(idle=False, cfg={}, _only_shared=lambda _o: False)
+        for own, use, want in ((None, True, True), (None, False, False), (True, False, True), (True, True, True), (False, True, False), (False, False, False)):
+            e.cfg["spot_mouse"] = use
+            self.assertEqual(eng.Engine._spot_on(e, types.SimpleNamespace(special=None, spot=own)), want, (own, use))
+        self.eng.rows = {-1: panel(-1, "영역 1", (10, 20, 300, 200))}
+        for own in (True, False, None):
+            self.core.set_spot(-1, own)
+            self.assertIs(self.core.snapshot_preset()["targets"][0].get("spot"), own)
+            self.assertIs(config._row_ok({"spot": own}).get("spot"), own)
+        self.assertNotIn("spot", config._row_ok({"spot": 1}))
 
     def test_window_dialog(self):
         """대상의 설정 창: 바로 보이고, 취소하면 그대로, 확인하면 한 번에 되돌릴 수 있다."""
@@ -262,8 +296,12 @@ class UndoTest(unittest.TestCase):
         for ok in (False, True):
             self.eng.rows = {7: dict(before)}
             d = StyleDialog(self.core, 7)
-            self.assertEqual(sorted(d.rows), ["in_use", "locked"])
-            d.rows["in_use"].switch.click()
+            self.assertEqual(sorted(d.rows), ["in_use", "locked", "spot"])
+            for cb, _setting in d.choices.values():
+                self.assertEqual((cb.currentIndex(), cb.itemText(0)), (0, "설정대로 (꺼짐)"))
+                cb.setCurrentIndex(1)
+                cb.activated.emit(1)
+            self.assertIs(self.eng.rows[7]["spot"], True)
             d.rows["locked"].switch.click()
             d.name.setText("비밀")
             d.sw_own.click()
@@ -274,7 +312,7 @@ class UndoTest(unittest.TestCase):
             if ok:
                 self.assertEqual(self.eng.rows[7]["label"], "비밀")
                 self.assertTrue(self.core.undo())
-            self.assertEqual(self.eng.rows[7], dict(before, enabled=False))
+            self.assertEqual(self.eng.rows[7], dict(before, enabled=False, spot=None))
             self.assertFalse(self.core.can_undo())
 
     def test_region_dialog(self):
@@ -284,7 +322,7 @@ class UndoTest(unittest.TestCase):
             self.eng.rows = {-1: panel(-1, "영역 1", (10, 20, 300, 200))}
             d = StyleDialog(self.core, -1)
             self.assertEqual([b.value() for b in d.pos + d.size], [10, 20, 300, 200])
-            self.assertEqual(sorted(d.rows), ["locked"])
+            self.assertEqual(sorted(d.rows), ["locked", "spot"])
             d.size[0].setValue(1200)
             d.pos[1].setValue(-50)
             self.assertEqual(list(self.eng.posts[-1]), ["rect", -1, [10, -50, 1200, 200]])

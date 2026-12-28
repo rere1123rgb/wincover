@@ -37,6 +37,8 @@ FITS = (("cover", "꽉 채우기"), ("contain", "전체 보이기"), ("stretch",
 STYLE_DEFAULT_EMPTY = ("decoy_exe", "decoy_title", "decoy_image", "decoy_name", "text_font")   # 설정에 없으면 ''(안 고름)
 CLICK_NOTE = "켜짐: 가려진 채로 평소처럼 클릭할 수 있어요.\n꺼짐: 가린 곳은 클릭되지 않아요."
 NOTIFY_NOTE = "Windows 알림은 뜨지 않고 알림 센터에만 쌓여요. 다른 알림이 뜨는 화면 오른쪽 아래도 가려요."
+MUTE_NOTE = "가린 것이 있는 동안 PC 전체의 소리를 꺼요."
+MUTE_HELP = "‘방송·회의 중 자동 가리기’를 켜 두었으면, 방송·회의 중에는 소리를 끄지 않아요."
 IMG_FILTER = "이미지 (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;모든 파일 (*.*)"
 
 
@@ -1361,6 +1363,16 @@ class RegionDialog(QDialog):
 
 
 # ------------------------------------------------------------------ 대상 하나의 설정 창 / 기본 효과 창
+OWN = (None, True, False)           # 설정대로·켜기·끄기 칸의 차례
+IN_USE_NOTE = "이 창을 쓰는 동안 보여요.\n끄면 입력 중에도 가려 둬요."
+
+
+def sync_mute_row(row, scope):
+    """‘공유 화면만’ 가릴 때는 소리를 끄지 않으므로 흐리게."""
+    row.setEnabled(scope != "share")
+    row.set_note("‘공유 화면만’ 가릴 때는 끄지 않아요." if scope == "share" else MUTE_NOTE)
+
+
 class StyleDialog(QDialog):
     """바꾸는 동안 바로 미리 보이고, [확인]을 눌러야 확정된다. tid=None 이면 모든 대상에 쓰는 기본 효과."""
 
@@ -1384,7 +1396,7 @@ class StyleDialog(QDialog):
         self.editor.bar.recent.removed.connect(core.forget_image)
         body = Box()
         self.name = self.sw_own = self.size = self.pos = self._sent = self.title_cb = None
-        self.rows = {}                                      # {키: 스위치 줄}
+        self.rows = {}                                      # {키: 줄}
         if tid is not None:
             if not t.get("special"):
                 self.name = QLineEdit(self._c_name)
@@ -1405,11 +1417,15 @@ class StyleDialog(QDialog):
                 sw = Switch(small=True)
                 sw.toggled.connect(lambda on, f=put: f(self.tid, on))
                 self.rows[key] = body.add(Row(title, sw, note=note))
+            self.choices = {}                               # {키: (고르는 칸, 따르는 설정)}
             if t.get("kind") == "window":
+                self._own_choice(body, "in_use", "reveal_when_active", "사용 중에는 보기", IN_USE_NOTE, core.set_in_use)
                 self.title_cb, self.title_ed = title_choice([("", "")] + list(TITLE_MODES))
                 self.title_cb.activated.connect(self._title_edited)
                 self.title_ed.textEdited.connect(self._title_edited)
                 body.add(Row("작업 표시줄 제목", self.title_ed, self.title_cb))
+            if not t.get("special"):
+                self._own_choice(body, "spot", "spot_mouse", "마우스 주변만 보기", "", core.set_spot)
             self.sw_own = Switch(small=True)
             self.sw_own.setChecked(bool(self._ov))
             self.sw_own.toggled.connect(self._own_toggled)
@@ -1420,6 +1436,13 @@ class StyleDialog(QDialog):
         el.setContentsMargins(px(16), px(12), px(16), px(12))
         el.addWidget(self.editor)
         body.add(self.ed_box)
+        self.general = {}                                   # {설정 키: 스위치 줄}. 기본 효과에만
+        if tid is None:
+            for key, title, more in (("cover_titlebar", "제목 표시줄도 가리기", {}),
+                                     ("cover_mute", "가릴 때 소리도 끄기", {"note": MUTE_NOTE, "help": MUTE_HELP})):
+                sw = Switch(small=True)
+                sw.toggled.connect(lambda on, k=key: self._option_edited(k, on))
+                self.general[key] = body.add(Row(title, sw, **more))
         host = QWidget()
         hl = QVBoxLayout(host)
         hl.setContentsMargins(0, 0, 0, 0)
@@ -1448,10 +1471,16 @@ class StyleDialog(QDialog):
         """(키, 이름, 설명, 바꾸는 함수)"""
         if t.get("special") or t.get("full_monitor"):
             return ()
-        lock = ("locked", "가려도 클릭 가능", CLICK_NOTE, self.core.set_lock)
-        if self._is_region(t):
-            return (lock,)
-        return lock, ("in_use", "사용 중에는 보기", "이 창을 쓰는 동안 보이고, 다른 창으로 옮겨 가면 다시 가려요.", self.core.set_in_use)
+        return (("locked", "가려도 클릭 가능", CLICK_NOTE, self.core.set_lock),)
+
+    def _own_choice(self, body, key, setting, title, note, put):
+        """설정을 따르거나 이 항목만 켜고 끄는 줄."""
+        cb = QComboBox()
+        cb.addItems(["", "켜기", "끄기"])
+        cb.setAccessibleName(title)
+        cb.activated.connect(lambda i: put(self.tid, OWN[i]))
+        self.choices[key] = cb, setting
+        self.rows[key] = body.add(Row(title, cb, note=note))
 
     @staticmethod
     def _is_region(t):
@@ -1480,7 +1509,7 @@ class StyleDialog(QDialog):
         """여기서 바꾼 것들의 바꾸기 전 값(이름은 [확인]을 눌러야 바뀐다)."""
         now = self.core.target(self.tid) or self._row
         same = lambda a, b: a == b or a in (None, {}) and b in (None, {})        # noqa: E731
-        out = {k: self._row.get(k) for k in ("style", "locked", "in_use", "own_title") if not same(now.get(k), self._row.get(k))}
+        out = {k: self._row.get(k) for k in ("style", "locked", "in_use", "spot", "own_title") if not same(now.get(k), self._row.get(k))}
         was = list(self._row.get("rect") or ())
         if self.size and (list(now["rect"]) != was or self._sent not in (None, was)):       # 방금 보낸 것은 아직 안 바뀌었을 수 있다
             out["rect"] = self._row["rect"]
@@ -1505,6 +1534,9 @@ class StyleDialog(QDialog):
         if not self._force:
             if self.tid is None:
                 back = {k: old for k, (old, new) in self._was.items() if self.core.cfg.get(k) == new}   # 그 사이 다른 곳에서 바꾼 것은 그대로
+                for k in self.general:
+                    if k in back:
+                        self.core.set_option(k, back.pop(k))
                 if back:
                     self.core.set_values(dict(back, mode_strength=self._strengths))
             elif self._before():
@@ -1547,6 +1579,9 @@ class StyleDialog(QDialog):
         self.editor.bar.set_recent(cfg["recent_images"])
         if self.tid is None:
             self.editor.set_values(vals)
+            for key, r in self.general.items():
+                set_checked(r.switch, cfg[key])
+            sync_mute_row(self.general["cover_mute"], self.core.scope())
             return
         t = self.core.target(self.tid, self._row.get("uid"))
         if t is None:
@@ -1555,8 +1590,9 @@ class StyleDialog(QDialog):
             return
         self.tid = t["id"]              # 창이 닫히거나 다시 열리면 바뀐다
         for key, r in self.rows.items():
-            set_checked(r.switch, self.core.in_use(t) if key == "in_use" else t.get(key))
-            if t["kind"] == "window":       # '공유 화면만'이면 나에게는 늘 그대로라 고를 것이 없다
+            if r.switch is not None:
+                set_checked(r.switch, t.get(key))
+            if t["kind"] == "window" or key == "spot":      # '공유 화면만'이면 나에게는 늘 그대로라 고를 것이 없다
                 r.setVisible(self.core.scope() != "share")
         if self.size:
             for b, v in zip(self.pos + self.size, t["rect"]):
@@ -1566,6 +1602,11 @@ class StyleDialog(QDialog):
                     set_quietly(b, b.setValue, v)
                     if whole:
                         b.selectAll()
+        for key, (cb, setting) in self.choices.items():
+            cb.setItemText(0, "설정대로 (%s)" % ("켜짐" if cfg[setting] else "꺼짐"))
+            i = OWN.index(t.get(key))
+            if i != cb.currentIndex():
+                set_quietly(cb, cb.setCurrentIndex, i)
         if self.title_cb is not None:
             now = t.get("own_title") or {"mode": "", "text": self.title_ed.text()}
             self.title_cb.setItemText(0, "설정대로 (%s)" % dict(TITLE_MODES)[cfg["title_mask"]])
@@ -1588,6 +1629,11 @@ class StyleDialog(QDialog):
             self._ov = {}
         self.core.set_target_style(self.tid, self._working_style())     # 미리보기
         self._sync()
+
+    def _option_edited(self, key, on):
+        was = self._was[key][0] if key in self._was else self.core.cfg[key]
+        self._was[key] = (was, on)
+        self.core.set_option(key, on)
 
     def _edited(self, key, value):
         if key == "keep_images":
