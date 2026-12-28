@@ -218,6 +218,7 @@ DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAK, DWMWA_CLOAKED = 13, 14
 DWMWA_CAPTION_BUTTON_BOUNDS = 5
 WM_TIMER, WM_APP, WM_HOTKEY = 0x113, 0x8000, 0x312
+LIST_HK = 100                # 목록마다의 단축키 번호 = 이것 + 목록 번호
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 EVENT_SYSTEM_FOREGROUND = 0x3
 EVENT_SYSTEM_MINIMIZEEND = 0x17
@@ -1487,6 +1488,7 @@ class Overlay:
         self.orig_title = None    # 제목 바꾸기 전 원래 제목
         self.click = None         # 창 가림막의 클릭 통과(None = 설정의 기본값을 따름)
         self.blank = False        # '창 숨기기': 대상 창이 투명하니 가림막도 아무것도 그리지 않는다
+        self.leave_t = 0.0        # 숨기면서 포커스를 넘긴 뒤 제대로 넘어갔는지 볼 때까지
         self.veil_bad = False     # 숨길 수 없는 창(흐림으로 가린다)
         self.in_use = None        # 쓰는 동안에는 보이기(None = 설정의 '사용 중에는 보기'를 따름)
         self.spot = None          # 마우스 주변만 보기(None = 설정을 따름)
@@ -1639,6 +1641,10 @@ class Engine:
         self.hotkey_ok = None
         self.panic_hotkey_ok = None
         self.vanish_hotkey_ok = None
+        self.next_list_hotkey_ok = None
+        self.list_hotkeys = {}      # 목록마다의 단축키를 등록했는가 {목록 번호: 참/거짓}
+        self.list_id = cfg.get("list_now", 1)       # 지금 이 엔진에 있는 목록
+        self._switching = False     # 목록을 바꾸는 중(반만 바뀐 것을 저장하지 않게)
         self.window_hotkey_ok = None
         self._dismissed = set()
         self._previews = {}         # 미리보기와 애니메이션을 바꿔 둔 창 -> 무엇을 바꿨는가(_set_preview)
@@ -1796,9 +1802,9 @@ class Engine:
     def covers_state(self):
         """다시 켰을 때 이어서 가릴 것: {panels: 영역, windows: 창, monitors: 모니터 전체}. at = 목록에서의 차례.
         지난번 것을 아직 다 되살리지 못했으면 None(반만 된 목록을 저장하지 않게)."""
-        if not self._ready:
+        if not self._ready or self._switching:
             return None
-        out = {"panels": [], "windows": [], "monitors": []}
+        out = {"list": self.list_id, "panels": [], "windows": [], "monitors": []}
         with self.lock:
             own = [o for o in self._in_order() if not o.special and o.parent is None]
         was, uids = self._was(), sorted(o.uid for o in own)
@@ -1956,7 +1962,7 @@ class Engine:
         for hk, _n in list(self._pid_hooks.values()):
             user32.UnhookWinEvent(hk)
         self._pid_hooks.clear()
-        for hid in (1, 2, 3, 4, 5):
+        for hid in (1, 2, 3, 4, 5, 6, *(LIST_HK + i for i in self.list_hotkeys)):
             user32.UnregisterHotKey(self.msgwnd, hid)
         self._highlight(None)
         self._end_select(False, notify=False)
@@ -2052,9 +2058,9 @@ class Engine:
 
     # ------------------------------------------------- 단축키
     def _register_hotkey(self):
-        """1 = 전체 켜기/끄기, 2 = 급할 때 모니터 전체 가리기, 3 = 현재 창 가리기, 5 = 급할 때 창 숨기기. 결과는 ..._ok."""
+        """1 = 전체 켜기/끄기, 2 = 급할 때 모니터 전체 가리기, 3 = 현재 창 가리기, 5 = 급할 때 창 숨기기, 6 = 다음 목록, LIST_HK 부터 = 목록마다. 결과는 ..._ok."""
         for hid, key, attr in ((1, "hotkey", "hotkey_ok"), (2, "panic_hotkey", "panic_hotkey_ok"),
-                               (3, "window_hotkey", "window_hotkey_ok"), (5, "vanish_hotkey", "vanish_hotkey_ok")):
+                               (3, "window_hotkey", "window_hotkey_ok"), (5, "vanish_hotkey", "vanish_hotkey_ok"), (6, "next_list_hotkey", "next_list_hotkey_ok")):
             user32.UnregisterHotKey(self.msgwnd, hid)
             text = self.cfg.get(key, "")
             spec = parse_hotkey(text)
@@ -2065,6 +2071,31 @@ class Engine:
             setattr(self, attr, ok)
             if not ok:
                 log(f"RegisterHotKey({key}) failed {ctypes.get_last_error()}")
+        for i in self.list_hotkeys:
+            user32.UnregisterHotKey(self.msgwnd, LIST_HK + i)
+        self.list_hotkeys = {}
+        for p in self.cfg.get("lists", ()):
+            spec = parse_hotkey(p.get("hotkey", ""))
+            if spec:
+                self.list_hotkeys[p["id"]] = bool(user32.RegisterHotKey(self.msgwnd, LIST_HK + p["id"], spec[0] | MOD_NOREPEAT, spec[1]))
+
+    # ---- 목록 바꾸기
+    def _switch(self, rows, to):
+        """목록을 rows 로 바꾼다(to = 그 목록의 번호). 새로 가릴 것을 먼저 가린 뒤에 나머지를 푼다. 쓰던 목록의 마지막 모습은 알림(list)으로 돌려준다."""
+        old = self.covers_state()
+        if old is None:                 # 지난번 것을 아직 다 되살리지 못했다
+            self._fire("list", (None, to))
+            return
+        self._switching = True
+        try:
+            self._dismissed, self._was_hid = set(), set()
+            self._swap(rows)
+            self.list_id = to
+            self._scan_auto_apps()
+            self.sync_all()
+        finally:
+            self._switching = False
+        self._fire("list", (old, to))
 
     def _set_all(self, on):
         """모두 끄기 / 켜기. 다시 켤 때는 끄기 직전에 켜져 있던 것만 켠다(일부러 꺼 둔 것은 꺼진 채로)."""
@@ -3380,6 +3411,12 @@ class Engine:
                 return
             if front and self.take_focus:
                 self._focus_next(t)
+                o.leave_t = time.monotonic() + 1.0
+        elif o.leave_t:                         # Windows 가 포커스 넘기기를 막았으면 잠깐 더 해 본다
+            if alpha == 0 and time.monotonic() < o.leave_t and user32.GetForegroundWindow() == t:
+                self._focus_next(t)
+            else:
+                o.leave_t = 0.0
         self._set_blank(o, True)
         (veil.off_bar if self._st(o).get("hide_bar") is not False else veil.on_bar)(t)
 
@@ -4572,7 +4609,9 @@ class Engine:
                         self._sync_curtains()       # 잠긴 사이 모니터가 달라졌을 수 있다
                     return 0
                 if msg == WM_HOTKEY:
-                    if wp == 5:
+                    if wp == 6 or wp > LIST_HK:
+                        self._fire("list_hotkey", None if wp == 6 else wp - LIST_HK)
+                    elif wp == 5:
                         self._set_vanish(not self.vanished)
                     elif wp == 2:
                         self._set_panic(not self.panic)
@@ -4905,6 +4944,11 @@ class Engine:
                 elif op == "watch":
                     self._stage("remote", self._scan_remote)
                     self._stage("share", self._scan_share_apps)
+                elif op == "list":          # 다른 목록으로
+                    self._switch(*cmd[1:])
+                    changed = True
+                elif op == "list_is":       # 지금 있는 것이 이 번호의 목록이다(초기화, 되돌리기)
+                    self.list_id = cmd[1]
                 elif op == "vanish":
                     self._set_vanish(not self.vanished, trying=True)
                 elif op == "hide":          # 창 하나를 바로 숨기거나 다시 보인다

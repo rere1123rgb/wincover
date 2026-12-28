@@ -446,6 +446,12 @@ class Box(QFrame):
         self.lay.addWidget(row)
         return row
 
+    def take(self, row):
+        """줄을 뺀다."""
+        self.lay.removeWidget(row)
+        row.hide()
+        row.deleteLater()
+
     def flash(self):
         """바로 가기로 왔을 때 여기라고 알려 준다: 둘레가 두 번 빛난다."""
         if self._glow is None:

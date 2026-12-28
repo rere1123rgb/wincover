@@ -82,6 +82,9 @@ DEFAULTS = {
     "boss_click": False,        # 보스 키 화면을 클릭하면 아래 창이 눌린다
     "boss_button": True,        # 보스 키 화면에 [가림 풀기] 버튼이 나온다. 끄면 단축키로만 닫는다
     "region_size": [1200, 600],  # 크기를 입력해서 추가할 때 마지막으로 쓴 가로·세로
+    "lists": [{"id": 1, "name": "기본", "hotkey": ""}],     # 목록 탭들. 지금 쓰는 것의 내용은 panels·windows·monitors 에, 나머지의 것은 여기에
+    "list_now": 1,              # 지금 쓰는 목록
+    "next_list_hotkey": "",     # 다음 목록으로(기본 없음)
     "window_hotkey": "",        # 지금 쓰는(맨 앞) 창을 가리는 단축키(기본 없음)
     "decoy_exe": "",            # 위장 화면으로 보여 줄 다른 프로그램(실행 파일 이름)
     "decoy_title": "",          # 그 프로그램의 창 중 제목에 이 글이 든 창
@@ -152,10 +155,11 @@ STYLE_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "im
               "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline",
               "text_align",
               "decoy_exe", "dim", "two_tone", "decoy_title", "decoy_image", "decoy_name", "hide_bar")
-LOCAL_KEYS = ("first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors", "recent_images",
+LOCAL_KEYS = ("lists", "list_now", "first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors", "recent_images",
               "boss_monitors", "preset_set", "own_name", "own_name_text", "own_icon", "own_icon_file",
               "ui_scale", "salt")   # 이 PC에서만 뜻이 있는 값
 PANELS_MAX = 100
+LISTS_MAX, LIST_NAME_MAX = 30, 40
 REGION_MIN, REGION_MAX = 24, 20000      # 영역 한 변의 길이(픽셀)
 IMPORT_MAX = 8 * 1024 * 1024
 
@@ -291,13 +295,58 @@ def _window_ok(p):
 _ROWS = {"panels": _panel_ok, "windows": _window_ok, "monitors": _monitor_ok}
 
 
+def _targets_ok(rows):
+    return [dict(t, style=_style_ok(t.get("style")), **{"own_title": _title_ok(t["own_title"])} if "own_title" in t else {})
+            for t in rows if isinstance(t, dict)]
+
+
+def _lists_ok(v):
+    """목록 탭들. targets = 예전 프리셋에서 옮긴 것(창을 제목으로 찾는다. 처음 쓸 때 보통 모양이 된다)."""
+    out = {}
+    for p in v[:LISTS_MAX]:
+        i = _num(p.get("id")) if isinstance(p, dict) else None
+        if not i or i < 1 or i in out:
+            continue
+        hk = p.get("hotkey")
+        out[i] = {"id": i, "name": str(p.get("name") or "").strip()[:LIST_NAME_MAX] or "목록 %d" % i, "hotkey": hk if isinstance(hk, str) else ""}
+        for k, ok in _ROWS.items():
+            if isinstance(p.get(k), list):
+                out[i][k] = [r for r in map(ok, p[k][:PANELS_MAX]) if r]
+        if isinstance(p.get("targets"), list):
+            out[i]["targets"] = _targets_ok(p["targets"])
+    return list(out.values())
+
+
+def split_lists(presets):
+    """프리셋에 담긴 가릴 대상을 떼어 낸다: [{"name": 프리셋 이름, "targets": [...]}]. 프리셋에는 설정만 담는다."""
+    out = []
+    for name, p in list(presets.items()):
+        rows, panels = p.pop("targets", None), p.pop("panels", None)
+        rows = rows if rows is not None else [dict(x, kind="panel", enabled=True) for x in panels or ()]
+        if rows:
+            out.append({"name": name[:LIST_NAME_MAX], "targets": rows})
+            if not p:
+                del presets[name]
+    return out
+
+
+def with_lists(lists, more):
+    """lists 뒤에 more 를 새 번호로 붙인 것. 이름이 같으면 번호를 붙인다."""
+    out = list(lists)
+    for p in more:
+        names, name, n = {x["name"] for x in out}, p["name"], 2
+        while name in names:
+            name, n = "%s (%d)" % (p["name"], n), n + 1
+        out.append(dict({"hotkey": ""}, **p, id=max((x["id"] for x in out), default=0) + 1) | {"name": name})
+    return out[:LISTS_MAX]
+
+
 def _preset_ok(p):
     """프리셋에서 종류가 맞지 않는 값만 뺀다(하나가 잘못돼도 목록을 그리다 멈추지 않게)."""
     out = {k: v for k, v in p.items() if k not in DEFAULTS and k != "targets"}
     out.update(fit_all(p, [k for k in DEFAULTS if k != "presets"]))
     if isinstance(p.get("targets"), list):
-        out["targets"] = [dict(t, style=_style_ok(t.get("style")), **{"own_title": _title_ok(t["own_title"])} if "own_title" in t else {})
-                          for t in p["targets"] if isinstance(t, dict)]
+        out["targets"] = _targets_ok(p["targets"])
     return out
 
 
@@ -325,6 +374,8 @@ def fit(key, v):
         return [str(k).strip() for k in v if str(k).strip()]
     if key in _ROWS:
         return [p for p in map(_ROWS[key], v[:PANELS_MAX]) if p]
+    if key == "lists":
+        return _lists_ok(v) or _BAD
     if key == "presets":            # {이름: {키: 값}} 만
         return {str(n): _preset_ok(p) for n, p in v.items() if isinstance(p, dict)}
     if key == "boss_style":
@@ -402,6 +453,9 @@ def load():
         if "preset_set" not in raw:
             cfg["presets"] = {**{n: p for n, p in copy.deepcopy(START_PRESETS).items() if n not in cfg["presets"]}, **cfg["presets"]}
         _renew(cfg)
+        cfg["lists"] = with_lists(cfg["lists"], split_lists(cfg["presets"]))
+        if cfg["list_now"] not in {x["id"] for x in cfg["lists"]}:
+            cfg["list_now"] = cfg["lists"][0]["id"]
     return cfg
 
 

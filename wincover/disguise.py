@@ -113,11 +113,11 @@ def counted(covered, hid):
     return ", ".join(["%d개 가리는 중" % covered] * bool(covered) + ["%d개 숨기는 중" % hid] * bool(hid))
 
 
-def tooltip(covered, hid, on, more=""):
-    """트레이 도움말(가리는 것과 숨기는 것의 수). 이름을 감추면 수만 붙인다."""
+def tooltip(covered, hid, on, more="", where=""):
+    """where = 지금 목록의 이름. 트레이 도움말(가리는 것과 숨기는 것의 수). 이름을 감추면 수만 붙인다."""
     n = covered + hid
     if not hidden():
-        return "%s - %s%s" % (APP_NAME, counted(covered, hid) or ("켜짐" if on else "꺼짐"), more)
+        return "%s - %s%s%s" % (APP_NAME, where and "[%s] " % where, counted(covered, hid) or ("켜짐" if on else "꺼짐"), more)
     return " · ".join(x for x in (name(), str(n) if n else "") if x)
 
 

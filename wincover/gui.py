@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog
                                QMessageBox, QProgressBar, QScrollArea, QSizePolicy, QStyle, QSystemTrayIcon,
                                QToolButton, QVBoxLayout, QWidget)
 
-from . import APP_NAME, config, decoys, disguise, engine as eng, installer, labfx, meeting, ownicons, recall, shell, theme
+from . import APP_NAME, config, decoys, disguise, engine as eng, installer, labfx, lists, meeting, ownicons, recall, shell, theme
 from . import version as _version
 from .controls import (ClearEdit, ElidedLabel, FitScroll, HelpDot, OnScreen, Switch, ToastBar, broken, button, icon_button, label,
                        plain_tip, repolish, run, screen_at_cursor, set_checked, set_quietly, show_if)
@@ -42,11 +42,11 @@ from .widgets import (CLICK_NOTE, FITS, MODES, STYLE_KEYS, EffectBar, EffectTile
 ONLY_FOR = {"strength": ("blur", "mosaic", "near"), "gray": ("blur", "mosaic", "near"), "dim": ("blur", "mosaic", "near"),
             "two_tone": ("blur", "mosaic", "near"), "color": ("solid",), "image": ("image",), "image_fit": ("image",),
             "hide_bar": ("hide",), "decoy_exe": ("decoy",), "decoy_title": ("decoy",), "decoy_image": ("decoy",), "decoy_name": ("decoy",)}
-HOTKEY_KEYS = ("hotkey", "window_hotkey", "vanish_hotkey", "panic_hotkey", "reveal_key")
+HOTKEY_KEYS = ("hotkey", "window_hotkey", "vanish_hotkey", "panic_hotkey", "reveal_key", "next_list_hotkey")
 HOTKEY_COMMON = {"Ctrl+" + c for c in "ACFNOPSTVWXYZ"} | {"Alt+F4"}   # 전역 단축키로 잡으면 PC 전체에서 못 쓰게 된다
 HOTKEY_LABELS = {"hotkey": "가리기 켜기/끄기", "window_hotkey": "현재 창 가리기",
                  "vanish_hotkey": "보스 키: 창 숨기기", "panic_hotkey": "보스 키: 화면 가리기",
-                 "reveal_key": "키를 누르는 동안 보기"}
+                 "reveal_key": "키를 누르는 동안 보기", "next_list_hotkey": "다음 목록으로"}
 BOSS_HELP = ("급할 때 단축키 한 번으로 목록에 있는 창을 숨기거나, 모니터 화면을 Windows 업데이트 화면이나 업무 화면으로 바꿔요.\n"
              "단축키를 다시 누르면 원래대로 돌아와요.")
 IDLE_MODES = {"solid": "가리는 중인 곳을 단색으로", "all": "설정해 둔 가리기 모두 켜기"}
@@ -195,7 +195,8 @@ def preset_lines(raw):
     return out + [("가릴 대상", ", ".join(preset_targets(raw)) or "바꾸지 않아요")]
 
 
-HOTKEY_ATTR = {"hotkey": "hotkey_ok", "window_hotkey": "window_hotkey_ok", "panic_hotkey": "panic_hotkey_ok", "vanish_hotkey": "vanish_hotkey_ok",
+LIST_ROWS = ("panel", "panels"), ("window", "windows"), ("monitor", "monitors")       # (목록 한 줄의 종류, 설정 파일에서의 이름)
+HOTKEY_ATTR = {"hotkey": "hotkey_ok", "window_hotkey": "window_hotkey_ok", "panic_hotkey": "panic_hotkey_ok", "vanish_hotkey": "vanish_hotkey_ok", "next_list_hotkey": "next_list_hotkey_ok",
                "reveal_key": "reveal_key_ok"}   # 엔진이 폴링하므로 등록 실패가 없다(None)
 HINT_PICK = "가릴 창을 클릭하세요 (취소: Esc)"
 HINT_REGION = "가릴 영역을 끌어서 지정하세요 (취소: Esc)"
@@ -273,6 +274,7 @@ class Core(QObject):
     popup_update = Signal(object)       # 켤 때 알림 창을 띄우라는 신호
     dl_progress = Signal(int, int)
     update_error = Signal(str)          # 받기·설치 실패(빈 글이면 취소)
+    lists_changed = Signal()            # 목록 탭의 수·이름·차례·단축키나 지금 쓰는 목록이 바뀌었다
     vanished = Signal(object, bool)     # 보스 키로 창을 숨겼다(None = 숨길 창이 없다), 설정에서 해 본 것인가
     region_active = Signal(bool)        # 화면에서 영역을 고르는 중(우리 창은 비켜 준다)
     presets_changed = Signal()
@@ -313,6 +315,7 @@ class Core(QObject):
         self.instance_release = None     # 관리자로 다시 시작할 때: 하나만 실행 잠금을 놓는 함수
         self.instance_restore = None
         self._covers = None              # 마지막으로 본 가릴 대상 목록(저장할 것이 있는지 견주려고)
+        self._list_goal = self._list_next = self._list_drop = None     # 바꾸는 중인 목록, 그 다음에 바꿀 목록, 바꾼 뒤에 지울 목록
         self._hk_saved = {}              # 입력 중에 잠깐 비워 둔 단축키의 원래 값 {cfg 키: 값}
         self._pick_last = None
         self.undo_stack = []             # 되돌릴 수 있는 일(최대 UNDO_MAX개)
@@ -426,6 +429,13 @@ class Core(QObject):
         elif name == "unlocked":
             self.notify.emit("모니터 가림을 풀었어요")
             self.changed.emit()
+        elif name == "list":
+            self._list_switched(*data)
+        elif name == "list_hotkey":
+            ids = [p["id"] for p in self.cfg["lists"]]
+            to = ids[(ids.index(self.list_shown()) + 1) % len(ids)] if data is None else data
+            if to in ids and self.switch_list(to):
+                self.notify.emit("‘%s’ 목록으로 바꿨어요" % self.list_name(to))
         elif name == "vanish":
             self.vanished.emit(*data)
             self.changed.emit()
@@ -564,8 +574,7 @@ class Core(QObject):
 
     def bring_back(self):
         """켤 때: 지난번 목록을 그 차례대로 되살린다. 그사이 닫힌 창은 닫힌 채로 남는다."""
-        rows = [dict(r, kind=k) for k, key in (("panel", "panels"), ("window", "windows"), ("monitor", "monitors"))
-                for r in self.cfg[key]]
+        rows = [dict(r, kind=k) for k, key in LIST_ROWS for r in self.cfg[key]]
         for r in sorted(rows, key=lambda r: r.get("at", 0)):
             self.engine.post("restore", copy.deepcopy(r))
         self.engine.post("ready")
@@ -592,6 +601,8 @@ class Core(QObject):
                 self.cfg["presets"] = self._with_presets({e["name"]: e["old"]})
             self._flush()
             self.presets_changed.emit()
+        elif e["type"] == "list_del":
+            self._list_back(e)
         elif e["type"] == "preset_add":
             self.cfg["presets"] = {n: p for n, p in self.cfg["presets"].items() if e["data"].get(n) != p}
             self._flush()
@@ -621,10 +632,12 @@ class Core(QObject):
         eng.INCLUDE_OWN = bool(self.cfg["pick_own_windows"])
         for op in ("restyle", "redraw", "hotkey"):
             self.engine.post(op)
+        self.engine.post("list_is", self.cfg["list_now"])
         self._flush()
         self.apply_hide_own()
         self.apply_disguise()
         self.presets_changed.emit()
+        self.lists_changed.emit()
         self.changed.emit()
 
     def _cfg_back(self, changed):
@@ -640,7 +653,8 @@ class Core(QObject):
         with self._undoable(text):
             self.cfg.update(copy.deepcopy(new))
             for k in self._hk_saved:            # 입력칸에 있는 동안 비워 둔 단축키: 나올 때 옛 값이 되살아나지 않게
-                self._hk_saved[k], self.cfg[k] = self.cfg[k], ""
+                self._hk_saved[k] = self._hk(k)
+                self._hk_put(k, "")
             if clear or "panels" in new:
                 self.engine.post("swap", [dict(p, kind="panel") for p in copy.deepcopy(new.get("panels", []))], not clear)
             self._settings_changed()
@@ -651,7 +665,8 @@ class Core(QObject):
         info = "가림 효과, 자동 가리기, 단축키 등 모든 설정이 처음 상태로 돌아가요."
         if n:
             info += "\n목록에 있는 %d개도 빠지고 가림이 모두 풀려요." % n
-        also = [("창가리기 창의 이름과 아이콘도 처음 상태로", True, disguise.KEYS), ("프리셋도 처음 상태로", False, ("presets",))]
+        also = [("창가리기 창의 이름과 아이콘도 처음 상태로", True, disguise.KEYS), ("효과 프리셋도 처음 상태로", False, ("presets",)),
+                ("다른 목록도 모두 삭제", False, ("lists", "list_now"))]
         also = [x for x in also if any(self.cfg[k] != config.DEFAULTS[k] for k in x[2])]        # 바꾼 적이 있는 것만 묻는다
         ok, wipe = ask(parent, "설정 초기화", "모든 설정을 초기화할까요?",
                        info + "\n프로그램을 종료하기 전까지는 되돌릴 수 있어요.", "초기화",
@@ -699,6 +714,7 @@ class Core(QObject):
                 new[k] = ""
         now, scope = self.scope(), self._scope_of(new)
         old_n = sum(map(is_region, self._own_targets()))
+        lists = config.split_lists(new.get("presets", {}))          # 예전 파일: 프리셋에 가릴 대상이 들어 있다
         presets = self._with_presets(new.pop("presets", {}))
         lines = ["지금 설정이 파일에 저장된 설정으로 모두 바뀌어요."]
         if scope != now:
@@ -706,13 +722,15 @@ class Core(QObject):
         if "panels" in new and (old_n or new["panels"]):
             lines.append("영역: %d개 → %d개" % (old_n, len(new["panels"])))
         if len(presets) > len(self.cfg["presets"]):
-            lines.append("프리셋이 %d개 추가돼요." % (len(presets) - len(self.cfg["presets"])))
+            lines.append("효과 프리셋이 %d개 추가돼요." % (len(presets) - len(self.cfg["presets"])))
+        if lists:
+            lines.append("목록이 %d개 추가돼요." % len(lists))
         if self.cfg["boss_button"] and not new.get("boss_button", True) and new.get("panic_hotkey"):
             lines.append("보스 키 화면에 [가림 풀기] 버튼이 나오지 않아요. 단축키(%s)로만 닫아요." % new["panic_hotkey"])
         ok, _ = ask(parent, "설정 가져오기", "이 파일의 설정을 가져올까요?", "\n".join("· " + x for x in lines), "가져오기")
         if not ok or scope == "share" != now and not confirm_capture_only(parent, self):
             return False
-        self._replace_settings(dict(new, presets=presets), "설정 가져오기")
+        self._replace_settings(dict(new, presets=presets, lists=config.with_lists(self.cfg["lists"], lists)), "설정 가져오기")
         gone = [k for k in ("image", "decoy_image")
                 if self.cfg[k] and not (k == "decoy_image" and decoys.kind_of(self.cfg[k]) or os.path.isfile(self.cfg[k]))]
         self.removed.emit("설정을 가져왔어요" + (". 이미지 파일이 없어서 다시 선택해야 해요" if gone else ""))
@@ -953,9 +971,13 @@ class Core(QObject):
         self._save_t.start()
 
     def _cfg_to_save(self):
-        c = dict(self.cfg)
-        c.update(self.engine.covers_state() or {})      # 가릴 대상 목록은 늘 지금 것으로
-        c.update(self._hk_saved)                # 단축키 입력 중에는 잠깐 비워 둔 값이라 원래 값을 저장
+        c, now = dict(self.cfg), self.cfg["list_now"]
+        for rows in (self.engine.covers_state(), self._covers):         # 가릴 대상 목록은 늘 지금 것으로(다른 목록으로 바꾸는 중이면 마지막으로 본 것)
+            if rows and rows.get("list", now) == now:
+                c.update(rows)
+                break
+        c["lists"] = [dict(p, hotkey=self.hotkey_value("list:%d" % p["id"])) for p in self.cfg["lists"]]    # 단축키 입력 중에는 잠깐 비워 둔 값이라 원래 값을 저장
+        c.update({k: v for k, v in self._hk_saved.items() if k in c})
         return c
 
     def _flush(self):
@@ -1039,39 +1061,55 @@ class Core(QObject):
         if key in self._hk_saved:
             self._hk_saved[key] = text
             self._save_soon()       # 입력 중에는 cfg 가 비어 있어, 지우기가 아래에서 '같음'으로 걸러진다
-        if text == self.cfg[key]:
+        if text == self._hk(key):
             return
-        self.cfg[key] = text
+        self._hk_put(key, text)
         self.engine.post("hotkey")
         self._save_soon()
         self.changed.emit()
 
     def hotkey_value(self, key="hotkey"):
-        return self._hk_saved[key] if key in self._hk_saved else self.cfg[key]
+        return self._hk_saved[key] if key in self._hk_saved else self._hk(key)
+
+    # 단축키의 이름표: 설정 키, 또는 "list:번호"(그 목록으로 바꾸는 단축키)
+    def _hk(self, key):
+        return self._list(key).get("hotkey", "") if key.startswith("list:") else self.cfg[key]
+
+    def _hk_put(self, key, text):
+        if key.startswith("list:"):
+            self._list(key)["hotkey"] = text
+            self.lists_changed.emit()
+        else:
+            self.cfg[key] = text
+
+    def hotkey_label(self, key):
+        return "목록 ‘%s’" % self._list(key).get("name", "") if key.startswith("list:") else HOTKEY_LABELS[key]
 
     def hotkey_problem(self, text, key):
         """이 단축키를 쓰면 안 되는 까닭(괜찮으면 빈 글)."""
         if text is None:
             return "Ctrl·Alt·Win 키와 함께 누르거나 F1~F12 키를 쓰세요."
-        for k in HOTKEY_KEYS:
+        for k in HOTKEY_KEYS + tuple("list:%d" % p["id"] for p in self.cfg["lists"]):
             if text and k != key and self.hotkey_value(k) == text:
-                return "‘%s’에 이미 쓰고 있는 단축키예요." % HOTKEY_LABELS[k]
+                return ("%s에 이미 쓰고 있는 단축키예요." if k.startswith("list:") else "‘%s’에 이미 쓰고 있는 단축키예요.") % self.hotkey_label(k)
         if text in HOTKEY_COMMON:
             return "복사·저장처럼 다른 프로그램에서 자주 쓰는 단축키는 쓸 수 없어요."
         return ""
 
     def hotkey_ok(self, key="hotkey"):
         """False = 등록하지 못함(다른 프로그램이 쓰는 중). None = 아직 모름·안 씀."""
+        if key.startswith("list:"):
+            return self.engine.list_hotkeys.get(int(key[5:]))
         return getattr(self.engine, HOTKEY_ATTR[key], None)
 
     def hotkey_suspend(self, on, key="hotkey"):
         """단축키를 고르는 동안은 등록을 잠깐 풀어, 누른 키가 바로 켜기/끄기로 먹히지 않게 한다."""
         if on and key not in self._hk_saved:
-            self._hk_saved[key] = self.cfg[key]
-            self.cfg[key] = ""
+            self._hk_saved[key] = self._hk(key)
+            self._hk_put(key, "")
             self.engine.post("hotkey")
         elif not on and key in self._hk_saved:
-            self.cfg[key] = self._hk_saved.pop(key)
+            self._hk_put(key, self._hk_saved.pop(key))
             self.engine.post("hotkey")
             self.changed.emit()
 
@@ -1084,6 +1122,156 @@ class Core(QObject):
         self._save_soon()
         self.changed.emit()
         return True
+
+    # ---- 목록 탭
+    # 지금 쓰는 목록의 내용은 엔진에 있고(cfg 의 panels·windows·monitors 로 저장), 나머지 목록의 내용은 cfg["lists"] 에 있다.
+    # 엔진이 목록을 바꾼 뒤 쓰던 목록의 마지막 모습을 돌려주면(_list_switched) 그때 자리를 맞바꾼다.
+    def lists(self):
+        return self.cfg["lists"]
+
+    def _list(self, n):
+        n = int(n[5:]) if isinstance(n, str) else n
+        return next((p for p in self.cfg["lists"] if p["id"] == n), {})
+
+    def list_name(self, n):
+        return self._list(n).get("name", "")
+
+    def list_shown(self):
+        """지금 쓰는 목록의 번호. 바꾸는 중이면 바꿀 목록."""
+        return self._list_next or self._list_goal or self.cfg["list_now"]
+
+    def free_name(self):
+        names, i = {p["name"] for p in self.cfg["lists"]}, len(self.cfg["lists"]) + 1
+        while "목록 %d" % i in names:
+            i += 1
+        return "목록 %d" % i
+
+    def switch_list(self, n):
+        """다른 목록으로 바꾼다. 바꾸기 시작했으면 True."""
+        p = self._list(n)
+        if not p or n == self.list_shown():
+            return False
+        if self._list_goal is not None:         # 앞의 것을 아직 바꾸는 중이다
+            self._list_next = n if n != self._list_goal else None
+            self.lists_changed.emit()
+            return True
+        if "targets" in p:                      # 예전 프리셋에서 옮긴 것: 창을 제목으로 찾는다
+            rows = self._rows_of(p["targets"])[0]
+        else:
+            rows = [dict(r, kind=k) for k, key in LIST_ROWS for r in p.get(key, ())]
+            rows.sort(key=lambda r: r.get("at", 0))
+        self._list_goal = n
+        self.engine.post("list", copy.deepcopy(rows), n)
+        self.lists_changed.emit()
+        return True
+
+    def _list_switched(self, old, to):
+        self._list_goal, then, drop = None, self._list_next, self._list_drop
+        self._list_next = self._list_drop = None
+        if old is None:                         # 켜는 중이라 바꾸지 못했다
+            self.lists_changed.emit()
+            return
+        was, now = self._list(self.cfg["list_now"]), self._list(to)
+        was.update({key: old[key] for _k, key in LIST_ROWS})
+        for key in ("targets", *(key for _k, key in LIST_ROWS)):
+            now.pop(key, None)
+        self.cfg["list_now"] = to
+        self._covers = self.engine.covers_state()
+        kept = [e for e in self.undo_stack if e["type"].startswith(("preset_", "list_"))]       # 다른 목록에서 한 일은 여기서 되돌릴 수 없다
+        if len(kept) != len(self.undo_stack):
+            self.undo_stack[:] = kept
+            self.undo_changed.emit()
+        if drop is not None:
+            self._drop_list(drop)
+        self._save_soon()
+        self.lists_changed.emit()
+        self.changed.emit()
+        if then is not None:
+            self.switch_list(then)
+
+    def add_list(self, name, hotkey="", copied=False, of=None):
+        """새 목록을 지금 것(of = 그 목록) 바로 뒤에 만들고 그리로 바꾼다. copied = 내용을 복사한다."""
+        name, lists = str(name).strip(), self.cfg["lists"]
+        if not name or len(lists) >= config.LISTS_MAX or self._list_goal is not None:
+            return False
+        src = of or self.cfg["list_now"]
+        new = {"id": max(p["id"] for p in lists) + 1, "name": name[:config.LIST_NAME_MAX], "hotkey": hotkey}
+        if copied:
+            rows = (self.engine.covers_state() or {}) if src == self.cfg["list_now"] else self._list(src)
+            new.update(copy.deepcopy({k: rows[k] for k in ("targets", *(key for _k, key in LIST_ROWS)) if k in rows}))
+        at = [p["id"] for p in lists].index(src) + 1
+        self.cfg["lists"] = lists[:at] + [new] + lists[at:]
+        self.engine.post("hotkey")
+        self._save_soon()
+        self.lists_changed.emit()
+        return self.switch_list(new["id"])
+
+    def copy_list(self, n):
+        names, name, i = {p["name"] for p in self.cfg["lists"]}, self.list_name(n), 2
+        while "%s (%d)" % (name, i) in names:
+            i += 1
+        return self.add_list("%s (%d)" % (name, i), "", True, n)
+
+    def edit_list(self, n, name, hotkey):
+        p, name = self._list(n), str(name).strip()
+        if not p or not name:
+            return False
+        p["name"] = name[:config.LIST_NAME_MAX]
+        self.set_hotkey(hotkey, "list:%d" % n)
+        self._save_soon()
+        self.lists_changed.emit()
+        self.changed.emit()
+        return True
+
+    def move_lists(self, ids):
+        by = {p["id"]: p for p in self.cfg["lists"]}
+        if sorted(ids) == sorted(by) and list(ids) != list(by):
+            self.cfg["lists"] = [by[i] for i in ids]
+            self._save_soon()
+            self.lists_changed.emit()
+
+    def list_size(self, n):
+        """목록에 든 것의 수."""
+        if n == self.cfg["list_now"]:
+            return len(self._own_targets())
+        p = self._list(n)
+        return len(p["targets"]) if "targets" in p else sum(not r.get("out") for _k, key in LIST_ROWS for r in p.get(key, ()))
+
+    def delete_list(self, n):
+        """목록을 지운다. 쓰던 목록이면 옆의 목록으로 바꾼 뒤에. 하나는 남긴다."""
+        ids = [p["id"] for p in self.cfg["lists"]]
+        if n not in ids or len(ids) < 2 or self._list_goal is not None:
+            return False
+        if n == self.cfg["list_now"]:
+            i = ids.index(n)
+            self._list_drop = n                 # 바꾸기가 끝나면 지운다
+            self.switch_list(ids[i + 1] if i + 1 < len(ids) else ids[i - 1])
+        else:
+            self._drop_list(n)
+        return True
+
+    def _drop_list(self, n):
+        lists = self.cfg["lists"]
+        at = [p["id"] for p in lists].index(n)
+        p = lists[at]
+        self.cfg["lists"] = lists[:at] + lists[at + 1:]
+        self.engine.post("hotkey")
+        self._push_undo({"type": "list_del", "text": "목록 ‘%s’ 삭제" % p["name"], "at": at, "data": copy.deepcopy(p)})
+        self._save_soon()
+        self.lists_changed.emit()
+        self.removed.emit("‘%s’ 목록을 삭제했어요" % p["name"])
+
+    def _list_back(self, e):
+        p, lists = copy.deepcopy(e["data"]), self.cfg["lists"]
+        if self.hotkey_problem(p["hotkey"], "list:%d" % p["id"]):          # 그사이 다른 데에 쓴 단축키
+            p["hotkey"] = ""
+        if p["id"] in {x["id"] for x in lists}:
+            p["id"] = max(x["id"] for x in lists) + 1
+        at = min(e["at"], len(lists))
+        self.cfg["lists"] = lists[:at] + [p] + lists[at:]
+        self.engine.post("hotkey")
+        self._flush()
+        self.lists_changed.emit()
 
     # ---- 프리셋
     def preset_names(self):
@@ -1187,7 +1375,7 @@ class Core(QObject):
         if not lines:
             tell(parent, "지금 설정과 같아서 바뀌는 게 없어요.")
             return False
-        if not ask(parent, "프리셋 적용", "‘%s’%s 적용할까요?" % (name, josa(name, "을를")),
+        if not ask(parent, "효과 프리셋 적용", "‘%s’%s 적용할까요?" % (name, josa(name, "을를")),
                    "\n".join("· " + x for x in lines), "적용")[0]:
             return False
         if self._preset_scope(name) == "share" != self.scope() and not confirm_capture_only(parent, self):
@@ -1198,7 +1386,7 @@ class Core(QObject):
             dlg = TargetApplyDialog(self, own, parent)
             run(dlg)
             too = dlg.chosen
-        with self._undoable("프리셋 ‘%s’ 적용" % name):
+        with self._undoable("효과 프리셋 ‘%s’ 적용" % name):
             self.apply_preset(name)
             for tid in too:
                 self.set_target_style(tid, None)
@@ -1213,7 +1401,7 @@ class Core(QObject):
             return False
         new, old = self.snapshot_preset(targets), self.cfg["presets"].get(name)
         if old is not None and old != new:
-            self._push_undo({"type": "preset_put", "text": "프리셋 ‘%s’ 덮어쓰기" % name, "name": name, "old": old, "new": copy.deepcopy(new)})
+            self._push_undo({"type": "preset_put", "text": "효과 프리셋 ‘%s’ 덮어쓰기" % name, "name": name, "old": old, "new": copy.deepcopy(new)})
         self.cfg["presets"][name] = new
         self._save_soon()
         self.presets_changed.emit()
@@ -1229,10 +1417,10 @@ class Core(QObject):
         self.cfg["presets"] = self._with_presets(copy.deepcopy(self.lost_presets()))
         added = {n: p for n, p in self.cfg["presets"].items() if n not in was}
         if added:
-            self._push_undo({"type": "preset_add", "text": "기본 프리셋 다시 추가", "data": copy.deepcopy(added)})
+            self._push_undo({"type": "preset_add", "text": "기본 효과 프리셋 다시 추가", "data": copy.deepcopy(added)})
             self._save_soon()
             self.presets_changed.emit()
-            self.removed.emit("기본 프리셋을 다시 추가했어요")
+            self.removed.emit("기본 효과 프리셋을 다시 추가했어요")
 
     def snapshot_preset(self, targets=True):
         """지금 상태를 통째로: 설정 + 단축키 + 가릴 대상(창은 프로그램·제목, 영역은 위치, 모니터 전체) 목록."""
@@ -1307,11 +1495,11 @@ class Core(QObject):
     def delete_preset(self, name):
         d = self.cfg["presets"]
         if name in d:
-            self._push_undo({"type": "preset_del", "text": "프리셋 ‘%s’ 삭제" % name, "name": name,
+            self._push_undo({"type": "preset_del", "text": "효과 프리셋 ‘%s’ 삭제" % name, "name": name,
                              "at": list(d).index(name), "data": d.pop(name)})
             self._save_soon()
             self.presets_changed.emit()
-            self.removed.emit("프리셋 ‘%s’%s 삭제했어요" % (name, josa(name, "을를")))
+            self.removed.emit("효과 프리셋 ‘%s’%s 삭제했어요" % (name, josa(name, "을를")))
 
     def preset_data(self, name):
         return self.cfg["presets"].get(name)
@@ -1377,6 +1565,13 @@ class Core(QObject):
         trace.see(title)
         return dict(t, id=0, closed=True, stand=t.get("stand", 0), trace=trace.state(), label=t.get("label") if t.get("named") else title)
 
+    def _rows_of(self, targets):
+        """제목으로 적어 둔 가릴 대상을 엔진이 받는 모양으로: (모두, 그 가운데 지금 열려 있지 않은 창들)."""
+        wins, missing = self._match_windows(targets)
+        missing = [self._closed_row(t) for t in missing]
+        rows = [t for t in targets if isinstance(t.get("rect"), list) and len(t["rect"]) == 4 and all(isinstance(x, int) for x in t["rect"])]
+        return [t for k in ("panel", "monitor") for t in rows if t.get("kind") == k] + [dict(t, id=h) for h, t in wins.items()] + missing, missing
+
     def apply_preset(self, name):
         raw = self.preset_data(name)
         if raw is None:
@@ -1392,12 +1587,7 @@ class Core(QObject):
         self.cfg.update(data)
         self.last_preset_missing = []       # 지금 열려 있지 않은 창들
         if full is not None:
-            wins, missing = self._match_windows(full)
-            self.last_preset_missing = [self._closed_row(t) for t in missing]
-            rows = [t for t in full if isinstance(t.get("rect"), list) and len(t["rect"]) == 4
-                    and all(isinstance(x, int) for x in t["rect"])]
-            rows = [t for k in ("panel", "monitor") for t in rows if t.get("kind") == k] + [dict(t, id=h) for h, t in wins.items()] \
-                + self.last_preset_missing
+            rows, self.last_preset_missing = self._rows_of(full)
             self.engine.post("swap", copy.deepcopy(rows))
         elif panels is not None:        # 옛 프리셋: 영역만 바꾼다(창과 모니터 전체는 그대로)
             self.engine.post("swap", [dict(p, kind="panel", enabled=True) for p in panels], True)
@@ -1783,18 +1973,6 @@ def ask_text(parent, title, name, text="", yes="확인", check=None):
 
 def app_label_short(exe):
     return exe[:-4] if exe.lower().endswith(".exe") else exe
-
-
-WITH_TARGETS = "가릴 대상(창·영역)도 함께 저장"
-
-
-def target_check(core, on=True):
-    """프리셋을 저장할 때의 '가릴 대상도 함께' 체크 상자. 가리고 있는 것이 없으면 None."""
-    if not core.has_targets():
-        return None
-    c = QCheckBox(WITH_TARGETS)
-    c.setChecked(on)
-    return c
 
 
 def fill_presets(menu, core, parent):
@@ -3043,6 +3221,13 @@ class MainWindow(QWidget, OnScreen):
         root.setContentsMargins(px(16), px(14), px(16), px(12))
         root.setSpacing(px(12))
 
+        self.tabs = lists.ListTabs(core)
+        self.tabs.adding.connect(lambda: lists.ListDialog.add(core, self))
+        self.tabs.editing.connect(lambda n: lists.ListDialog.edit(core, n, self))
+        self.tabs.copying.connect(core.copy_list)
+        self.tabs.deleting.connect(self.delete_list)
+        core.lists_changed.connect(self.tabs.refresh)
+        root.addWidget(self.tabs)
         self.hero = Hero(core.toggle_all, lambda: self.show_settings("general", "scope"))
         root.addWidget(self.hero)
         self.lock_box = QFrame()
@@ -3169,6 +3354,12 @@ class MainWindow(QWidget, OnScreen):
         head = QHBoxLayout()
         head.addWidget(label("가림 효과", "h2"))
         head.addStretch(1)
+        self.preset_menu = QMenu(self)
+        self.preset_menu.aboutToShow.connect(self._fill_preset_menu)
+        self.btn_preset = button("효과 프리셋 ▾", "link", tip="효과와 설정을 저장해 두고 한 번에 바꿔요")
+        self.btn_preset.setMenu(self.preset_menu)
+        head.addWidget(self.btn_preset)
+        head.addSpacing(px(14))
         head.addWidget(button("효과 설정", "link", on_click=self.open_effect))
         lay.addLayout(head)
         self.effect = EffectBar()
@@ -3189,25 +3380,15 @@ class MainWindow(QWidget, OnScreen):
         root.addWidget(card)
 
     def _build_footer(self, root):
-        self.preset_menu = QMenu(self)
-        self.preset_menu.aboutToShow.connect(self._fill_preset_menu)
         self.foot = QWidget()               # 창 전체가 스크롤될 때도 늘 보인다(scale.Scroller)
         bot = QHBoxLayout(self.foot)
         bot.setContentsMargins(0, 0, 0, 0)
         bot.setSpacing(px(8))
         self.btn_settings = button("설정", icon="settings", on_click=self.show_settings)
-        self.btn_preset = QToolButton()
-        self.btn_preset.setObjectName("sec")
-        self.btn_preset.setText("프리셋")
-        self.btn_preset.setToolTip("설정을 저장해 두고 한 번에 바꿔요")
-        self.btn_preset.setCursor(Qt.PointingHandCursor)
-        self.btn_preset.setPopupMode(QToolButton.InstantPopup)
-        self.btn_preset.setMenu(self.preset_menu)
         self.btn_upd = button("업데이트", "upd", tip="새 버전이 있어요", on_click=lambda: self.open_update(None))
         self.btn_quit = button("종료", icon="power", on_click=lambda: self.core.ask_quit(self),
                                tip="창만 닫으면 작업 표시줄 오른쪽 트레이(시계 옆)에서 계속 실행돼요")
         bot.addWidget(self.btn_settings)
-        bot.addWidget(self.btn_preset)
         self.btn_boss = button("보스 키", icon="work", tip=BOSS_HELP, on_click=lambda: self.show_settings("boss"))
         bot.addWidget(self.btn_boss)
         self.help_boss = HelpDot(BOSS_HELP)
@@ -3255,22 +3436,30 @@ class MainWindow(QWidget, OnScreen):
         m.clear()
         fill_presets(m, self.core, self)
         m.addSeparator()
-        m.addAction("지금 설정을 프리셋으로 저장…").triggered.connect(lambda _=False: self.save_preset())
-        m.addAction("프리셋 관리…").triggered.connect(lambda _=False: self.open_presets())
+        m.addAction("지금 설정을 효과 프리셋으로 저장…").triggered.connect(lambda _=False: self.save_preset())
+        m.addAction("효과 프리셋 관리…").triggered.connect(lambda _=False: self.open_presets())
+
+    def delete_list(self, n):
+        """목록 탭을 지운다(물어보고)."""
+        core = self.core
+        size, name = core.list_size(n), core.list_name(n)
+        now = n == self.cfg["list_now"]
+        info = "\n".join(x for x in ("이 목록에 있는 %d개도 함께 지워져요." % size if size else "", "지금 쓰는 목록이라 옆의 목록으로 바뀌어요." if now else "") if x)
+        if ask(self, "목록 삭제", "‘%s’ 목록을 삭제할까요?" % name, info, "삭제", danger=True)[0]:
+            core.delete_list(n)
 
     def save_preset(self, parent=None):
-        """이름을 물어 지금 설정을 프리셋으로 저장한다. 저장했으면 그 이름."""
+        """이름을 물어 지금 설정을 효과 프리셋으로 저장한다. 저장했으면 그 이름."""
         parent = parent or self
-        box = target_check(self.core)
-        name = ask_text(parent, "프리셋 저장", "프리셋 이름", yes="저장", check=box)
+        name = ask_text(parent, "효과 프리셋 저장", "효과 프리셋 이름", yes="저장")
         if not name:
             return ""
-        if name in self.cfg["presets"] and not ask(parent, "프리셋 저장", "같은 이름의 프리셋이 있어요. 덮어쓸까요?", "",
+        if name in self.cfg["presets"] and not ask(parent, "효과 프리셋 저장", "같은 이름의 효과 프리셋이 있어요. 덮어쓸까요?", "",
                                                    "덮어쓰기", careful=True)[0]:
             return ""
         over = name in self.cfg["presets"]
-        changed = self.core.save_preset(name, box is not None and box.isChecked())
-        (self.core.removed if over and changed else self.core.toast).emit("프리셋 ‘%s’%s 저장했어요" % (name, josa(name, "을를")))
+        changed = self.core.save_preset(name, False)
+        (self.core.removed if over and changed else self.core.toast).emit("효과 프리셋 ‘%s’%s 저장했어요" % (name, josa(name, "을를")))
         return name
 
     # ---- 알림 막대 · 되돌리기
@@ -3361,7 +3550,7 @@ class MainWindow(QWidget, OnScreen):
         wide = lambda *ws: [w.sizeHint().width() for w in ws if not w.isHidden()]           # noqa: E731
         self.hero.fit_width(inner)
         self._fold((self.btn_preview,), wide(self.btn_add, self.btn_more, self.btn_undo), inner)
-        others = wide(self.btn_preset, self.btn_upd) + [self.scale.full_width()]
+        others = wide(self.btn_upd) + [self.scale.full_width()]
         dot = self.help_boss.sizeHint().width() + px(8)
         order = self.btn_quit, self.btn_settings, self.btn_boss
         self._fold(order, others, room - dot)
@@ -3674,7 +3863,8 @@ class Tray(QObject):
     def refresh(self):
         on = self.core.engine.any_on()
         self.tray.setIcon(disguise.tray_icon(on))
-        self.tray.setToolTip(disguise.tooltip(*self.core.counts(), on, " (방송·회의 중)" if self.core.sharing else ""))
+        self.tray.setToolTip(disguise.tooltip(*self.core.counts(), on, " (방송·회의 중)" if self.core.sharing else "",
+                                              self.core.list_name(self.core.list_shown()) if len(self.core.lists()) > 1 else ""))
 
     def rebuild(self):
         core, m = self.core, self.menu
@@ -3694,11 +3884,12 @@ class Tray(QObject):
         if getattr(core.engine, "_lock_hold", None) is not None:
             m.addAction("화면 잠금 후 가림 풀기").triggered.connect(
                 lambda: core.engine.post("release_lock"))
-        pm = m.addMenu("프리셋")
+        lists.fill_menu(m, core)
+        pm = m.addMenu("효과 프리셋")
         fill_presets(pm, core, self.window)
         if not pm.isEmpty():
             pm.addSeparator()
-        pm.addAction("프리셋 관리…").triggered.connect(lambda _=False: self.window.open_presets())
+        pm.addAction("효과 프리셋 관리…").triggered.connect(lambda _=False: self.window.open_presets())
         if core.can_undo():
             m.addAction("되돌리기: " + core.undo_text().replace("&", "&&")).triggered.connect(core.undo)
         m.addSeparator()

@@ -69,6 +69,7 @@ QPushButton#icon:pressed { background: @press; }
 QPushButton#icon:focus { border-color: @soft_edge; }
 QPushButton#icon[ov="true"] { background: @soft; }
 QPushButton#link { border: none; background: transparent; color: @accent_text; padding: 4px 2px; }
+QPushButton#link::menu-indicator { image: none; width: 0; }
 QPushButton#link:hover { text-decoration: underline; }
 QPushButton#chip { min-height: 16px; padding: 3px 10px; border-radius: @half(16,3,3,1,1)px; background: @soft; border: 1px solid @soft;
     color: @accent_text; font-size: 12px; }
@@ -183,6 +184,13 @@ QPushButton#toastUndo { background: transparent; border: none; color: #8FB8FF; f
 QPushButton#toastUndo:hover { text-decoration: underline; }
 QFrame#helpPop { background: @tip; border: 1px solid @tip; }
 QFrame#helpPop QLabel { color: @tip_text; font-size: 12px; }
+QTabBar#lists { background: transparent; font-size: 13px; }
+QTabBar#lists::tab { min-width: 34px; min-height: 18px; padding: 5px 13px; margin-right: 3px; border: 1px solid transparent;
+    border-radius: 7px; background: transparent; color: @muted; }
+QTabBar#lists::tab:hover { background: @hover; color: @text; }
+QTabBar#lists::tab:selected { background: @surface; border-color: @edge; color: @text; font-weight: 600; }
+QTabBar#lists:focus::tab:selected { border-color: @accent; }
+QTabBar#lists QToolButton { background: @bg; border: 1px solid @line; border-radius: 6px; }
 QLabel#herotitle { font-size: 18px; font-weight: 700; }
 QLabel#herotitle[two="true"] { font-size: 15px; }
 QPushButton#herosub { border: none; background: transparent; padding: 1px 0; min-height: 0; font-size: 12px;

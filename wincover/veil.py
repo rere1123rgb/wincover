@@ -15,7 +15,7 @@ for _name, _args, _res in (("GetWindowLongPtrW", [_H, ctypes.c_int], ctypes.c_ss
                            ("SetLayeredWindowAttributes", [_H, wt.DWORD, ctypes.c_ubyte, wt.DWORD], wt.BOOL),
                            ("SetPropW", [_H, wt.LPCWSTR, wt.HANDLE], wt.BOOL), ("GetPropW", [_H, wt.LPCWSTR], wt.HANDLE),
                            ("RemovePropW", [_H, wt.LPCWSTR], wt.HANDLE), ("GetWindow", [_H, wt.UINT], _H),
-                           ("RedrawWindow", [_H, _P, _P, wt.UINT], wt.BOOL)):
+                           ("RedrawWindow", [_H, _P, _P, wt.UINT], wt.BOOL), ("FindWindowW", [wt.LPCWSTR, wt.LPCWSTR], _H)):
     _f = getattr(user32, _name)
     _f.argtypes, _f.restype = _args, _res
 
@@ -24,6 +24,7 @@ MARK, WAS, KEY = "WinCoverHidden", "WinCoverHiddenWas", "WinCoverHiddenKey"     
 OFF_BAR = "WinCoverOffBar"              # 우리가 작업 표시줄에서 뺐다(바꾼 프로세스)
 DELETED = "ITaskList_Deleted"           # Windows 가 작업 표시줄에서 뺀 창에 남기는 표시
 _bar = None
+_told = {}                              # {창: 빼 달라고 한 작업 표시줄}
 
 
 def layer(h):
@@ -124,17 +125,24 @@ def _call(p, i, *a):
 
 def off_bar(h):
     """작업 표시줄과 Alt+Tab 에서 뺀다. 본래 거기 없는 창은 그대로 둔다."""
-    ours, gone = user32.GetPropW(h, OFF_BAR), user32.GetPropW(h, DELETED)
-    if ours and gone:
+    global _bar
+    ours, gone, tray = user32.GetPropW(h, OFF_BAR), user32.GetPropW(h, DELETED), user32.FindWindowW("Shell_TrayWnd", None)
+    if ours and gone and _told.get(h, tray) == tray:
         return
+    if tray not in _told.values():      # 탐색기가 다시 시작되면 작업 표시줄이 새로 생긴다: 거기에도 다시 말해야 한다
+        _bar = None
+        _told.clear()
     ex = user32.GetWindowLongPtrW(h, GWL_EXSTYLE)
     if ours or not gone and (ex & 0x40000 or not ex & 0x80 and not user32.GetWindow(h, 4)):     # APPWINDOW, TOOLWINDOW, GW_OWNER
         if user32.SetPropW(h, OFF_BAR, os.getpid()) and not _taskbar(5, h):
             user32.RemovePropW(h, OFF_BAR)
+        elif tray:
+            _told[h] = tray
 
 
 def on_bar(h):
     """작업 표시줄에 다시 넣는다."""
+    _told.pop(h, None)
     if user32.RemovePropW(h, OFF_BAR):
         _taskbar(4, h)
 

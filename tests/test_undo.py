@@ -18,6 +18,7 @@ class FakeEngine:
     panic = vanished = busy = False # busy = 명령을 쌓아 두기만 한다(catch_up 까지)
     _swap, _note, _revert, _let_go = (getattr(eng.Engine, k) for k in ("_swap", "_note", "_revert", "_let_go"))
     _scan_share_apps = _scan_auto_apps = sync_all = lambda self: None
+    list_hotkeys = {}
     closed = {}                     # 닫힌 창도 rows 에 함께 둔다
 
     def __init__(self):
@@ -221,7 +222,7 @@ class UndoTest(unittest.TestCase):
             self.assertTrue(self.core.apply_preset_confirm("A", None))
             self.assertEqual(self.core.cfg["strength"], 77)
             self.assertEqual([r["label"] for r in self.eng.rows.values()], ["새 판"])
-            self.assertEqual(self.core.undo_text(), "프리셋 ‘A’ 적용")
+            self.assertEqual(self.core.undo_text(), "효과 프리셋 ‘A’ 적용")
             self.assertTrue(self.core.undo())
         self.assertEqual(self.core.cfg["strength"], 40)
         self.assertEqual([r["label"] for r in self.eng.rows.values()], ["영역 1"])
@@ -547,7 +548,7 @@ class UndoTest(unittest.TestCase):
             self.core.cfg["presets"][n] = {"strength": len(self.core.cfg["presets"])}
         before = list(self.core.cfg["presets"].items())
         self.core.delete_preset("나")
-        self.assertEqual((list(self.core.cfg["presets"]), said), (["가", "다"], ["프리셋 ‘나’를 삭제했어요"]))
+        self.assertEqual((list(self.core.cfg["presets"]), said), (["가", "다"], ["효과 프리셋 ‘나’를 삭제했어요"]))
         self.assertTrue(self.core.undo())
         self.assertEqual(list(self.core.cfg["presets"].items()), before)        # 내용도 자리도 그대로
         self.core.delete_preset("나")

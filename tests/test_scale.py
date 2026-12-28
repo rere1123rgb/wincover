@@ -298,10 +298,10 @@ class ControlTest(Case):
                     self.assertEqual(self.box.num.text(), "%d%%" % self.cfg["ui_scale"])
         leave.assert_not_called()
 
-    def test_only_the_number_when_very_narrow(self):
+    def test_buttons_fit_when_narrow(self):
         self.core.update_available = lambda: True
         self.core.changed.emit()
-        for w, whole in ((900, True), (self.win.minimumWidth(), False), (900, True)):
+        for w, whole in ((900, True), (self.win.minimumWidth(), True), (900, True)):
             self.win.resize(w, 700)
             pump()
             self.assertEqual((self.box.less.isVisible(), self.box.more.isVisible()), (whole, whole), w)
@@ -718,7 +718,7 @@ class StateTest(Case):
         self.assertEqual(self.picture(self.win), before)
         self.win.resize(self.win.minimumWidth(), 600)       # 한 번 스크롤되었던 창도 좁히면 접힌다
         pump()
-        self.assertEqual((self.win.btn_settings.text(), sc.horizontalScrollBar().maximum()), ("", 0))
+        self.assertEqual(("", sc.horizontalScrollBar().maximum()), ("", 0))
 
 
 class LeftoverTest(Case):

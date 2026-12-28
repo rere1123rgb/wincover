@@ -18,7 +18,7 @@ from . import version as _version
 from . import boss
 from .controls import (HelpDot, NavButton, OnScreen, Page, Row, ScopeCard, Switch, ToastBar, button, icon_button, label, rich_tip,
                        run, screen_at_cursor, set_checked, set_quietly, show_if)
-from .gui import (BOSS_HELP, HOTKEY_LABELS, IDLE_MODES, LOCK_MODES, SCOPES, WITH_TARGETS, FlowLayout, HotkeyEdit, ask, ask_text, build_label,
+from .gui import (BOSS_HELP, HOTKEY_LABELS, IDLE_MODES, LOCK_MODES, SCOPES, FlowLayout, HotkeyEdit, ask, ask_text, build_label,
                   confirm_capture_only, confirm_monitor_cover, icon_pixmap, josa, make_icon, preset_lines, preset_summary,
                   qt_to_hotkey, tell)
 from .iconpick import IconStrip
@@ -96,9 +96,9 @@ class HotkeyRow(Row):
         self._msg = ""
         self.edit = HotkeyEdit()
         self.edit.setFixedWidth(px(150))
-        self.edit.setAccessibleName(HOTKEY_LABELS[key])
+        self.edit.setAccessibleName(title or core.hotkey_label(key))
         self.clear_btn = icon_button("close", "지우기", self._clear)
-        super().__init__(title or HOTKEY_LABELS[key], self.edit, self.clear_btn, note=note)
+        super().__init__(title or core.hotkey_label(key), self.edit, self.clear_btn, note=note)
         self.edit.editingFinished.connect(self._finished)
         self.warn = self.add_below(label("", "warn", wrap=True))
         self.warn.hide()
@@ -242,7 +242,7 @@ class PresetDialog(QDialog):
     def __init__(self, core, main):
         super().__init__(main)
         self.core, self.main = core, main
-        self.setWindowTitle("프리셋 관리")
+        self.setWindowTitle("효과 프리셋 관리")
         self.setAttribute(Qt.WA_DeleteOnClose)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(px(16), px(16), px(16), px(14))
@@ -256,7 +256,7 @@ class PresetDialog(QDialog):
         self.lst.setDragDropMode(QListWidget.InternalMove)      # 끌어서 순서 바꾸기
         self.lst.setDefaultDropAction(Qt.MoveAction)
         self.lst.setItemDelegate(PresetDelegate(self.lst))
-        self.lst.setAccessibleName("프리셋 목록")
+        self.lst.setAccessibleName("효과 프리셋 목록")
         self.lst.model().rowsMoved.connect(lambda *_: core.reorder_presets(
             [self.lst.item(i).data(Qt.UserRole) for i in range(self.lst.count())]))
         self.lst.itemDoubleClicked.connect(lambda _i: self._apply())
@@ -288,7 +288,7 @@ class PresetDialog(QDialog):
         foot = QHBoxLayout()
         foot.setSpacing(px(8))
         foot.addWidget(button("지금 설정을 저장…", icon="add", on_click=self._save))
-        self.btn_back = button("기본 프리셋 다시 추가", on_click=core.restore_presets)
+        self.btn_back = button("기본 효과 프리셋 다시 추가", on_click=core.restore_presets)
         foot.addWidget(self.btn_back)
         foot.addStretch(1)
         foot.addWidget(button("닫기", on_click=self.close))
@@ -321,7 +321,7 @@ class PresetDialog(QDialog):
     def _show(self):
         """고른 프리셋에 담긴 것."""
         n = self.current()
-        self.title.setText(n or "저장한 프리셋이 없어요")
+        self.title.setText(n or "저장한 효과 프리셋이 없어요")
         for b in (self.btn_apply, self.btn_over, self.btn_rename, self.btn_del):
             b.setVisible(n is not None)
         w = QWidget()
@@ -353,16 +353,15 @@ class PresetDialog(QDialog):
         n, core = self.current(), self.core
         if not n:
             return
-        ok, targets = ask(self, "프리셋 덮어쓰기", "‘%s’%s 지금 설정으로 덮어쓸까요?" % (n, josa(n, "을를")),
-                          "\n".join("· " + x for x in core.preset_diff(n, back=True)), "덮어쓰기",
-                          WITH_TARGETS if core.has_targets() else "", checked="targets" in core.cfg["presets"][n])
+        ok, _ = ask(self, "효과 프리셋 덮어쓰기", "‘%s’%s 지금 설정으로 덮어쓸까요?" % (n, josa(n, "을를")),
+                          "\n".join("· " + x for x in core.preset_diff(n, back=True)), "덮어쓰기")
         if ok:
-            changed = core.save_preset(n, targets)
-            (core.removed if changed else core.toast).emit("프리셋 ‘%s’%s 덮어썼어요" % (n, josa(n, "을를")))
+            changed = core.save_preset(n, False)
+            (core.removed if changed else core.toast).emit("효과 프리셋 ‘%s’%s 덮어썼어요" % (n, josa(n, "을를")))
 
     def _rename(self):
         old = self.current()
-        new = ask_text(self, "이름 바꾸기", "프리셋 이름", old) if old else ""
+        new = ask_text(self, "이름 바꾸기", "효과 프리셋 이름", old) if old else ""
         if new and new != old:
             if self.core.rename_preset(old, new):
                 self.fill(new)
@@ -371,7 +370,7 @@ class PresetDialog(QDialog):
 
     def _delete(self):
         n = self.current()
-        if n and ask(self, "프리셋 삭제", "프리셋 ‘%s’%s 삭제할까요?" % (n, josa(n, "을를")), "", "삭제", danger=True)[0]:
+        if n and ask(self, "효과 프리셋 삭제", "효과 프리셋 ‘%s’%s 삭제할까요?" % (n, josa(n, "을를")), "", "삭제", danger=True)[0]:
             self.core.delete_preset(n)
 
     def done(self, r):
@@ -596,7 +595,7 @@ class SettingsWindow(QWidget, OnScreen):
         return super().event(ev)
 
     def showEvent(self, ev):
-        for r in self.keys:         # 지난번에 못 쓴 키의 안내
+        for r in self.keys + self.list_keys:         # 지난번에 못 쓴 키의 안내
             r.forget()
         self.refresh(True)
         super().showEvent(ev)
@@ -897,6 +896,23 @@ class SettingsWindow(QWidget, OnScreen):
                           ("vanish_hotkey", "목록에 있는 창을 모두 숨겨요. 한 번 더 누르면 돌아와요."),
                           ("panic_hotkey", "‘보스 키’에서 정한 화면을 바로 띄워요. 한 번 더 누르면 닫혀요."), ("reveal_key", REVEAL_NOTE)):
             self.keys.append(b.add(HotkeyRow(self.core, key, note)))
+        self.list_box = p.box("목록 전환")
+        self.keys.append(self.list_box.add(HotkeyRow(self.core, "next_list_hotkey", "누를 때마다 다음 목록으로 바뀌어요.")))
+        self.list_keys, self._list_sig = [], None
+        self.core.lists_changed.connect(self._list_rows)
+        self._list_rows()
+
+    def _list_rows(self):
+        """목록마다의 전환 단축키 줄. 목록이 바뀌면 다시 만든다."""
+        sig = [(p["id"], p["name"]) for p in self.core.lists()]
+        if sig != self._list_sig:
+            self._list_sig = sig
+            for r in self.list_keys:
+                r.release()
+                self.list_box.take(r)
+            self.list_keys = [self.list_box.add(HotkeyRow(self.core, "list:%d" % i)) for i, _name in sig]
+        for r in self.list_keys:
+            r.refresh()
 
     def _advanced(self, p):
         core = self.core
@@ -915,7 +931,7 @@ class SettingsWindow(QWidget, OnScreen):
                       note="관리자 권한으로 실행한 프로그램이 제대로 가려지지 않을 때 필요해요."))
         b = p.box()
         b.add(Row("설정 파일", button("내보내기…", on_click=self._export), button("가져오기…", on_click=self._import),
-                  help="프리셋에 저장된 창 제목과 고른 이미지 파일의 위치도 들어가요."))
+                  help="고른 이미지 파일의 위치도 들어가요. 창 목록은 이 PC에서만 쓸 수 있어서 들어가지 않아요."))
         b.add(Row("설정 초기화", button("초기화", on_click=self._reset)))
         b.add(Row("실험실", button("열기", on_click=self.main.open_lab), note="아직 시험 중인 기능이에요."))
 
@@ -993,7 +1009,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.app_chips.set_items([(exe_name(e), e) for e in cfg["auto_apps"]])
         self.kw_chips.set_items([(k, k) for k in cfg["title_keywords"]])
 
-        for r in self.keys:
+        for r in self.keys + self.list_keys:
             r.refresh()
         if abs(self.typing.value() - cfg["reveal_typing_sec"]) > 0.01:
             set_quietly(self.typing, self.typing.setValue, cfg["reveal_typing_sec"])

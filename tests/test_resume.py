@@ -51,7 +51,7 @@ class FileTest(unittest.TestCase):
         self.cfg["strength"] = 77
         config.save(self.cfg)
         new = config.load()
-        self.assertEqual((new["strength"], new["presets"]["가"]["targets"][0]["title"]), (77, "대화 \ud83d"))
+        self.assertEqual((new["strength"], new["lists"][1]["targets"][0]["title"]), (77, "대화 \ud83d"))
         config.export_settings(self.cfg, self.path + ".out")
         self.assertEqual(config.import_settings(self.path + ".out")["strength"], 77)
 

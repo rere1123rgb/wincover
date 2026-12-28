@@ -271,8 +271,8 @@ class WindowTest(CoreCase):
         self.cfg["strength"] = 81
         self.dlg.lst.setCurrentRow(3)
         self.dlg.btn_over.click()
-        (title, text, info, yes, check), k = self.asked[-1]
-        self.assertEqual((yes, check, k["checked"]), ("덮어쓰기", "", False))
+        (title, text, info, yes), _k = self.asked[-1]
+        self.assertEqual(yes, "덮어쓰기")
         self.assertIn("강도: 55 → 81", info)
         self.assertEqual((self.cfg["presets"][NAMES[3]]["strength"], self.dlg.current()), (81, NAMES[3]))
         self.assertIn("덮어썼어요", self.said[-1])
@@ -303,27 +303,18 @@ class WindowTest(CoreCase):
         self.win._fill_preset_menu()
         acts = {a.text(): a.isChecked() for a in self.win.preset_menu.actions() if a.text()}
         self.assertEqual({n: acts[n] for n in NAMES}, {n: n == NAMES[1] for n in NAMES})
-        self.assertIn("프리셋 관리…", acts)
+        self.assertIn("효과 프리셋 관리…", acts)
         self.cfg["presets"] = {}
         self.win._fill_preset_menu()
         self.assertEqual([a.text() for a in self.win.preset_menu.actions() if a.text()],
-                         ["지금 설정을 프리셋으로 저장…", "프리셋 관리…"])
+                         ["지금 설정을 효과 프리셋으로 저장…", "효과 프리셋 관리…"])
 
-    def test_save_asks_about_targets(self):
-        got = []
-
-        def ask_text(parent, title, name, text="", yes="", check=None):
-            got.append(check)
-            if check is not None:
-                check.setChecked(len(got) == 2)
-            return "새것 %d" % len(got)
-        with mock.patch.object(gui, "ask_text", ask_text):
-            self.win.save_preset()
-            self.assertIsNone(got[0])                       # 가리고 있는 것이 없으면 묻지 않는다
-            self.eng.rows = {-1: panel(-1, "영역 1", (1, 2, 30, 40))}
-            self.win.save_preset()
-            self.win.save_preset()
-        self.assertEqual(["targets" in self.cfg["presets"]["새것 %d" % i] for i in (1, 2, 3)], [False, True, False])
+    def test_save_keeps_only_settings(self):
+        """효과 프리셋에는 가릴 대상을 담지 않는다(그것은 목록 탭의 일이다)."""
+        self.eng.rows = {-1: panel(-1, "영역 1", (1, 2, 30, 40))}
+        with mock.patch.object(gui, "ask_text", lambda *a, **k: "새것"):
+            self.assertEqual(self.win.save_preset(), "새것")
+        self.assertNotIn("targets", self.cfg["presets"]["새것"])
 
 
 if __name__ == "__main__":
