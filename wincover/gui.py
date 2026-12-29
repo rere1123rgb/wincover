@@ -3227,7 +3227,13 @@ class MainWindow(QWidget, OnScreen):
         self.tabs.copying.connect(core.copy_list)
         self.tabs.deleting.connect(self.delete_list)
         core.lists_changed.connect(self.tabs.refresh)
-        root.addWidget(self.tabs)
+        self.btn_bell = icon_button("bell_off", "", lambda: self._set_notices(not self.cfg["notices"]))
+        self._bell = None
+        top = QHBoxLayout()
+        top.setSpacing(px(4))
+        top.addWidget(self.tabs, 1)
+        top.addWidget(self.btn_bell, 0, Qt.AlignVCenter)
+        root.addLayout(top)
         self.hero = Hero(core.toggle_all, lambda: self.show_settings("general", "scope"))
         root.addWidget(self.hero)
         self.lock_box = QFrame()
@@ -3489,6 +3495,18 @@ class MainWindow(QWidget, OnScreen):
         else:
             self.core.notify.emit(text)
 
+    def _set_notices(self, on):
+        self.core.set_option("notices", on)
+        self.core.toast.emit("창가리기 알림을 켰어요" if on else "창가리기 알림을 껐어요")
+
+    def _refresh_bell(self):
+        on = bool(self.cfg["notices"])
+        if on != self._bell:
+            self._bell = on
+            theme.set_icon(self.btn_bell, "bell" if on else "bell_off", "muted")
+            self.btn_bell.setToolTip("창가리기 알림 켜짐" if on else "창가리기 알림 꺼짐")
+            self.btn_bell.setAccessibleName(self.btn_bell.toolTip())
+
     def _refresh_undo(self):
         on = self.core.can_undo()
         self.btn_undo.setEnabled(on)
@@ -3498,6 +3516,7 @@ class MainWindow(QWidget, OnScreen):
     # ---- 그리기
     def refresh(self):
         core = self.core
+        self._refresh_bell()
         targets = [t for t in core.targets() if t.get("special") != "lab"]   # 실험실 가림판은 목록에 안 보인다
         own = [t for t in targets if not t.get("special")]     # 켜기/끄기가 실제로 다루는 것만
         self.hero.set_state(*core.counts(), core.engine.any_on(), bool(own), core.scope(), core.hotkey_value(), core.sharing)

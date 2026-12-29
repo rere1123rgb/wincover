@@ -1427,23 +1427,6 @@ class StyleDialog(QDialog):
                              for i, n, most, now in zip((2, 3), ("가로", "세로"), region_limits(core), t["rect"][2:])]
                 body.add(Row("크기", self.size[0], label("×"), self.size[1], note="가로 × 세로 (픽셀)"))
                 body.add(Row("위치", self.pos[0], label(","), self.pos[1], note="화면 왼쪽 위에서부터 (픽셀)"))
-            for key, title, note, put in self._options(t):
-                sw = Switch(small=True)
-                sw.toggled.connect(lambda on, f=put: f(self.tid, on))
-                self.rows[key] = body.add(Row(title, sw, note=note))
-            self.choices = {}                               # {키: (고르는 칸, 따르는 설정)}
-            if t.get("kind") == "window":
-                self._own_choice(body, "in_use", "reveal_when_active", "사용 중에는 보기", IN_USE_NOTE, core.set_in_use)
-                self.title_cb, self.title_ed = title_choice([("", "")] + list(TITLE_MODES))
-                self.title_cb.activated.connect(self._title_edited)
-                self.title_ed.textEdited.connect(self._title_edited)
-                body.add(Row("작업 표시줄 제목", self.title_ed, self.title_cb))
-            if t.get("kind") == "window" and not t.get("special"):
-                sw = Switch(small=True)
-                sw.toggled.connect(lambda on: core.set_boss(self.tid, on))
-                self.rows["boss"] = body.add(Row("보스 키로 함께 숨기기", sw, note="보스 키로 창을 숨길 때 이 창도 숨겨요. 꺼 둔 창도 숨겨요."))
-            if not t.get("special"):
-                self._own_choice(body, "spot", "spot_mouse", "마우스 주변만 보기", "", core.set_spot)
             self.sw_own = Switch(small=True)
             self.sw_own.setChecked(bool(self._ov))
             self.sw_own.toggled.connect(self._own_toggled)
@@ -1454,6 +1437,25 @@ class StyleDialog(QDialog):
         el.setContentsMargins(px(16), px(12), px(16), px(12))
         el.addWidget(self.editor)
         body.add(self.ed_box)
+        if tid is not None:
+            for key, title, note, put in self._options(t):
+                sw = Switch(small=True)
+                sw.toggled.connect(lambda on, f=put: f(self.tid, on))
+                self.rows[key] = body.add(Row(title, sw, note=note))
+            self.choices = {}                               # {키: (고르는 칸, 따르는 설정)}
+            if t.get("kind") == "window":
+                self._own_choice(body, "in_use", "reveal_when_active", "사용 중에는 보기", IN_USE_NOTE, core.set_in_use)
+            if not t.get("special"):
+                self._own_choice(body, "spot", "spot_mouse", "마우스 주변만 보기", "", core.set_spot)
+            if t.get("kind") == "window":
+                self.title_cb, self.title_ed = title_choice([("", "")] + list(TITLE_MODES))
+                self.title_cb.activated.connect(self._title_edited)
+                self.title_ed.textEdited.connect(self._title_edited)
+                body.add(Row("작업 표시줄 제목", self.title_ed, self.title_cb))
+            if t.get("kind") == "window" and not t.get("special"):
+                sw = Switch(small=True)
+                sw.toggled.connect(lambda on: core.set_boss(self.tid, on))
+                self.rows["boss"] = body.add(Row("보스 키로 함께 숨기기", sw, note="보스 키로 창을 숨길 때 이 창도 숨겨요. 꺼 둔 창도 숨겨요."))
         self.general = {}                                   # {설정 키: 스위치 줄}. 기본 효과에만
         if tid is None:
             for key, title, more in (("cover_titlebar", "제목 표시줄도 가리기", {}),

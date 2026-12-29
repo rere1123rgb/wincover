@@ -275,7 +275,7 @@ class Wizard(QDialog, OnScreen):
         # 그 밖의 설정
         box = Box()
         lay.addWidget(box)
-        self.sw = {k: Switch(small=True) for k in ("share_auto", "notify_cover", "hide_own_windows", "spot_mouse", "idle", "use_gpu")}
+        self.sw = {k: Switch(small=True) for k in ("share_auto", "notify_cover", "hide_own_windows", "spot_mouse", "idle", "notices", "use_gpu")}
         self.idle_min = QSpinBox()
         self.idle_min.setRange(1, 60)
         self.idle_min.setSuffix("분")
@@ -292,10 +292,13 @@ class Wizard(QDialog, OnScreen):
                      Row("자리 비움 시 가리기", self.idle_min, self.sw["idle"],
                          note="마우스와 키보드를 쓰지 않으면 %s, 다시 쓰면 원래대로 돌아와요."
                               % ("목록에 있는 것을 모두 가리고" if self.cfg["idle_mode"] == "all" else "가리는 중인 곳을 단색으로 바꾸고")), self.boss]}
+        self.r_notices = Row("창가리기 알림", self.sw["notices"],
+                             note="‘이 창을 가렸어요’ 같은 안내를 화면 구석에 잠깐 보여 줘요. 캡처와 화면 공유에는 안 나와요.")
         self.r_gpu = GpuRow(self.core, self.sw["use_gpu"])
-        for r in self.rows["share"] + self.rows["near"] + [self.r_gpu]:
+        for r in [self.r_notices] + self.rows["share"] + self.rows["near"] + [self.r_gpu]:
             box.add(r)
         lay.addStretch(1)
+        self.sw["notices"].setChecked(bool(self.cfg["notices"]))
         self.sw["use_gpu"].setChecked(bool(self.cfg.get("use_gpu", True)))
 
     def effect(self):
@@ -349,6 +352,7 @@ class Wizard(QDialog, OnScreen):
             elif not old or max(1, round(old / 60)) != self.idle_min.value():     # 30초처럼 정해 둔 값은 그대로
                 ch["idle_cover_sec"] = self.idle_min.value() * 60
             ch["panic_hotkey"] = self.boss.value()
+        ch["notices"] = self.sw["notices"].isChecked()
         ch["use_gpu"] = self.sw["use_gpu"].isChecked()
         return ch
 

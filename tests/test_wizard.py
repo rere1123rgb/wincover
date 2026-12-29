@@ -52,6 +52,15 @@ class WizardTest(unittest.TestCase):
         self.assertFalse(c["use_gpu"])
         self.assertTrue(w.open_picker)
 
+    def test_notices(self):
+        for usage in ("share", "near", "both"):
+            w = self.open(usage)
+            self.assertFalse(w.r_notices.isHidden() or w.sw["notices"].isChecked())
+        w.sw["notices"].setChecked(True)
+        w._next()
+        self.assertTrue(self.cfg["notices"])
+        self.assertTrue(self.open("share", False).sw["notices"].isChecked())
+
     def test_near(self):
         w = self.open("near")
         self.assertEqual(w.effect(), "blur")

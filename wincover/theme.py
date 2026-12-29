@@ -231,7 +231,7 @@ GLYPHS = {     # Windows 에 들어 있는 아이콘 글꼴의 글자(윈도우 
     "question": 0xE9CE, "info": 0xE946, "warn": 0xE7BA, "power": 0xE7E8, "star": 0xE734, "people": 0xE716,
     "cast": 0xEC15, "crop": 0xE7A8, "window": 0xE737, "click": 0xE8B0, "eye": 0xE890, "update": 0xE895,
     "save": 0xE74E, "edit": 0xE70F, "right": 0xE76C, "home": 0xE80F, "lab": 0xEC7A, "video": 0xE714,
-    "monitors": 0xEBC6, "bell": 0xEA8F, "work": 0xE821, "none": 0xE733, "remove": 0xE738,
+    "monitors": 0xEBC6, "bell": 0xEA8F, "bell_off": 0xE7ED, "work": 0xE821, "none": 0xE733, "remove": 0xE738,
 }
 
 _t = LIGHT

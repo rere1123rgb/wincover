@@ -637,7 +637,6 @@ class SettingsWindow(QWidget, OnScreen):
         v.addWidget(self.scope_note)
         b.add(w)
         b = p.box("가리기")
-        b.add(Row("제목 표시줄도 가리기", self._switch("cover_titlebar")))
         self.title_mode, self.title_text = title_choice(TITLE_MODES)
         self.title_mode.activated.connect(lambda i: core.set_value("title_mask", self.title_mode.itemData(i)))
         self.title_text.textEdited.connect(lambda t: core.set_value("title_text", t))
@@ -650,9 +649,10 @@ class SettingsWindow(QWidget, OnScreen):
                   help="켜짐: 흐리게 가려져 있어도 그 창을 평소처럼 클릭해서 쓸 수 있어요.\n"
                        "꺼짐: 가린 곳을 클릭해도 반응하지 않아요. 잘못 누르는 걸 막고 싶을 때 끄세요.\n\n"
                        "이미 추가한 것은 메인 화면의 목록에서 하나씩 바꾸세요."))
-        b.add(Row("페이드 효과", self._switch("fade"), note="가림을 풀 때 서서히 사라져요."))
+        b.add(Row("제목 표시줄도 가리기", self._switch("cover_titlebar")))
         self.r_mute = b.add(Row("가릴 때 소리도 끄기", self._switch("cover_mute"), note=MUTE_NOTE, help=MUTE_HELP))
         b.add(Row("가린 곳에 테두리 표시", self._switch("share_border"), note="내 화면에만 보여요."))
+        b.add(Row("페이드 효과", self._switch("fade"), note="가림을 풀 때 서서히 사라져요."))
         b.add(Row("빼거나 삭제할 때 확인하기", self._switch("confirm_remove")))
         b.add(Row("최근 이미지 기억하기", self._switch("keep_images"),
                   note="‘이미지’ 효과에서 고른 이미지를 3개까지 기억해요. 끄면 기록도 지워져요."))
@@ -670,6 +670,7 @@ class SettingsWindow(QWidget, OnScreen):
     def _own(self, p):
         core = self.core
         b = self.marks["own"] = p.box("창가리기 창")
+        self.r_hide = b.add(Row("캡처·녹화·화면 공유에서 숨기기", self._switch("hide_own_windows"), note=HIDE_NOTE))
         self.own_view = b.add(OwnPreview())
         self.own_name = QComboBox()
         for key, text in (("off", "그대로"), ("clear", "지우기"), ("custom", "바꾸기")):
@@ -683,7 +684,6 @@ class SettingsWindow(QWidget, OnScreen):
         self.own_text.textEdited.connect(lambda t: core.set_value("own_name_text", t))
         self.own_icons = b.add(Row("아이콘", button("파일에서…", on_click=self._pick_icon))).add_below(IconStrip())
         self.own_icons.picked.connect(lambda k: core.set_value("own_icon", k))
-        self.r_hide = b.add(Row("캡처·녹화·화면 공유에서 숨기기", self._switch("hide_own_windows"), note=HIDE_NOTE))
         b.add(Row("창가리기 알림", self._switch("notices"),
                   note="‘이 창을 가렸어요’, ‘회의가 시작돼서 모두 가렸어요’ 같은 안내를 화면 구석에 잠깐 보여 줘요. "
                        "캡처와 화면 공유에는 안 나와요."))
@@ -692,6 +692,25 @@ class SettingsWindow(QWidget, OnScreen):
 
     def _auto(self, p):
         core = self.core
+        b = p.box("항상 가리기")
+        r = b.add(Row("항상 가릴 프로그램", button("추가…", on_click=self._add_auto_app),
+                      note="창이 열리면 자동으로 가려요."))
+        self.app_chips = r.add_below(Chips())
+        self.app_chips.removed.connect(lambda v, name: core.take_out("auto_apps", v, name))
+        r = b.add(Row("항상 가릴 창 제목", note="제목에 이 글자가 들어 있으면 자동으로 가려요."))
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(px(8))
+        self.kw = QLineEdit()
+        self.kw.setPlaceholderText("예: 카카오톡")
+        self.kw.setAccessibleName("항상 가릴 창 제목")
+        self.kw.returnPressed.connect(self._add_keyword)
+        h.addWidget(self.kw, 1)
+        h.addWidget(button("추가", on_click=self._add_keyword))
+        r.add_below(w)
+        self.kw_chips = r.add_below(Chips())
+        self.kw_chips.removed.connect(lambda v, name: core.take_out("title_keywords", v, name))
         b = p.box("방송·회의")
         self.r_share = b.add(Row("방송·회의 중 자동 가리기", self._switch("share_auto"),
                                  help="방송 프로그램이 켜져 있거나 통화·회의를 하는 동안 목록에 있는 것을 모두 가리고, "
@@ -720,25 +739,6 @@ class SettingsWindow(QWidget, OnScreen):
                   note="깜빡 잊고 가리지 않은 채 자리를 비웠다가 PC가 잠겼을 때(Win+L, 절전) 도움이 돼요. "
                        "잠금을 풀어도 [가림 풀기]를 누를 때까지 가려 둬요."))
         self.r_lock_mode = b.add(self._ways("lock_mode", LOCK_MODES))
-        b = p.box("항상 가리기")
-        r = b.add(Row("항상 가릴 프로그램", button("추가…", on_click=self._add_auto_app),
-                      note="창이 열리면 자동으로 가려요."))
-        self.app_chips = r.add_below(Chips())
-        self.app_chips.removed.connect(lambda v, name: core.take_out("auto_apps", v, name))
-        r = b.add(Row("항상 가릴 창 제목", note="제목에 이 글자가 들어 있으면 자동으로 가려요."))
-        w = QWidget()
-        h = QHBoxLayout(w)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(px(8))
-        self.kw = QLineEdit()
-        self.kw.setPlaceholderText("예: 카카오톡")
-        self.kw.setAccessibleName("항상 가릴 창 제목")
-        self.kw.returnPressed.connect(self._add_keyword)
-        h.addWidget(self.kw, 1)
-        h.addWidget(button("추가", on_click=self._add_keyword))
-        r.add_below(w)
-        self.kw_chips = r.add_below(Chips())
-        self.kw_chips.removed.connect(lambda v, name: core.take_out("title_keywords", v, name))
 
     def _ways(self, key, ways):
         """가리는 방법을 고르는 줄."""
@@ -753,7 +753,6 @@ class SettingsWindow(QWidget, OnScreen):
         self.peek_note = p.add(label("", "note", wrap=True))        # 공유 화면에서는 어떻게 되는지
         self.peek_note.setContentsMargins(px(4), 0, px(4), px(3))
         b = p.box()
-        self.keys.append(b.add(HotkeyRow(self.core, "reveal_key", REVEAL_NOTE)))
         b.add(Row("사용 중에는 보기", self._switch("reveal_when_active"),
                   note="가린 창을 쓰는 동안 보이고, 다른 창으로 옮겨 가면 다시 가려요."))
         self.r_type = b.add(Row("입력 중에는 보기", self._switch("reveal_typing")))
@@ -764,6 +763,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.typing.setSuffix("초")
         self.typing.valueChanged.connect(lambda v: self.core.set_value("reveal_typing_sec", round(float(v), 1)))
         self.r_typing = b.add(Row("입력을 멈춘 뒤 다시 가리기까지", self.typing, sub=True))
+        self.keys.append(b.add(HotkeyRow(self.core, "reveal_key", REVEAL_NOTE)))
         b = p.box()
         b.add(Row("마우스 주변만 보기", self._switch("spot_mouse"), note="가린 채로 마우스가 있는 곳 주변만 보여요."))
         self.spot = {}
@@ -917,7 +917,6 @@ class SettingsWindow(QWidget, OnScreen):
     def _advanced(self, p):
         core = self.core
         b = p.box()
-        self.r_gpu = b.add(GpuRow(core, self._switch("use_gpu")))
         self.r_remote = b.add(Row(
             "원격 접속 호환 모드", self._switch("remote_view"),
             note=REMOTE_NOTE,
@@ -929,6 +928,7 @@ class SettingsWindow(QWidget, OnScreen):
         else:
             b.add(Row("관리자 권한으로 다시 시작", button("다시 시작", on_click=self.main.relaunch_admin),
                       note="관리자 권한으로 실행한 프로그램이 제대로 가려지지 않을 때 필요해요."))
+        self.r_gpu = b.add(GpuRow(core, self._switch("use_gpu")))
         b = p.box()
         b.add(Row("설정 파일", button("내보내기…", on_click=self._export), button("가져오기…", on_click=self._import),
                   help="고른 이미지 파일의 위치도 들어가요. 창 목록은 이 PC에서만 쓸 수 있어서 들어가지 않아요."))

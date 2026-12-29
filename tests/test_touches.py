@@ -314,6 +314,17 @@ class SettingsRowTest(Base):
 
 
 class QuietTest(test_notice.Case):
+    def test_bell(self):
+        b = self.win.btn_bell
+        off = b.property("wcIcon")[0]
+        self.assertIn("꺼짐", b.toolTip())
+        b.click()
+        self.assertTrue(self.cfg["notices"])
+        self.assertIn("켜짐", b.toolTip())
+        self.assertNotEqual(b.property("wcIcon")[0], off)
+        self.core.set_option("notices", False)
+        self.assertEqual(b.property("wcIcon")[0], off)
+
     def test_only_the_tray_hint_by_itself(self):
         self.assertFalse(config.DEFAULTS["notices"])
         self.core.notify.emit("가")

@@ -1713,6 +1713,7 @@ class Engine:
         self._popups = {}           # 가린 창이 지금 띄운 메뉴·목록 창 -> 그 가린 창의 id
         self._last_auto = 0.0
         self._in_auto = False
+        self._auto_due = False      # 창이 잇달아 떠서 미뤄 둔 자동 가리기 검사가 있다
         self._decoy_cache = None       # (exe, 시각, hwnd)
         self._decoys = decoys.Painter(lambda oid: self.post("decoy", oid), log)
         self._decoy_times = {}         # 위장 화면 이름표 -> (처음 뜬 때, 마지막으로 본 때, 처음 뜬 시각)
@@ -2004,6 +2005,8 @@ class Engine:
                                  ("titles", self._sync_titles), ("gc", self._gc_cache),
                                  ("dialogs", self._scan_dialogs), ("names", self._sync_name_hook)):
                     self._stage(name, fn)
+            if self._auto_due and time.monotonic() - self._last_auto >= 0.1:
+                self._stage("auto", self._auto_soon)
             self._stage("reopen", self._watch_new)
             self._stage("idle", self._check_idle)
             self._stage("reveal", self._poll_reveal)
@@ -2154,12 +2157,15 @@ class Engine:
 
     # ------------------------------------------------- 앱 자동 적용
     def _auto_soon(self):
-        """새 창이 뜨거나 앞 창이 바뀌면 바로 자동 가리기를 검사한다(1초 주기를 기다리지 않게). 초당 10번까지."""
-        if self._in_auto or not (self.cfg.get("auto_apps") or self.cfg.get("title_keywords")):
+        """새 창이 뜨거나 앞 창이 바뀌면 바로 자동 가리기를 검사한다(1초 주기를 기다리지 않게). 초당 10번까지, 넘치면 잠깐 뒤에."""
+        if not (self.cfg.get("auto_apps") or self.cfg.get("title_keywords")):
             return
         now = time.monotonic()
-        if now - self._last_auto < 0.1:
+        if self._in_auto or now - self._last_auto < 0.1:
+            self._auto_due = True
+            self._kick()
             return
+        self._auto_due = False
         self._last_auto = now
         self._in_auto = True
         try:
