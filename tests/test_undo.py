@@ -43,7 +43,11 @@ class FakeEngine:
         elif a[0] in ("swap", "note", "restore"):
             getattr(self, "_" + a[0])(*a[1:])
         elif a[0] == "undo":
-            self._revert(a[1]["before"], a[1]["after"])
+            self._revert(a[1]["before"], a[1]["after"], a[1].get("aim"))
+        elif a[0] == "aim":             # 진짜 것은 dev/engine/main/aim.py 가 본다
+            old = self.rows.pop(a[1])
+            first = eng.window_text(a[2]) or "새 창"
+            self.rows[a[2]] = dict(old, id=a[2], first=first, label=old["label"] if old.get("named") else first, closed=False, trace=None, who=None)
         elif a[0] == "set_up":
             self._set_up(self.rows[a[1]], a[2])
         elif a[0] == "in_use":
@@ -67,6 +71,9 @@ class FakeEngine:
 
     def _ruled(self, i):
         return False
+
+    def _forget(self, i):
+        pass
 
     def _find(self, i):
         return self.rows.get(i)

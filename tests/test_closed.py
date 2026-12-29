@@ -223,6 +223,57 @@ class ListTest(unittest.TestCase):
         self.assertEqual(list(m._style_dlgs.values()), [d])
         d.reject()
 
+    def picker(self, m):
+        titles = {21: "새 이름 - 메모장", 22: "다른 창 - 메모장"}
+        self.eng.title_of = lambda h: titles.get(h, "")
+        for p in (mock.patch.multiple(eng, list_windows=lambda: list(titles.items()), window_exe=lambda h: ("", "notepad.exe"), window_text=lambda h: titles.get(h, ""),
+                                      window_thumbnail=lambda *a: None),):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_another_window_for_a_closed_one(self):
+        """닫힌 창의 [다시 지정]: 고른 창이 이름과 설정을 그대로 이어받고, 되돌릴 수 있다."""
+        look = {"cover_mode": "solid"}
+        t, _other = self.put(closed("notepad.exe", "옛 이름", style=look, enabled=False), dict(window(22, "다른 창"), trace=trace("notepad.exe", "다른 창").state()))
+        m = self.main()
+        self.picker(m)
+        m._rows[t["id"]].btn_aim.click()
+        d = m._picker
+        self.assertTrue(d.cb_auto.isHidden() and d.btn_all.isHidden() and not d.about.isHidden())
+        d.cards[22].clicked.emit(False)
+        self.assertIn("이미 목록에", d.about.text())
+        d.cards[21].clicked.emit(True)                      # 하나만 고른다
+        self.assertEqual([h for h, c in d.cards.items() if c.selected], [21])
+        d.confirm()
+        r = self.eng.rows[21]
+        self.assertEqual((r["uid"], r["style"], r["enabled"], r["closed"], t["id"] in self.eng.rows), (t["uid"], look, False, False, False))
+        self.assertTrue(self.core.undo())
+        self.assertNotIn(21, self.eng.rows)
+        r = self.eng.rows[t["id"]]
+        self.assertEqual((r["uid"], r["style"], r["closed"], r["trace"]["marks"]), (t["uid"], look, True, t["trace"]["marks"]))
+        m._rows.clear()
+        m.open_picker()                                     # 그 뒤의 [창 추가]는 여러 개를 고른다
+        self.assertIsNone(m._picker.one)
+        m._picker.close()
+
+    def test_another_window_in_the_settings(self):
+        """설정 창에서 고른 창은 [확인]을 눌러야 바뀐다. 붙인 이름은 그대로다."""
+        self.put(dict(window(7, "내 이름", in_use=None, named=True, first="메모장"), trace=trace("notepad.exe", "메모").state()))
+        m = self.main()
+        self.picker(m)
+        for ok in (False, True):
+            m.open_style(7)
+            d, = m._style_dlgs.values()
+            d.r_window.controls[0].click()
+            self.assertNotIn(7, m._picker.cards)
+            m._picker._double(m._picker.cards[21])
+            m._picker.confirm()
+            self.assertIn("새 이름", d.r_window.note.text())
+            self.assertIn(7, self.eng.rows)
+            d.accept() if ok else d.reject()
+            m._style_dlgs.clear()
+        self.assertEqual([(i, r["label"]) for i, r in self.eng.rows.items()], [(21, "내 이름")])
+
     def test_preset(self):
         """프리셋에는 닫힌 창도 담기고, 적용할 때 열려 있지 않은 창은 닫힌 창으로 들어온다."""
         titles, exes = {7: "메모.txt - 메모장", 8: "친구 하나", 9: "카카오톡"}, {7: "notepad.exe", 8: "kakaotalk.exe", 9: "kakaotalk.exe"}

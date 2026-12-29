@@ -355,6 +355,38 @@ class ElidedLabel(QLabel):
 
 
 # ------------------------------------------------------------------ 설정 줄
+class BellMark(QWidget):
+    """알림 스위치 옆의 종. 스위치를 따라 바뀌고, 눌러도 스위치가 바뀐다."""
+
+    def __init__(self, switch):
+        super().__init__()
+        self.switch, self.shown = switch, ""
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        switch.installEventFilter(self)
+
+    def name(self):
+        return "bell" if self.switch.isChecked() else "bell_off"
+
+    def sizeHint(self):
+        return QSize(px(18), px(18))
+
+    minimumSizeHint = sizeHint
+
+    def eventFilter(self, o, ev):
+        if ev.type() == QEvent.Paint and self.shown != self.name():     # 신호 없이 바뀌었을 때도
+            self.update()
+        return False
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.LeftButton and self.rect().contains(ev.position().toPoint()):
+            self.switch.click()
+
+    def paintEvent(self, ev):
+        self.shown = self.name()
+        p = QPainter(self)
+        theme.paint_icon(p, self.shown, QRectF(self.rect()), theme.c("muted"))
+
+
 class Row(QWidget):
     """설정 한 줄: 왼쪽에 이름(+ ?)과 한 줄 설명, 오른쪽에 스위치·단추. Box 안에 쌓는다.
     sub = 바로 윗줄에 딸린 줄(들여쓴다)."""

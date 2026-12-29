@@ -1130,6 +1130,9 @@ def chosen(t):
                 label=t["label"] if region or t.get("named") else None, rect=tuple(t["rect"]) if region else None)
 
 
+AIM = ("id", "closed", "trace", "who", "auto", "stand", "hid")       # 목록의 한 줄에서 어느 창인지를 말하는 것
+
+
 def window_who(hwnd):
     """저장해 둔 창 번호가 아직 그 창의 것인지 알아보는 값: [프로세스 번호, 스레드 번호, 창 종류].
     창이 닫히면 번호를 다른 창이 다시 쓸 수 있다. 제목은 개인 정보일 수 있어 쓰지 않는다."""
@@ -2321,6 +2324,23 @@ class Engine:
     def _reopen(self, h, first=False):
         o = None if h in self._dismissed or self._early() or not is_pickable(h) else self._closed_for(h, first)
         return o is not None and self._take(o, h)
+
+    def _retarget(self, o, h):
+        """항목 o 를 창 h 로 옮긴다. 이름·설정·켜짐은 그대로다. h 가 이미 목록에 있으면 그 항목은 이 항목이 된다."""
+        if o.kind != "window" or o.special or o.parent is not None or h == o.id or not is_pickable(h):
+            return False
+        row = self._row(o)
+        how = dict(row, trace=None, stand=None, auto=None, hid=False)
+        if o.closed:
+            self._forget(o.id)
+        else:
+            self._dismissed.add(o.id)
+            self._remove(o.id, notify=False)
+        self._dismissed.discard(h)
+        if self._add(h, how=how):
+            return True
+        self._restore(row)
+        return False
 
     def _late(self, h):
         """'항상 가릴' 목록 때문에 먼저 가린 창이, 제목이 정해지고 보니 닫힌 창이었으면 그 모습으로 바꾼다."""
@@ -4839,7 +4859,7 @@ class Engine:
         finally:
             self._draining = False
 
-    BY_ID = {"set_up", "toggle", "enable", "remove", "rename", "style", "lock", "in_use", "spot", "boss", "hide", "own_title", "adjust", "rect"}     # 목록의 번호를 받는 명령
+    BY_ID = {"set_up", "toggle", "enable", "remove", "rename", "style", "lock", "in_use", "spot", "boss", "hide", "own_title", "adjust", "rect", "aim"}     # 목록의 번호를 받는 명령
 
     def _drain_once(self):
         changed = False
@@ -4869,7 +4889,7 @@ class Engine:
                 elif op == "note":
                     self._note(*cmd[1:])
                 elif op == "undo":
-                    self._revert(cmd[1]["before"], cmd[1]["after"])
+                    self._revert(cmd[1]["before"], cmd[1]["after"], cmd[1].get("aim"))
                     changed = True
                 elif op == "set_up":
                     if self._find(cmd[1]):
@@ -4932,6 +4952,9 @@ class Engine:
                 elif op == "lab_panel":
                     self._set_lab(*cmd[1:])
                     changed = True
+                elif op == "aim":           # 이 항목이 가릴 창을 바꾼다
+                    o = self._find(cmd[1])
+                    changed |= bool(o) and self._retarget(o, int(cmd[2]))
                 elif op == "rename":        # 목록에 보이는 이름 바꾸기
                     o = self._find(cmd[1])
                     name = (cmd[2] or "").strip()
@@ -5090,8 +5113,14 @@ class Engine:
         if old:
             e["before"] = [dict(r, **old) for r in e[key]]
 
-    def _revert(self, before, after):
-        """되돌리기: before 에서 after 로 바뀐 것만 되돌린다. 그 뒤에 또 달라진 것은 그대로 둔다(그때 들어온 것을 꺼 두었으면 뺀다)."""
+    def _revert(self, before, after, aimed=None):
+        """되돌리기: before 에서 after 로 바뀐 것만 되돌린다. 그 뒤에 또 달라진 것은 그대로 둔다(그때 들어온 것을 꺼 두었으면 뺀다).
+        aimed = 가릴 창을 바꾼 항목: 먼저 바꾸기 전의 창으로 돌려놓는다."""
+        old, cur = (next((r for r in rows if r["uid"] == aimed), None) for rows in (before, self._own_rows()))
+        if old and cur:
+            self._remove(cur["id"], notify=False)
+            self._forget(cur["id"])
+            self._restore(dict(cur, **{k: old.get(k) for k in AIM}, **({} if cur.get("named") else {"label": old["label"]})))
         was, then, now = ({r["uid"]: r for r in rows} for rows in (before, after, self._own_rows()))
         for i, r in was.items():
             if i in then and i in now:

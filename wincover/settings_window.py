@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, Q
 from . import APP_NAME, config, disguise, meeting, ownicons, report, shell, theme
 from . import version as _version
 from . import boss
-from .controls import (HelpDot, NavButton, OnScreen, Page, Row, ScopeCard, Switch, ToastBar, button, icon_button, label, rich_tip,
+from .controls import (BellMark, HelpDot, NavButton, OnScreen, Page, Row, ScopeCard, Switch, ToastBar, button, icon_button, label, rich_tip,
                        run, screen_at_cursor, set_checked, set_quietly, show_if)
 from .gui import (BOSS_HELP, HOTKEY_LABELS, IDLE_MODES, LOCK_MODES, SCOPES, FlowLayout, HotkeyEdit, ask, ask_text, build_label,
                   confirm_capture_only, confirm_monitor_cover, icon_pixmap, josa, make_icon, preset_lines, preset_summary,
@@ -684,7 +684,8 @@ class SettingsWindow(QWidget, OnScreen):
         self.own_text.textEdited.connect(lambda t: core.set_value("own_name_text", t))
         self.own_icons = b.add(Row("아이콘", button("파일에서…", on_click=self._pick_icon))).add_below(IconStrip())
         self.own_icons.picked.connect(lambda k: core.set_value("own_icon", k))
-        b.add(Row("창가리기 알림", self._switch("notices"),
+        s = self._switch("notices")
+        b.add(Row("창가리기 알림", BellMark(s), s,
                   note="‘이 창을 가렸어요’, ‘회의가 시작돼서 모두 가렸어요’ 같은 안내를 화면 구석에 잠깐 보여 줘요. "
                        "캡처와 화면 공유에는 안 나와요."))
         b.add(Row("창가리기 창도 가리기 대상에 포함", self._switch("pick_own_windows"),

@@ -325,6 +325,17 @@ class QuietTest(test_notice.Case):
         self.core.set_option("notices", False)
         self.assertEqual(b.property("wcIcon")[0], off)
 
+    def test_bell_beside_the_switch(self):
+        s = self.win.show_settings("general") or self.win._settings
+        mark = s.findChild(controls.BellMark)
+        for on in (True, False):
+            self.core.set_option("notices", on)         # 메인 창의 종을 눌렀을 때처럼 밖에서 바뀐다
+            QApplication.processEvents()
+            mark.grab()
+            self.assertEqual(mark.shown, "bell" if on else "bell_off")
+        QTest.mouseClick(mark, Qt.LeftButton)
+        self.assertTrue(self.cfg["notices"])
+
     def test_only_the_tray_hint_by_itself(self):
         self.assertFalse(config.DEFAULTS["notices"])
         self.core.notify.emit("가")

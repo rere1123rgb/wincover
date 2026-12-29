@@ -480,6 +480,18 @@ class Core(QObject):
     def add_window(self, hwnd, label):
         self.engine.post("add", hwnd, label)
 
+    def aim(self, tid, hwnd, name=""):
+        """목록의 항목 하나가 가릴 창을 바꾼다. 이름과 설정은 그대로."""
+        t = self.target(tid)
+        if t is None or t["kind"] != "window" or hwnd == t["id"]:
+            return
+        name = name or self._name_of(t)
+        e = {"type": "change", "text": "‘%s’ 창 바꾸기" % name, "aim": t["uid"]}
+        for cmd in (("note", e, "before"), ("aim", tid, hwnd), ("note", e, "after")):
+            self.engine.post(*cmd)
+        self._push_undo(e)
+        self.removed.emit("‘%s’ 항목의 창을 바꿨어요" % name)
+
     def enable(self, hwnd, on):
         self.engine.post("enable", hwnd, bool(on))
         t = None if on else self.target(hwnd)
@@ -1665,9 +1677,11 @@ class Core(QObject):
         self._flush()
 
     # ---- 화면에서 직접 클릭해서 고르기
-    def start_pick(self):
+    def start_pick(self, then=None):
+        """then(창, 이름) = 고른 창으로 할 일. 없으면 목록에 넣는다."""
         if self._pick_timer:
             return
+        self._pick_then = then
         self._pick_left = bool(_user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000)
         self._pick_esc = bool(_user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000)
         self._pick_t0 = 0
@@ -1718,7 +1732,7 @@ class Core(QObject):
         self.pick_added = bool(h)       # _end_pick 이 곧바로 창에 알리므로 먼저 정한다
         self._end_pick()
         if h:
-            self.add_window(h, eng.window_label(h))
+            (self._pick_then or self.add_window)(h, eng.window_label(h))
         else:
             self.notify.emit("가릴 수 있는 창이 없는 곳이에요")
 
@@ -2487,10 +2501,11 @@ class PickerDialog(QDialog):
     pick_screen = Signal()          # [화면에서 직접 선택]
     _thumb = Signal(int, object)
 
-    def __init__(self, core, parent):
+    def __init__(self, core, parent, one=None, then=None):
+        """one = 가릴 창을 바꿀 항목(목록의 한 줄). 그러면 하나만 고르고, 고른 것을 then(창, 이름)에 넘긴다."""
         super().__init__(parent)
-        self.core = core
-        self.setWindowTitle("가릴 창 선택")
+        self.core, self.one, self.then = core, one, then
+        self.setWindowTitle("‘%s’ 창 바꾸기" % core._name_of(one) if one else "가릴 창 선택")
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.card_min = px(214)
         self.gap = px(10)
@@ -2522,6 +2537,8 @@ class PickerDialog(QDialog):
         self.btn_none = button("전체 해제", on_click=lambda: self.select_all(False))
         line.addWidget(self.btn_all)
         line.addWidget(self.btn_none)
+        self.about = label("", "note")
+        line.addWidget(self.about)
         line.addStretch(1)
         lay.addLayout(line)
 
@@ -2552,6 +2569,9 @@ class PickerDialog(QDialog):
         bot.addWidget(self.ok)
         bot.addWidget(button("취소", on_click=self.reject))
         lay.addLayout(bot)
+        for w in (self.btn_all, self.btn_none, self.cb_auto):
+            w.setVisible(one is None)
+        self.about.setVisible(one is not None)
 
         self._fit_to_screen(parent)
         self.reload()
@@ -2597,6 +2617,8 @@ class PickerDialog(QDialog):
         dpr = self.devicePixelRatioF()
         mw = int(px(400) * dpr)
         for hwnd, name in wins:
+            if self.one and hwnd == self.one["id"]:
+                continue
             try:
                 title = self.core.engine.title_of(hwnd).strip() or "(제목 없음)"
             except Exception:
@@ -2606,7 +2628,7 @@ class PickerDialog(QDialog):
                             app_name(exe) or "알 수 없는 프로그램", path, exe, hwnd in covered, covered.get(hwnd, False))
             card.set_selected(hwnd in keep)
             card.clicked.connect(lambda shift, c=card: self._click(c, shift))
-            card.activated.connect(lambda: QTimer.singleShot(0, self.confirm))
+            card.activated.connect(lambda c=card: self._double(c))
             self.cards[hwnd] = card
             if hwnd in self._thumbs:
                 card.set_image(self._thumbs[hwnd])
@@ -2671,6 +2693,8 @@ class PickerDialog(QDialog):
     # ---- 선택
     def _click(self, card, shift):
         """Shift 를 누른 채면 지난번에 누른 창부터 여기까지 그 창과 같은 상태로(이미 가리는 중인 것은 건너뛴다)."""
+        if self.one:
+            return self._only(card, not card.selected)
         cards, first = self._shown(), self.cards.get(self._last)
         if shift and first in cards and first is not card:
             i, j = sorted((cards.index(first), cards.index(card)))
@@ -2682,6 +2706,17 @@ class PickerDialog(QDialog):
             self._last = card.hwnd
         self._sel_changed()
 
+    def _only(self, card, on=True):
+        for c in self.cards.values():
+            if c.selected != (on and c is card):
+                c.set_selected(on and c is card)
+        self._sel_changed()
+
+    def _double(self, card):
+        if self.one:
+            self._only(card)
+        QTimer.singleShot(0, self.confirm)
+
     def select_all(self, on):
         """보이는 창을 모두 선택하거나, 선택한 것을 모두 푼다(검색에 걸러져 안 보이는 것까지)."""
         for c in self._shown() if on else self.cards.values():
@@ -2690,7 +2725,7 @@ class PickerDialog(QDialog):
         self._sel_changed()
 
     def keyPressEvent(self, ev):
-        if ev.matches(QKeySequence.SelectAll):
+        if ev.matches(QKeySequence.SelectAll) and not self.one:
             self.select_all(True)
         else:
             super().keyPressEvent(ev)
@@ -2700,12 +2735,20 @@ class PickerDialog(QDialog):
         self.btn_all.setEnabled(any(not (c.selected or c.on) for c in self._shown()))
         self.btn_none.setEnabled(n > 0)
         self.ok.setEnabled(n > 0)
+        if self.one:
+            self.ok.setText("선택")
+            self.about.setText("이미 목록에 있는 창이에요. 선택하면 그 항목은 이 항목으로 합쳐져요." if any(c.selected and c.covered for c in self.cards.values())
+                               else "이름과 설정은 그대로 두고 가릴 창만 바꿔요.")
+            return
         self.ok.setText("%d개 가리기" % n if n else "가리기")
 
     def confirm(self):
         items = [(c.hwnd, c.label, c.covered, c.exe) for c in self.cards.values() if c.selected]
         if not items:
             return
+        if self.one:
+            self.then(*items[0][:2])
+            return self.accept()
         self.core.add_windows(items, self.cb_auto.isChecked())
         self.accept()
 
@@ -3100,6 +3143,10 @@ class TargetRow(QFrame):
         self.btn_remove = button("빼기" if self.is_window else "삭제", "flat",
                                  tip="" if not self.is_window else "목록에서 빼요. " + (CLOSED_OUT[:-1] if self.closed else "창은 닫히지 않아요"),
                                  on_click=lambda: core.request_remove(self.tid, self.window()))
+        self.btn_aim = None
+        if self.closed:
+            self.btn_aim = button("다시 지정", "flat", tip="이름과 설정은 그대로 두고 가릴 창만 다시 골라요", on_click=lambda: owner.pick_for(self.tid))
+            btns.addWidget(self.btn_aim)
         btns.addWidget(self.btn_style)
         btns.addWidget(self.btn_remove)
         lay.addLayout(btns)
@@ -3640,7 +3687,7 @@ class MainWindow(QWidget, OnScreen):
                 w = make()
                 setattr(self, attr, w)
                 if w.testAttribute(Qt.WA_DeleteOnClose):
-                    w.destroyed.connect(lambda *_: setattr(self, attr, None))
+                    w.destroyed.connect(lambda *_, n=id(w): setattr(self, attr, None) if id(getattr(self, attr)) == n else None)   # 그새 또 연 것은 둔다
             if w.isMinimized():
                 w.showNormal()
             w.show()
@@ -3674,9 +3721,19 @@ class MainWindow(QWidget, OnScreen):
             return PresetDialog(self.core, self)
         return self._open("_preset_dlg", make)
 
+    def _drop_picker(self):
+        if self._picker is not None:
+            try:
+                self._picker.close()
+            except RuntimeError:
+                pass
+            self._picker = None
+
     def open_picker(self):
         if not self.isVisible():
             self.show_and_raise()
+        if self._picker is not None and self._picker.one:       # 항목 하나의 창을 바꾸려던 것
+            self._drop_picker()
 
         def make():
             d = PickerDialog(self.core, self)
@@ -3684,11 +3741,26 @@ class MainWindow(QWidget, OnScreen):
             return d
         return self._open("_picker", make)
 
+    def pick_for(self, tid, then=None):
+        """목록의 항목 하나가 가릴 창을 다시 고른다. then 이 없으면 고른 대로 바로 바꾼다."""
+        t = self.core.target(tid)
+        if t is None:
+            return
+        self._drop_picker()
+        then = then or (lambda h, _label: self.core.aim((self.core.target(tid, t["uid"]) or t)["id"], h))
+
+        def make():
+            d = PickerDialog(self.core, self._owner(), t, then)
+            d.pick_screen.connect(lambda: self.core.start_pick(then))
+            return d
+        self._open("_picker", make)
+
     def open_style(self, tid):
         key = (self.core.target(tid) or {}).get("uid")
         d = self._style_dlgs.get(key)
         if d is None:
             d = self._style_dlgs[key] = StyleDialog(self.core, tid, self)
+            d.pick_window.connect(self.pick_for)
             d.destroyed.connect(lambda *_: self._style_dlgs.pop(key, None))
         try:
             d.show()

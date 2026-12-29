@@ -1293,11 +1293,13 @@ class StyleEditor(QWidget):
                                 (self.tf_box, plain and typed), (self.tx_box, plain and typed), (self.g_box, not plain and mode != "hide"),
                                 (self.opacity, mode != "hide"), (self.desc, mode in MODE_DESC)) if on]
 
-    def tallest(self):
-        """어느 효과를 고르고 무엇을 적어도 들어가는 높이. 이만큼 잡아 두면 고를 때마다 창이 커졌다 작아졌다 하지 않는다."""
+    def tallest(self, typed=None):
+        """어느 효과를 골라도 들어가는 높이. 이만큼 잡아 두면 고를 때마다 아래쪽이 오르내리지 않는다. typed = 표시할 문구의 모양을 고르는
+        줄까지. 정하지 않으면 문구를 적어 두었을 때만 친다(적지 않는 사람에게는 빈자리로만 보인다)."""
+        typed = bool(self._v.get("cover_text")) if typed is None else typed
         gap = self.layout().spacing()
         self.bar.layout().activate()
-        return self.bar.sizeHint().height() + max(sum(w.sizeHint().height() + gap for w in self._rows(m)) for m, _name in MODES)
+        return self.bar.sizeHint().height() + max(sum(w.sizeHint().height() + gap for w in self._rows(m, typed)) for m, _name in MODES)
 
     # ---- 사용자가 바꿈
     def _emit(self, key, value):
@@ -1390,9 +1392,12 @@ def sync_mute_row(row, scope):
 class StyleDialog(QDialog):
     """바꾸는 동안 바로 미리 보이고, [확인]을 눌러야 확정된다. tid=None 이면 모든 대상에 쓰는 기본 효과."""
 
+    pick_window = Signal(object, object)    # 가릴 창을 다시 고르게 해 달라: (번호, 고른 것을 받을 함수)
+
     def __init__(self, core, tid=None, parent=None):
         super().__init__(parent)
         self.core, self.tid = core, tid
+        self._aim = None                                    # 새로 고른 창 (창, 이름). [확인]을 눌러야 바뀐다
         t = (core.target(tid) or {}) if tid is not None else {}
         self.setAttribute(Qt.WA_DeleteOnClose)
         self._row = t                                       # 바꾸기 전의 모습
@@ -1418,6 +1423,10 @@ class StyleDialog(QDialog):
                 self.name.setMinimumWidth(px(230))
                 self.name.setCursorPosition(0)
                 body.add(Row("이름", self.name))
+            self.r_window = None
+            if t.get("kind") == "window" and not t.get("special"):
+                self.r_window = body.add(Row("가릴 창", button("바꾸기…", tip="이름과 설정은 그대로 두고 가릴 창만 다시 골라요",
+                                                            on_click=lambda: self.pick_window.emit(self.tid, self._aimed)), note=" "))
             if self._is_region(t):
                 self._late = QTimer(self, singleShot=True, interval=500)        # 보낸 값이 영역에 닿을 때까지
                 self._late.timeout.connect(self._sync)
@@ -1518,6 +1527,20 @@ class StyleDialog(QDialog):
         self._late.start()
         self.core.set_rect(self.tid, self._sent)
 
+    def _aimed(self, h, name):
+        """가릴 창을 새로 골랐다."""
+        try:
+            self._aim = (h, name) if h != self.tid else None
+            self._sync()
+        except RuntimeError:            # 고르는 사이에 이 창을 닫았다
+            pass
+
+    def _window_note(self, t):
+        name = eng.strip_exe_suffix((self._aim[1] if self._aim else self.core.engine.title_of(t["id"]) if not t.get("closed") else "") or "")
+        name = name if len(name) <= 36 else name[:35] + "…"
+        return "[확인]을 누르면 ‘%s’ 창으로 바꿔요" % name if self._aim else name or (
+            "닫혀 있어요. 다시 열어도 찾지 못하면 직접 골라 주세요" if t.get("closed") else "(제목 없음)")
+
     def _title_edited(self, *_):
         mode = self.title_cb.currentData()
         self.title_ed.setEnabled(mode == "custom")
@@ -1550,6 +1573,8 @@ class StyleDialog(QDialog):
                 old.update(label=self._row.get("label"), named=self._row.get("named"))
             if old:
                 self.core.push_edit_undo(self._row, old, name)
+            if self._aim:
+                self.core.aim(self.tid, self._aim[0], name)
         self._force = True
         super().accept()
 
@@ -1583,6 +1608,7 @@ class StyleDialog(QDialog):
             need = host.layout().totalHeightForWidth(w - m.left() - m.right())
             if need <= 0:
                 need = host.sizeHint().height()
+            need += self.editor.tallest(True) - self.editor.tallest()       # 문구를 적어도 창 크기가 그대로이게
             rest = m.top() + m.bottom() + self._lay.spacing() + self.btn_ok.sizeHint().height()
             self.resize(w, min(need + rest + 2, int(av.height() * 0.9)))
             fr = self.frameGeometry()
@@ -1613,6 +1639,8 @@ class StyleDialog(QDialog):
             self.close()
             return
         self.tid = t["id"]              # 창이 닫히거나 다시 열리면 바뀐다
+        if self.r_window is not None:
+            self.r_window.set_note(self._window_note(t))
         for key, r in self.rows.items():
             if r.switch is not None:
                 set_checked(r.switch, t.get(key, key == "boss"))
@@ -1662,6 +1690,8 @@ class StyleDialog(QDialog):
         self.core.set_option(key, on)
 
     def _edited(self, key, value):
+        if key == "cover_text":         # 창 아래쪽에 남겨 둔 자리를 쓴다
+            self.editor.setMinimumHeight(max(self.editor.tallest(), self.editor.minimumHeight()))
         if key == "keep_images":
             self.core.set_option(key, value)
             return

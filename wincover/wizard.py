@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QDialog, QFrame, Q
 
 from . import decoys, theme
 from .boss import screen_name
-from .controls import TAB_FOCUS, Box, OnScreen, Row, Switch, button, label
+from .controls import TAB_FOCUS, BellMark, Box, OnScreen, Row, Switch, button, label
 from .scale import outside
 from .settings_window import GpuRow, HotkeyRow
 from .theme import px
@@ -292,7 +292,7 @@ class Wizard(QDialog, OnScreen):
                      Row("자리 비움 시 가리기", self.idle_min, self.sw["idle"],
                          note="마우스와 키보드를 쓰지 않으면 %s, 다시 쓰면 원래대로 돌아와요."
                               % ("목록에 있는 것을 모두 가리고" if self.cfg["idle_mode"] == "all" else "가리는 중인 곳을 단색으로 바꾸고")), self.boss]}
-        self.r_notices = Row("창가리기 알림", self.sw["notices"],
+        self.r_notices = Row("창가리기 알림", BellMark(self.sw["notices"]), self.sw["notices"],
                              note="‘이 창을 가렸어요’ 같은 안내를 화면 구석에 잠깐 보여 줘요. 캡처와 화면 공유에는 안 나와요.")
         self.r_gpu = GpuRow(self.core, self.sw["use_gpu"])
         for r in [self.r_notices] + self.rows["share"] + self.rows["near"] + [self.r_gpu]:
