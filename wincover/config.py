@@ -178,7 +178,7 @@ def make_preset(cfg):
 
 
 def asset_path(rel):
-    """assets 아래 파일의 절대 경로. 묶음 실행(frozen)이면 sys._MEIPASS 먼저, 아니면 프로젝트 루트."""
+    """함께 배포하는 파일의 절대 경로. 묶음 실행(frozen)이면 sys._MEIPASS 먼저, 아니면 프로젝트 루트."""
     rel = rel.replace("/", os.sep)
     bases = []
     mp = getattr(sys, "_MEIPASS", None)

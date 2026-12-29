@@ -12,7 +12,7 @@ import sandbox  # noqa: E402,F401
 from PIL import Image, ImageChops                                   # noqa: E402
 from PySide6.QtWidgets import QApplication                          # noqa: E402
 
-from wincover import config, engine, iconart, ownicons, shell       # noqa: E402
+from wincover import config, engine, iconart, ownicons, pack, shell       # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -21,7 +21,7 @@ class IconFileTest(unittest.TestCase):
     def test_same_as_drawn(self):
         """iconart 를 고치면 dev/make_icons.py 로 파일도 다시 만들어야 한다."""
         for name, on in (("wincover.ico", True), ("wincover_off.ico", False)):
-            with Image.open(config.asset_path("assets/" + name)) as ico:
+            with Image.open(pack.path(name)) as ico:
                 self.assertEqual(ico.info["sizes"], {(n, n) for n in (16, 20, 24, 32, 48, 64, 128, 256)})
                 for n, _ in sorted(ico.info["sizes"]):
                     for back in ("black", "white"):         # 투명한 자리의 색은 Pillow 버전마다 달라서 보이는 색으로 견준다
@@ -32,7 +32,7 @@ class IconFileTest(unittest.TestCase):
     def test_without_the_files(self):
         ownicons.make_icon.cache_clear()
         self.addCleanup(ownicons.make_icon.cache_clear)
-        with mock.patch.object(ownicons, "asset_path", lambda n: os.path.join(config.DATA_DIR, "없음", n)):
+        with mock.patch.object(pack, "path", lambda n: os.path.join(config.DATA_DIR, "없음", n)):
             self.assertFalse(ownicons.make_icon(True).pixmap(16, 16).isNull())
 
 

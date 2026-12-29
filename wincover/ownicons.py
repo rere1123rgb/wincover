@@ -6,6 +6,7 @@
 import ctypes
 import ctypes.wintypes as wt
 import functools
+import io
 import os
 import struct
 import threading
@@ -15,8 +16,7 @@ from PySide6.QtGui import QColor, QIcon, QImage, QImageReader, QPainter, QPixmap
 
 from PIL import Image
 
-from . import iconart, icondraw, iconset, win
-from .config import asset_path
+from . import iconart, icondraw, iconset, pack, win
 from .icondraw import dot  # noqa: F401
 
 SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
@@ -54,7 +54,7 @@ def make_icon(on, kind="app"):
         return to_icon([icondraw.draw(kind, n) for n in SIZES])
     sizes = (16, 20, 24, 32, 48, 64, 128, 256)
     try:
-        with Image.open(asset_path("assets/" + ("wincover.ico" if on else "wincover_off.ico"))) as f:       # iconart 로 그려 둔 것
+        with Image.open(io.BytesIO(pack.read("wincover.ico" if on else "wincover_off.ico"))) as f:       # iconart 로 그려 둔 것
             ims = [f.ico.getimage((n, n)).convert("RGBA") for n in sizes]
     except OSError:
         ims = [iconart.draw(n, on) for n in sizes]          # 그리는 데는 0.2초가 걸린다

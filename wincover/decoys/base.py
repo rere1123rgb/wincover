@@ -14,7 +14,7 @@ import time
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
-from ..config import asset_path
+from .. import pack
 
 NEW_WINDOWS = getattr(sys, "getwindowsversion", lambda: None)() is None or sys.getwindowsversion().build >= 22000
 FAMILIES = {"ui": "Segoe UI", "ko": "Malgun Gothic", "mono": "Consolas", "emoji": "Segoe UI Emoji", "sign": "Segoe UI Symbol",
@@ -86,7 +86,7 @@ def elide(t, room, fam, px, bold=False, italic=False):
 def photo(name):
     """assets/photos 의 사진. 없으면 None."""
     if name not in _photos:
-        im = QImage(asset_path("assets/photos/%s.jpg" % name))
+        im = QImage(pack.path("photos/%s.jpg" % name))
         _photos[name] = None if im.isNull() else im.convertToFormat(QImage.Format_RGB32)
     return _photos[name]
 

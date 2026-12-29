@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QColorD
                                QLineEdit, QScrollArea, QSizePolicy, QSlider, QSpinBox, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from . import config, decoys, meeting, theme
+from . import config, decoys, meeting, pack, theme
 from . import engine as eng
 from .config import STYLE_KEYS
 from .controls import (TAB_FOCUS, Box, ClearEdit, ElidedLabel, HelpDot, Row, Switch, TileKeys, button, label, plain_tip, run,
@@ -61,7 +61,7 @@ def any_hwnd():
 
 def decoy_picture(kind):
     """기본 위장 화면의 작은 그림(dev/make_decoys.py 가 만든다)."""
-    return config.asset_path("assets/ui/decoy_%s.png" % kind)
+    return pack.path("ui/decoy_%s.png" % kind)
 
 
 def decoy_groups():
@@ -482,7 +482,7 @@ class Gallery(QWidget):
             t.setParent(board)
             t.hide()
             t.opens = key in self.OPENS
-            if isinstance(pic, str) and os.path.isabs(pic):
+            if isinstance(pic, str) and (pack.packed(pic) or os.path.isabs(pic)):
                 self._files[key] = pic          # 그 묶음을 처음 볼 때 읽는다
             else:
                 t.set_picture(pic)
@@ -785,7 +785,7 @@ def _sample_base():
 def _cover_picture(path):
     """그림 파일을 견본 크기에 꽉 채운 것. 못 읽으면 None."""
     try:
-        key = (path, os.path.getmtime(path))
+        key = (path, 0 if pack.packed(path) else os.path.getmtime(path))
     except OSError:
         return None
     if key not in _covers:

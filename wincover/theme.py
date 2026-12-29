@@ -506,8 +506,8 @@ def set_scale(percent):
 
 def setup(app, dark=None):
     global _base, _pt, _filter
-    from .config import asset_path
-    QDir.setSearchPaths("wcui", [asset_path("assets/ui")])
+    from . import pack
+    QDir.setSearchPaths("wcui", [pack.path("ui")])
     f = QFont("Malgun Gothic")
     f.setPointSizeF(max(9.0, app.font().pointSizeF()) * 13 / 12)
     app.setFont(f)

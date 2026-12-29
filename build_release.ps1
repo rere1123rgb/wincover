@@ -326,8 +326,11 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=$nums, prodvers=$nums, mask=0x3f, flags
   $gpuDll = Join-Path $src "native\out\wcgpu64.dll"
   if (-not (Test-Path $gpuDll)) { throw "native\out\wcgpu64.dll missing: run native\build.bat first" }
   $pyArgs += @("--add-data", "$gpuDll;native")
-  # pictures and the icon
-  $pyArgs += @("--add-data", "$(Join-Path $src 'assets');assets")
+  # pictures and the icons, in one file
+  $pack = Join-Path $src "$buildDir\assets.rcc"
+  & $Python (Join-Path $src "tools\pack_assets.py") $pack
+  if ($LASTEXITCODE -ne 0) { throw "packing the assets failed ($LASTEXITCODE)" }
+  $pyArgs += @("--add-data", "$pack;.")
   # licenses of the bundled open-source software (required by the LGPL)
   $pyArgs += @("--add-data", "$(Join-Path $src 'licenses');licenses")
   $pyArgs += $entry
