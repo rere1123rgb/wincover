@@ -202,6 +202,21 @@ class CoreTest(unittest.TestCase):
         self.assertEqual((c.quit.call_count, p.kill.call_count, self.cfg["update_skip"]), (1, 0, 7))
         self.assertTrue(installer.window_was_open())
 
+    def test_failed_update_says_why(self):
+        c = self.core
+        c.updater = updater.Updater(url="https://a.b/c/d/releases/latest/download/version.json")
+        d = gui.UpdateDialog(c, None, updater.CheckResult("none"))
+        self.addCleanup(d.close)
+        for result, title, body, page in ((updater.UpdateError("왜"), "업데이트하지 못했어요", "왜", True), (updater.UpdateCancelled(), "최신 버전이에요", None, False)):
+            d._mode = "downloading"
+            c._on_inst_ready(result)
+            self.assertEqual((d.title.text(), d.body.text() if body else None, not d.btn_page.isHidden()), (title, body, page))
+        d.show_failure("되돌렸어요", "이유")
+        self.assertEqual((d.title.text(), d.body.text(), d.btn_page.isHidden()), ("되돌렸어요", "이유", False))
+        with mock.patch.object(gui.QDesktopServices, "openUrl") as go:
+            d.btn_page.click()
+        self.assertEqual(go.call_args[0][0].toString(), "https://a.b/c/d/releases/latest")
+
     def test_update_by_itself_waits_for_the_boss_key(self):
         c = self.core
         c.manifest, self.cfg["update_auto"], c.engine.panic = mock.Mock(version=7), True, True

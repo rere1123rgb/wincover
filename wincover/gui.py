@@ -16,8 +16,8 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 
-from PySide6.QtCore import QEvent, QFileInfo, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QCursor, QGuiApplication, QIcon, QImage, QKeySequence, QLinearGradient, QPainter,
+from PySide6.QtCore import QEvent, QFileInfo, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (QColor, QCursor, QDesktopServices, QGuiApplication, QIcon, QImage, QKeySequence, QLinearGradient, QPainter,
                            QPen, QPixmap, QShortcut)
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog, QFileIconProvider, QFrame, QGridLayout, QHBoxLayout,
                                QKeySequenceEdit, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu,
@@ -295,7 +295,7 @@ class Core(QObject):
         self.updater = updater or Updater()
         self.quitting = False
         self.manifest = None
-        self.update_busy = False
+        self.update_busy = self.update_failed = False
         self.auto_pending = False
         self._cancel = False
         self._auto_run = self._agreed = False
@@ -1821,6 +1821,7 @@ class Core(QObject):
     def _update_stops(self, result):
         """업데이트를 더 하지 않을 때인가."""
         self.update_busy = isinstance(result, str)
+        self.update_failed = isinstance(result, Exception)      # 가리는 중이라 미룬 것이 아니다
         if isinstance(result, Exception):
             if not isinstance(result, UpdateCancelled):
                 config.log("update error: %r" % (result,))
@@ -2038,7 +2039,10 @@ class UpdateDialog(QDialog):
         self.bar.setTextVisible(False)
         self.btn1 = button("", "primary")
         self.btn2 = button("")
+        self.btn_page = button("직접 내려받기", "link", tip="브라우저에서 배포 페이지를 열어요", on_click=lambda: QDesktopServices.openUrl(QUrl(core.updater.page())))
+        self.btn_page.hide()
         row = QHBoxLayout()
+        row.addWidget(self.btn_page)
         row.addStretch(1)
         row.addWidget(self.btn1)
         row.addWidget(self.btn2)
@@ -2057,7 +2061,8 @@ class UpdateDialog(QDialog):
         else:
             self.show_result(result)
 
-    def _buttons(self, a, b, fa=None, fb=None):
+    def _buttons(self, a, b, fa=None, fb=None, page=False):
+        self.btn_page.setVisible(page and bool(self.core.updater.page()))
         for btn, text, fn in ((self.btn1, a, fa), (self.btn2, b, fb)):
             if getattr(btn, "_wired", False):
                 btn.clicked.disconnect()
@@ -2156,11 +2161,15 @@ class UpdateDialog(QDialog):
             if self._res:
                 self.show_result(self._res)
             return
+        self.show_failure("업데이트하지 못했어요", msg, self.core.update_failed)
+
+    def show_failure(self, title, why, page=True):
         self._mode = "result"
         self.bar.setVisible(False)
-        self.title.setText("업데이트하지 못했어요")
-        self.body.setText(msg)
-        self._buttons("다시 확인", "닫기", self.begin_check, self.close)
+        self.title.setText(title)
+        self.body.setText(why)
+        self.body.setVisible(bool(why))
+        self._buttons("다시 확인", "닫기", self.begin_check, self.close, page)
 
     def closeEvent(self, ev):
         if self._mode == "downloading":
@@ -3698,6 +3707,11 @@ class MainWindow(QWidget, OnScreen):
 
     def open_update(self, result):
         return self._open("_update_dlg", lambda: UpdateDialog(self.core, self._owner(), result))
+
+    def tell_update_failed(self, why):
+        """설치하다가 쓰던 버전으로 되돌아왔다."""
+        from .updater import CheckResult
+        self.open_update(CheckResult("failed")).show_failure("업데이트하지 못해 이전 버전으로 되돌렸어요", why)
 
     def open_preview(self):
         def make():

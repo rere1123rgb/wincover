@@ -192,8 +192,11 @@ def main(argv=None):
     failed = "--update-failed" in argv
     show = installer.window_was_open() if updated or failed else "--tray" not in argv
     if updated or failed:       # 창을 보고 있었으면 창에서, 아니면 화면 귀퉁이에서 알린다
-        say = core.toast.emit if show else tray.message
-        QTimer.singleShot(800, lambda: say("새 버전으로 업데이트했어요" if updated else "업데이트하지 못해 이전 버전으로 되돌렸어요"))
+        say, why = core.toast.emit if show else tray.message, installer.why()
+        if failed and show and why:
+            QTimer.singleShot(800, lambda: win.tell_update_failed(why))
+        else:
+            QTimer.singleShot(800, lambda: say("새 버전으로 업데이트했어요" if updated else "업데이트하지 못해 이전 버전으로 되돌렸어요"))
     elif "--restore" in argv:
         from .win import is_admin
         text = "관리자 권한으로 다시 시작했어요" if is_admin() else "다시 시작했어요"

@@ -22,7 +22,10 @@ from . import installer, winhttp
 
 MAX_ITEMS, MAX_TEXT = 10, 200
 CERT_FAIL_REASON = "보안 인증서를 확인하지 못했어요"
-DISK_FULL = "디스크 공간이 부족해요"
+DISK_FULL = installer.DISK_FULL
+BLOCKED = "백신이 새 버전을 막았어요.\n백신에서 창가리기를 허용한 뒤 다시 해 보세요."
+NOT_RUN = "새 버전이 실행되지 않았어요. 백신이 막았을 수 있어요."
+VIRUS = (225, 226)          # ERROR_VIRUS_INFECTED, ERROR_VIRUS_DELETED
 HTTP_TIMEOUT = 20
 ZIP_NAME = "WinCover-app.zip"
 
@@ -141,6 +144,11 @@ class Updater:
     @property
     def enabled(self):
         return self.frozen and self.build > 0 and bool(self.url)
+
+    def page(self):
+        """사람이 직접 내려받는 곳. 없으면 빈 글."""
+        site, found, _ = self.url.partition("/releases/")
+        return site + "/releases/latest" if found else ""
 
     # ---- 기록 ----
     def note(self, line):
@@ -262,13 +270,13 @@ class Updater:
         """받은 새 버전을 풀고, 실행 파일이 든 폴더를 돌려준다."""
         stage = os.path.join(self.work_dir, "stage")
         if not installer.drop(stage):
-            raise UpdateError("지난번에 받은 파일을 지우지 못했어요")
+            raise UpdateError(installer.explain(PermissionError(errno.EACCES, "stage"), stage))
         try:
             with zipfile.ZipFile(zip_path) as z:
                 z.extractall(stage)
         except OSError as e:
             self.note("풀기 실패: %r" % (e,))
-            raise UpdateError(DISK_FULL if e.errno == errno.ENOSPC else "받은 파일을 풀지 못했어요")
+            raise UpdateError(BLOCKED if getattr(e, "winerror", 0) in VIRUS else installer.explain(e, stage))
         pkg = os.path.join(stage, "WinCover")
         if not (os.path.isfile(os.path.join(pkg, installer.EXE_NAME)) and os.path.isdir(os.path.join(pkg, installer.LIB))):
             raise UpdateError("받은 파일이 잘못됐어요")
@@ -280,23 +288,32 @@ class Updater:
         pkg = self.unpack(zip_path)
         ready = installer.ready_path(self.work_dir)
         installer.drop(ready)
+        installer.drop(installer.why_path(self.work_dir))
         self.note("install %s" % pkg)
-        p = subprocess.Popen([os.path.join(pkg, installer.EXE_NAME), "--install", exe or sys.executable,
-                              str(pid or os.getpid()), self.work_dir],
-                             cwd=self.work_dir, env=installer.child_env(), close_fds=True)
+        try:
+            p = subprocess.Popen([os.path.join(pkg, installer.EXE_NAME), "--install", exe or sys.executable,
+                                  str(pid or os.getpid()), self.work_dir],
+                                 cwd=self.work_dir, env=installer.child_env(), close_fds=True)
+        except OSError as e:
+            self.note("켜지 못함: %r" % (e,))
+            raise UpdateError(BLOCKED if getattr(e, "winerror", 0) in VIRUS else NOT_RUN)
         end = time.monotonic() + timeout            # 관리자 권한을 묻는 창이 떠 있을 수도 있다
         while not os.path.exists(ready):
             if p.poll() is not None or time.monotonic() > end:
-                if p.poll() is None:
+                late = p.poll() is None
+                if late:
                     p.kill()
-                self.note("설치 못 함: %s" % p.poll())
-                raise UpdateError("새 버전을 설치하지 못했어요")
+                self.note("설치 못 함: %s" % ("시간 초과" if late else p.poll()))
+                raise UpdateError("설치 준비가 너무 오래 걸려서 그만뒀어요.\n잠시 뒤에 다시 해 보세요." if late
+                                  else installer.why(self.work_dir) or NOT_RUN)
             time.sleep(0.1)
         return p
 
     def clean_up(self):
-        """설치가 끝났으면 풀어 놓은 것과 받은 파일을 지운다."""
+        """설치가 끝났으면 풀어 놓은 것과 받은 파일, 바꾸기 전의 파일을 지운다."""
         stage = os.path.join(self.work_dir, "stage")
         if os.path.isdir(stage) and not installer.busy(self.work_dir):
             installer.drop(stage)
             installer.drop(os.path.join(self.work_dir, ZIP_NAME))
+        if self.frozen and os.path.exists(installer.started_path(self.work_dir)) and not installer.busy(self.work_dir):
+            installer.Files(sys.executable).clean()         # 지난번에 못 지운 것

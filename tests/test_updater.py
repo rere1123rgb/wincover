@@ -337,8 +337,13 @@ def _zip(path, entries):
             z.writestr(name, data)
 
 
+def _held_open_alone(path):
+    """다른 쪽은 읽지도 못하게 연다."""
+    return _held_open(path, 0)
+
+
 @contextlib.contextmanager
-def _held_open(path):
+def _held_open(path, share=1):
     """파일을 읽기만 공유하고 연다(다른 쪽의 쓰기·삭제는 막힘)."""
     import ctypes
     k = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -346,7 +351,7 @@ def _held_open(path):
     k.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
                               ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
     k.CloseHandle.argtypes = [ctypes.c_void_p]
-    h = k.CreateFileW(path, 0x80000000, 1, None, 3, 0x80, None)   # GENERIC_READ, SHARE_READ, OPEN_EXISTING
+    h = k.CreateFileW(path, 0x80000000, share, None, 3, 0x80, None)   # GENERIC_READ, SHARE_READ, OPEN_EXISTING
     if h in (None, ctypes.c_void_p(-1).value):
         raise OSError(ctypes.get_last_error(), "CreateFileW")
     try:
@@ -449,7 +454,7 @@ class ChangeFilesTests(_Base):
         i, real = self.inst(self.NEW), I._rename
 
         def rename(a, b, seconds=20):
-            if b.endswith(".try"):
+            if ".try" in b:
                 raise PermissionError(5, "held")
             return real(a, b, seconds)
         with mock.patch.object(I, "_rename", rename):
@@ -496,12 +501,60 @@ class ChangeFilesTests(_Base):
     def test_left_over_of_an_earlier_update(self):
         for n in ("_internal.old/x.dll", "_internal.new/x.dll", "_internal.bad/x.dll", "WinCover.exe.old", "WinCover.exe.new"):
             _write(os.path.join(self.dest, n))
+        os.chmod(os.path.join(self.dest, "_internal.bad", "x.dll"), 0o444)     # 읽기 전용이어도 지운다
         i = self.inst(self.NEW)
         with _held_open(os.path.join(self.dest, "_internal.old", "x.dll")):
-            self.assertEqual(i.change(), I.NOT_BEGUN)
-        self.assertEqual(i.change(), I.DONE)
-        i.files.clean()
+            self.assertEqual(i.change(), I.DONE)        # 지난번 것이 안 지워져도 설치한다
+            self.assertFalse(i.files.clean())
+            self.assertEqual(self.tree(), dict(self.AFTER, **{"_internal.old/x.dll": b"x"}))
+            again = self.inst(self.NEW)
+            self.assertEqual((again.change(), again.undo()), (I.DONE, I.DONE))
+            self.assertEqual(self.tree(), dict(self.AFTER, **{"_internal.old/x.dll": b"x"}))
+        with mock.patch.object(sys, "frozen", True, create=True), mock.patch.object(sys, "executable", self.exe):
+            self.u.clean_up()
+            self.assertIn("_internal.old/x.dll", self.tree())       # 새 버전이 뜬 것을 보기 전에는 그대로 둔다
+            _write(I.started_path(self.work))
+            I.drop(I.ready_path(self.work))
+            self.u.clean_up()
         self.assertEqual(self.tree(), self.AFTER)
+
+    def test_only_our_own_left_overs(self):
+        keep = ("WinCover.exe.older", "_internal.old2/a", "WinCover.exe.old-x", "my.old", "_internal-old/a")
+        for n in keep + ("WinCover.exe.old-12", "_internal.new-12/a"):
+            _write(os.path.join(self.dest, n))
+        self.assertTrue(I.Files(self.exe).clean())
+        self.assertEqual(sorted(set(self.tree()) - set(self.OLD)), sorted(keep))
+
+    def test_says_why(self):
+        full, held = OSError(28, "full"), os.path.join(self.dest, "_internal", "keep.dll")
+        for e, text in ((full, "디스크 공간"), (OSError(5, "x"), "오류 5"), (PermissionError(13, "x"), "다른 프로그램")):
+            i = self.inst(self.NEW)
+            with mock.patch.object(I.shutil, "copy2", side_effect=e):
+                self.assertEqual(i.run(), 1)
+            self.assertIn(text, I.why(self.work))
+            self.assertEqual((I.why(self.work), self.tree()), ("", self.OLD))
+        p = subprocess.Popen([sys.executable, "-c", "import sys; f = open(sys.argv[1]); print(1, flush=True); sys.stdin.read()", held],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(p.communicate)
+        p.stdout.readline()
+        i = self.inst(self.NEW)
+        self.assertEqual(i.change(), I.UNDONE)
+        self.assertRegex(I.why(self.work), r"쓰고 있어요: .*[Pp]ython")
+        i.files.writable, i.as_admin = lambda: False, lambda _mode: I.NOT_BEGUN
+        i.run()
+        self.assertIn("관리자 권한", I.why(self.work))
+
+    def test_a_file_held_for_a_moment(self):
+        i = self.inst(self.NEW)
+        i.files.seconds, held = 10, threading.Event()
+
+        def hold():
+            with _held_open_alone(os.path.join(i.pkg, "_internal", "keep.dll")):
+                held.set()
+                time.sleep(1)
+        threading.Thread(target=hold, daemon=True).start()
+        self.assertTrue(held.wait(5))
+        self.assertEqual(i.change(), I.DONE)
 
     def test_back(self):
         i = self.inst(self.NEW)
@@ -595,7 +648,7 @@ class StartTests(_Base):
         i = self.inst(self.NEW)
         with mock.patch.object(I, "end_all", side_effect=lambda *x, seconds=0, real=I.end_all: real(*x)):
             self.assertEqual(i.change(), I.DONE)
-        self.assertEqual((I.running_from(exe, exe + ".old"), a.wait(1), b.wait(1)), ([], 1, 1))
+        self.assertEqual((I.running_from(exe, exe + i.files.old), a.wait(1), b.wait(1)), ([], 1, 1))
         self.assertTrue(i.files.clean())
         self.assertEqual(self.tree(), self.AFTER)
 
@@ -629,8 +682,18 @@ class HandOverTests(_Base):
 
     def test_not_ready(self):
         for code, seconds in (("import sys; sys.exit(1)", 20), ("import time; time.sleep(60)", 1)):
-            with self.assertRaises(U.UpdateError):
+            with self.assertRaises(U.UpdateError) as e:
                 self.launch(code, timeout=seconds)
+            self.assertIn("실행되지" if seconds > 1 else "오래", str(e.exception))
+        with self.assertRaisesRegex(U.UpdateError, "^이유$"):
+            self.launch("import os, sys; open(os.path.join(os.path.dirname(sys.argv[1]), 'why.txt'), 'w', encoding='utf-8').write('이유'); sys.exit(1)")
+        for number, text in ((225, "막았어요"), (5, "실행되지")):
+            with mock.patch.object(U.subprocess, "Popen", side_effect=OSError(22, "x", None, number)), self.assertRaisesRegex(U.UpdateError, text):
+                self.u.launch_installer(self.zip, exe=self.exe, pid=7)
+
+    def test_page(self):
+        self.assertEqual([U.Updater(url=u).page() for u in ("https://a.b/c/d/releases/latest/download/version.json", "https://a.b/version.json", "")],
+                         ["https://a.b/c/d/releases/latest", "", ""])
 
     def test_download_is_kept_until_it_is_installed(self):
         _zip(self.zip, self.NEW)
