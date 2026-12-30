@@ -273,6 +273,7 @@ class Core(QObject):
     checked = Signal(object, str)       # (CheckResult, 'manual'|'startup'|'timer')
     popup_update = Signal(object)       # 켤 때 알림 창을 띄우라는 신호
     dl_progress = Signal(int, int)
+    update_waits = Signal(bool)         # 보스 키가 풀리기를 기다린다 / 이어서 설치한다
     update_error = Signal(str)          # 받기·설치 실패(빈 글이면 취소)
     lists_changed = Signal()            # 목록 탭의 수·이름·차례·단축키나 지금 쓰는 목록이 바뀌었다
     vanished = Signal(object, bool)     # 보스 키로 창을 숨겼다(None = 숨길 창이 없다), 설정에서 해 본 것인가
@@ -299,6 +300,9 @@ class Core(QObject):
         self.auto_pending = False
         self._cancel = False
         self._auto_run = self._agreed = False
+        self._zip = None                 # 받아 둔 새 버전
+        self._boss_t = QTimer(self, interval=500)       # 보스 키가 풀리면 설치를 이어서 한다
+        self._boss_t.timeout.connect(self._go_on)
         self._pick_timer = None
         self._engine_evt.connect(self._on_engine)
         engine.on_change = self._engine_evt.emit        # 엔진 스레드 -> queued
@@ -472,7 +476,11 @@ class Core(QObject):
 
     def _covering(self):
         """무엇이든 가리고 있는가(보스 키, 자리 비움·잠금 포함). 그동안 저절로 업데이트하면 가림이 풀린다."""
-        return bool(self.active_count() or self.engine.panic or self.engine.vanished or self.engine.away)
+        return bool(self.active_count() or self.boss_on())
+
+    def boss_on(self):
+        """보스 키를 눌렀거나 자리를 비웠는가. 다시 켜져도 이어지지 않으므로 그동안 끝내면 그대로 드러난다."""
+        return bool(self.engine.panic or self.engine.vanished or self.engine.away)
 
     def toggle_all(self):
         self.engine.post("all", not self.engine.any_on())
@@ -1789,7 +1797,7 @@ class Core(QObject):
         self.update_busy = True
         self._cancel = False
         self._auto_run = auto
-        self._agreed = not auto and self.active_count() > 0     # 가림이 잠시 풀려도 된다고 했다
+        self._agreed = not auto and self.boss_on()      # 보스 키가 풀려도 된다고 했다
         pkg = self.manifest.app
 
         def work():
@@ -1805,7 +1813,23 @@ class Core(QObject):
     def cancel_download(self):
         self._cancel = True
 
+    def _go_on(self):
+        if self._cancel or not self.boss_on():
+            self._boss_t.stop()
+            self._on_dl_done(self._zip)
+
+    def _waits(self):
+        """[지금 업데이트]를 누른 뒤에 보스 키를 눌렀는가. 풀릴 때까지 기다렸다가 이어서 한다."""
+        return not (self._auto_run or self._agreed or self._cancel) and self.boss_on()
+
     def _on_dl_done(self, result):
+        if isinstance(result, str):
+            self._zip = result
+            if self._waits():
+                self._boss_t.start()
+                self.update_waits.emit(True)
+                return
+            self.update_waits.emit(False)
         if self._update_stops(result):
             return
 
@@ -1818,6 +1842,15 @@ class Core(QObject):
 
     def _on_inst_ready(self, result):
         """새 버전이 파일을 다 갖다 놓고 이 앱이 끝나기를 기다린다."""
+        if not isinstance(result, Exception) and self._waits():
+            def undo():
+                try:
+                    installer.call_off(result, sys.executable)
+                except Exception as e:
+                    config.log("call off error: %r" % (e,))
+                self._dl_done.emit(self._zip)
+            threading.Thread(target=undo, daemon=True, name="wincover-call-off").start()
+            return
         stops = self._update_stops(result)
         if stops and not isinstance(result, Exception):
             threading.Thread(target=installer.call_off, args=(result, sys.executable), daemon=True, name="wincover-call-off").start()
@@ -1846,9 +1879,9 @@ class Core(QObject):
             self.update_busy = False
             self.update_error.emit("")
             return True
-        if self.engine.panic or self.engine.vanished or self.engine.away or self.active_count() and not self._agreed or self._auto_run and self._modal():    # 받는 사이에 켰다
-            self.update_busy, self.auto_pending = False, self._auto_run         # 저절로 하던 것은 꺼지면 다시 한다
-            self.update_error.emit("" if self._auto_run else "가리는 중이라 설치하지 않았어요. 가림을 푼 뒤 다시 눌러 주세요.")
+        if self._auto_run and (self._covering() or self._modal()):      # 받는 사이에 켰다: 꺼지면 다시 한다
+            self.update_busy, self.auto_pending = False, True
+            self.update_error.emit("")
             return True
         return False
 
@@ -2035,6 +2068,8 @@ class TargetApplyDialog(QDialog):
 
 # ------------------------------------------------------------------ 업데이트 창
 class UpdateDialog(QDialog):
+    RESTARTS = "설치가 끝나면 프로그램이 다시 시작돼요.\n그 몇 초 동안은 가림이 풀려요."
+
     def __init__(self, core, parent=None, result=None):
         super().__init__(parent)
         self.core = core
@@ -2070,6 +2105,7 @@ class UpdateDialog(QDialog):
         core.checked.connect(self._on_checked)
         core.dl_progress.connect(self._on_progress)
         core.update_error.connect(self._on_error)
+        core.update_waits.connect(self._on_waits)
         if result is None:
             self.begin_check()
         else:
@@ -2147,13 +2183,14 @@ class UpdateDialog(QDialog):
         self.close()
 
     def start_update(self):
-        if self.core.active_count() and not ask(
-                self, "업데이트", "지금 업데이트할까요?", "업데이트하는 몇 초 동안은 가림이 풀려요.", "업데이트")[0]:
+        text = "업데이트하면 지금 가리거나 숨긴 것이 풀려요." if self.core.boss_on() else \
+            "업데이트하는 몇 초 동안은 가림이 풀려요." if self.core.active_count() else ""
+        if text and not ask(self, "업데이트", "지금 업데이트할까요?", text, "업데이트")[0]:
             return
         self.core.manifest = self._res.manifest
         self._mode = "downloading"
         self.title.setText("새 버전 받는 중…")
-        self.body.setText("설치가 끝나면 프로그램이 다시 시작돼요.")
+        self.body.setText(self.RESTARTS)
         self.bar.setVisible(True)
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
@@ -2167,6 +2204,12 @@ class UpdateDialog(QDialog):
             if n >= total:
                 self.title.setText("설치하는 중…")
                 self._buttons("", "")
+
+    def _on_waits(self, on):
+        if self._mode == "downloading":
+            self.title.setText("잠시 멈췄어요" if on else "설치하는 중…")
+            self.body.setText("보스 키나 자리 비움 가림이 풀리면 이어서 설치해요." if on else self.RESTARTS)
+            self._buttons("취소" if on else "", "", self.core.cancel_download)
 
     def _on_error(self, msg):
         if self._mode != "downloading":

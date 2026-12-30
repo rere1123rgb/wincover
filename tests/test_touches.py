@@ -182,29 +182,62 @@ class HotkeyTest(Base):
 
 class UpdateTest(Base):
     def test_cover_switched_on_while_downloading(self):
-        """받는 사이에 켰으면 끝내지 않고 창에 알린다. 풀려도 된다고 했을 때도 보스 키 화면은 풀지 않는다."""
-        c, p = self.core, mock.Mock()
-        self.eng.away = ""
-        c.quit, c.manifest = mock.Mock(), mock.Mock(version=7, date="", note="", items=[])
+        """받는 사이에 켰으면: 눌러서 하는 것은 그대로 설치하고, 저절로 하던 것은 꺼질 때까지 미룬다."""
         for auto in (True, False):
-            self.eng.rows = {}
+            c, p = self.core, mock.Mock()
+            self.eng.away, self.eng.rows = "", {}
+            c.quit, c.manifest = mock.Mock(), mock.Mock(version=7, date="", note="", items=[])
             with mock.patch.object(gui.threading, "Thread"):
-                if auto:
-                    c.start_download(auto=True)
-                d = gui.UpdateDialog(c, self.win, mock.Mock(kind="available", manifest=c.manifest))
-                self.addCleanup(d.close)
-                d.start_update()
-            d._on_progress(9, 9)
-            self.assertTrue(d.btn1.isHidden())
-            self.eng.rows = {1: window(1, "가")}
-            c._on_inst_ready(p)
-            self.assertEqual((c.quit.called, p.kill.call_count, c.update_busy, c.auto_pending), (False, 1 if auto else 2, False, auto))
-            self.assertEqual((d.btn1.isHidden(), "가리는 중이라" in d.body.text()), (False, not auto))
-        with mock.patch.object(gui.threading, "Thread"):
-            c.start_download()
-        self.assertFalse(c._update_stops(p))
+                c.start_download(auto=auto)
+                self.eng.rows = {1: window(1, "가")}
+                c._on_inst_ready(p)
+            self.assertEqual((c.quit.called, c.update_busy, c.auto_pending), (not auto, False, auto))
+            c.auto_pending = False
+
+    def test_boss_key_while_updating(self):
+        """보스 키를 누르면 끝내지 않고 기다렸다가, 풀리면 이어서 설치한다."""
+        c = self.core
+        now = lambda target, args=(), **_k: mock.Mock(start=lambda: target(*args))
+        for name in ("panic", "vanished", "away"):
+            d, p = self.ready()
+            c.updater, c._zip = mock.Mock(), "a.zip"
+            c.updater.launch_installer.return_value = p
+            with mock.patch.object(gui.installer, "call_off") as off, mock.patch.object(gui.threading, "Thread", now), \
+                    mock.patch.object(gui.installer, "keep_window"):
+                setattr(self.eng, name, "solid" if name == "away" else True)
+                c._on_inst_ready(p)
+                self.assertEqual((off.call_count, c.quit.called, c.update_busy, c._boss_t.isActive()), (1, False, True, True), name)
+                self.assertEqual((d.title.text(), d.btn1.text(), d.btn1.isHidden()), ("잠시 멈췄어요", "취소", False))
+                c._go_on()
+                self.assertTrue(c._boss_t.isActive())
+                setattr(self.eng, name, "" if name == "away" else False)
+                c._go_on()
+            self.assertEqual((c.updater.launch_installer.call_args[0], c.quit.called, c._boss_t.isActive()), (("a.zip",), True, False))
+            d.close()
+
+    def test_cancelled_while_waiting_for_the_boss_key(self):
+        c = self.core
+        d, _p = self.ready()
+        c.updater = mock.Mock()
         self.eng.panic = True
-        self.assertTrue(c._update_stops(p))
+        c._on_dl_done("a.zip")
+        d.btn1.click()
+        c._go_on()
+        self.assertEqual((c.updater.launch_installer.called, c.update_busy, c._boss_t.isActive(), d.title.text()), (False, False, False, "새 버전이 있어요"))
+
+    def test_boss_key_was_on_already(self):
+        """보스 키가 켜져 있을 때 누르면 물어보고 그대로 한다."""
+        c, p = self.core, mock.Mock()
+        self.eng.away, self.eng.vanished = "", True
+        c.quit, c.manifest = mock.Mock(), mock.Mock(version=7, date="", note="", items=[])
+        d = gui.UpdateDialog(c, self.win, mock.Mock(kind="available", manifest=c.manifest))
+        self.addCleanup(d.close)
+        for yes in (False, True):
+            with mock.patch.object(gui, "ask", return_value=(yes, False)) as ask, mock.patch.object(gui.threading, "Thread"):
+                d.start_update()
+            self.assertEqual((ask.call_count, c.update_busy), (1, yes))
+        c._on_inst_ready(p)
+        self.assertTrue(c.quit.called)
 
     def ready(self):
         """설치하는 쪽이 준비를 마쳤을 때까지 간 업데이트 창과 그 프로세스."""
