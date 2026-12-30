@@ -194,7 +194,7 @@ class ResetTest(CoreCase):
     def test_shortcut_being_typed(self):
         """단축키 칸에 커서가 있는 채로 초기화해도 칸에서 나올 때 옛 단축키가 되살아나지 않는다."""
         c = self.core.cfg
-        for key, first in (("panic_hotkey", ""), ("hotkey", config.DEFAULTS["hotkey"])):
+        for key, first in (("panic_hotkey", config.DEFAULTS["panic_hotkey"]), ("hotkey", config.DEFAULTS["hotkey"])):
             c[key] = "Ctrl+Alt+F9"
             self.core.hotkey_suspend(True, key)
             self.answer()
@@ -208,7 +208,7 @@ class ResetTest(CoreCase):
         self.core.cfg["panic_hotkey"] = "Ctrl+Alt+F9"
         with mock.patch.object(config, "save") as save, mock.patch.object(self.core, "apply_hide_own", side_effect=OSError):
             self.assertRaises(OSError, self.core.reset_settings)
-        self.assertEqual(save.call_args[0][0]["panic_hotkey"], "")
+        self.assertEqual(save.call_args[0][0]["panic_hotkey"], config.DEFAULTS["panic_hotkey"])
         self.assertIn(("hotkey",), self.eng.posts)
 
     def test_asks_only_what_was_changed(self):

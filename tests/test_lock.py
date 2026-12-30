@@ -115,7 +115,7 @@ class PasswordTest(Base):
         tray.tray.hide()
 
     def test_settings_row(self):
-        s = self.settings("general")
+        s = self.settings("password")
         with mock.patch.object(lock, "ROUNDS", 1000):
             self.answers()
             s.sw_pass.click()
@@ -197,6 +197,29 @@ class FloatTest(Base):
         self.assertLessEqual((b.pos() - now).manhattanLength(), 2)
         self.assertEqual(config.fit("float_at", self.cfg["float_at"]), self.cfg["float_at"])
 
+    def test_looks(self):
+        f, b = self.button(), None
+        sizes = set()
+        for look in config.CHOICES["float_look"]:
+            self.core.set_value("float_look", look)
+            b = f.button
+            sizes.add(b.size().toTuple())
+            im = b.grab().toImage()
+            self.assertGreater(im.pixelColor(b.width() // 2, 3 if look != "icon" else b.height() // 2).alpha(), 0)
+            self.assertTrue(app.primaryScreen().availableGeometry().contains(b.geometry()))
+        self.assertGreater(len(sizes), 3)
+        self.core.set_value("float_clear", 20)
+        self.assertAlmostEqual(b.windowOpacity(), 0.8, 1)
+
+    def test_back_to_the_first_place(self):
+        f = self.button()
+        first = f.button.pos()
+        f.button.move(first - QPoint(150, 100))
+        f._moved()
+        self.assertNotEqual(f.button.pos(), first)
+        self.core.set_value("float_at", [])
+        self.assertEqual(f.button.pos(), first)
+
     def test_stays_on_a_screen(self):
         f, av = self.button(), app.primaryScreen().availableGeometry()
         for at in ([], ["없는 모니터", 0.0, 0.0], ["없는 모니터", 1.0, 1.0]):
@@ -225,8 +248,7 @@ class FloatTest(Base):
 class ValuesTest(Base):
     def test_fit(self):
         self.assertEqual([config.fit("float_at", v) for v in ([], ["a", 2, 0], ["a", 0.5], [1, 0, 0], ["a", 0, 1])], [[], [], [], [], ["a", 0, 1]])
-        for k in ("hide_mute", "hide_tray", "hide_notify", "float_button"):
-            self.assertIs(config.DEFAULTS[k], False)
+        self.assertEqual([config.DEFAULTS[k] for k in ("hide_mute", "hide_tray", "hide_notify", "float_button")], [True, True, True, False])
         self.assertEqual((config.DEFAULTS["password"], config.DEFAULTS["mouse_button"]), ("", ""))
 
     def test_boss_page(self):
@@ -236,6 +258,18 @@ class ValuesTest(Base):
         s.mouse.activated.emit(1)
         self.assertEqual(self.cfg["mouse_button"], "back")
         self.assertIn(("hotkey",), self.eng.posts)
+        self.core.set_option("float_button", True)
+        self.assertTrue(all(r.isEnabled() for r in s.float_rows))
+        with mock.patch.object(s, "_ask_icon", lambda: ""):         # 파일을 고르지 않았다
+            s.float_look.activated.emit(5)
+        self.assertEqual((self.cfg["float_look"], s.float_look.currentIndex()), ("circle", 0))
+        with mock.patch.object(s, "_ask_icon", lambda: "0123456789ab.ico"):
+            s.float_look.activated.emit(5)
+        self.assertEqual((self.cfg["float_look"], self.cfg["float_file"]), ("file", "0123456789ab.ico"))
+        s.float_look.activated.emit(4)
+        self.assertFalse(s.float_icons.isHidden() or not s.btn_float.isHidden())
+        s.float_icons.tiles["folder"].click()
+        self.assertEqual(self.cfg["float_icon"], "folder")
         with mock.patch("wincover.settings_window.confirm_monitor_cover", lambda *a, **k: False):
             s.press_do.setCurrentIndex(1)
             s.press_do.activated.emit(1)

@@ -6,6 +6,7 @@ setWindowTitle 만 부르면 된다. 창이 뜨기 직전에 여기서 밖에 �
 """
 import functools
 import hashlib
+import json
 import os
 import re
 
@@ -145,6 +146,19 @@ def take(path):
     return f if _save(os.path.join(FOLDER, f), data) else ""
 
 
+def icon_of(value):
+    """아이콘 이름표, 또는 복사해 둔 파일의 이름으로 QIcon."""
+    return QIcon(os.path.join(FOLDER, value)) if value.endswith(".ico") else icon(value)
+
+
+def icon_path(value):
+    """그 아이콘이 든 .ico 파일. 만들지 못하면 빈 글."""
+    if value.endswith(".ico"):
+        return os.path.join(FOLDER, value)
+    path = _kept(value)
+    return path if os.path.isfile(path) or _save(path, ownicons.ico(_images(value, ""))) else ""
+
+
 def icon_file():
     """지금 아이콘이 든 .ico(작업 표시줄과 시작 메뉴용). 본래 아이콘이면 빈 글."""
     kind = _get("own_icon")
@@ -245,8 +259,9 @@ def follow_start_menu():
     _later.timeout.connect(_settle)
     shell.show_as(label(), icon_file(), now=False)
     try:
+        used = json.dumps({k: v for k, v in _cfg.items() if k not in KEYS})
         for f in os.listdir(FOLDER):        # 전에 골랐던 아이콘
-            if os.path.join(FOLDER, f) not in (_copy(), icon_file()):
+            if os.path.join(FOLDER, f) not in (_copy(), icon_file()) and f not in used:
                 os.remove(os.path.join(FOLDER, f))
     except OSError:
         pass

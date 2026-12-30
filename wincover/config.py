@@ -71,15 +71,19 @@ DEFAULTS = {
     "salt": "",                 # 그 표시에 섞는 값. 이 PC에서 처음 켤 때 정한다
     "title_keywords": [],       # 창 제목에 이 글이 있으면 자동으로 가림(대소문자 무시)
     "share_border": False,      # 가리개가 켜져 있으면 화면 가장자리에 테두리(캡처엔 안 찍힘)
-    "panic_hotkey": "",         # 보스 키(화면 가리기, 기본 없음)
-    "vanish_hotkey": "",        # 보스 키(창 숨기기, 기본 없음)
+    "panic_hotkey": "Ctrl+Alt+Shift+B",      # 보스 키(화면 가리기)
+    "vanish_hotkey": "Ctrl+Alt+Shift+H",     # 보스 키(창 숨기기)
     "vanish_active": False,     # 〃 지금 쓰는 창도 함께
-    "vanish_mute": True,        # 〃 PC 전체의 소리도 끄기
-    "hide_mute": False,         # 숨긴 창(효과, 눈 단추, 보스 키)의 프로그램 소리 끄기
-    "hide_tray": False,         # 〃 트레이 아이콘 숨기기
-    "hide_notify": False,       # 〃 알림 숨기기(그동안 Windows 알림은 모두)
+    "vanish_mute": False,       # 〃 PC 전체의 소리도 끄기
+    "hide_mute": True,          # 숨긴 창(효과, 눈 단추, 보스 키)의 프로그램 소리 끄기
+    "hide_tray": True,          # 〃 트레이 아이콘 숨기기
+    "hide_notify": True,        # 〃 알림 숨기기(그동안 Windows 알림은 모두)
     "float_button": False,      # 플로팅 버튼
     "float_at": [],             # 그 자리 [모니터 이름, 가로 0~1, 세로 0~1]. 빈칸 = 처음 자리
+    "float_look": "circle",     # 그 모양: circle(원) / dot(작은 점) / ring(고리) / bar(막대) / icon(아이콘) / file(고른 파일)
+    "float_icon": "memo",       # 아이콘일 때: iconset.KINDS
+    "float_file": "",           # 고른 파일의 그림을 복사해 둔 것의 이름(own_icon_file 과 같은 폴더)
+    "float_clear": 60,          # 투명도 0~90(마우스를 올리면 또렷해진다)
     "mouse_button": "",         # 단축키처럼 쓸 마우스 버튼: back(뒤로) / forward(앞으로)
     "press_do": "vanish",       # 플로팅 버튼과 마우스 버튼이 하는 일: vanish(창 숨기기) / panic(화면 가리기)
     "password": "",             # 창을 열 때와 끝낼 때 묻는 비밀번호. 알아볼 수 없게 바꾼 것만 적는다(lock). 빈칸 = 안 씀
@@ -116,10 +120,11 @@ DEFAULTS = {
     "fade": True,               # 가리고 풀 때 서서히(갑자기 바뀌면 곁눈에 잘 띄어서)
     "title_mask": "off",        # 가린 창 제목: off / clear(지우기) / custom(바꾸기)
     "title_text": "",
+    "icon_mask": "",            # 가린 창 아이콘: 빈칸(그대로) / iconset.KINDS(none = 지우기) / 고른 파일을 복사해 둔 것의 이름
     "preview_mask": True,       # 가린 창의 내용이 작업 표시줄과 Alt+Tab 미리보기에 안 나오게
     "lab": {},                  # 실험실에서 조절한 값(labfx.DEFAULTS)
     "confirm_remove": True,     # 목록에서 뺄 때·가림판을 없앨 때 확인 창을 띄움
-    "hide_own_windows": False,  # 창가리기 창들을 캡처·화면 공유에 안 보이게(SetWindowDisplayAffinity)
+    "hide_own_windows": True,   # 창가리기 창들을 캡처·화면 공유에 안 보이게(SetWindowDisplayAffinity)
     "notices": False,           # 창가리기가 한 일을 화면 귀퉁이에 잠깐 알리기(캡처에는 안 찍힘)
     "monitor_cover_warned": False,  # 모니터 전체 가리기 안내를 이미 보여 줌
     "capture_only_all": False,  # 공유 화면에서만 가리기(내 화면엔 그대로). 켜면 capture_blur 보다 앞선다
@@ -148,12 +153,13 @@ DEFAULTS = {
 
 # 화면에서 고를 수 있는 범위. 파일을 손으로 고쳤거나 다른 PC에서 가져온 값도 여기에 맞춘다.
 LIMITS = {"strength": (0, 100), "opacity": (5, 100), "dim": (0, 90), "text_size": (0, 200),
-          "spot_radius": (30, 200), "spot_strength": (10, 100), "idle_cover_sec": (0, 3600),
+          "spot_radius": (30, 200), "spot_strength": (10, 100), "idle_cover_sec": (0, 3600), "float_clear": (0, 90),
           "reveal_typing_sec": (0.3, 10.0), "ui_scale": (50, 300)}
 CHOICES = {"cover_mode": ("blur", "mosaic", "solid", "image", "near", "decoy", "hide"),
            "image_fit": ("cover", "contain", "stretch", "tile"), "text_align": ("left", "center", "right"),
            "title_mask": ("off", "clear", "custom"), "spot_shape": ("circle", "band"),
            "own_name": ("off", "clear", "custom"), "mouse_button": ("", "back", "forward"), "press_do": ("vanish", "panic"),
+           "float_look": ("circle", "dot", "ring", "bar", "icon", "file"), "float_icon": tuple(k for k in iconset.KINDS if k != "none"),
            "own_icon": iconset.KINDS + ("file",),
            "usage": ("", "share", "near", "both"), "idle_mode": ("solid", "all"), "lock_mode": ("solid", "all")}
 STRENGTH_MODES = ("blur", "mosaic", "near")      # 강도가 있는 효과
@@ -164,7 +170,7 @@ STYLE_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "im
               "text_align",
               "decoy_exe", "dim", "two_tone", "decoy_title", "decoy_image", "decoy_name", "hide_bar")
 LOCAL_KEYS = ("lists", "list_now", "first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors", "recent_images",
-              "boss_monitors", "preset_set", "float_at", "password", "own_name", "own_name_text", "own_icon", "own_icon_file",
+              "boss_monitors", "preset_set", "float_at", "float_look", "float_file", "password", "own_name", "own_name_text", "own_icon", "own_icon_file",
               "ui_scale", "salt")   # 이 PC에서만 뜻이 있는 값
 PANELS_MAX = 100
 LISTS_MAX, LIST_NAME_MAX = 30, 40
@@ -177,7 +183,7 @@ PRESET_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "i
                "cover_titlebar", "click_through", "reveal_when_active", "auto_apps",
                "title_keywords", "share_border", "notify_cover", "notify_only_sharing",
                "share_auto", "share_apps", "idle_cover_sec", "idle_mode", "lock_cover", "lock_mode", "reveal_typing", "reveal_typing_sec", "fade",
-               "title_mask", "title_text", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "boss_button", "vanish_active", "vanish_mute", "hide_mute", "hide_tray", "hide_notify", "cover_mute", "panels")
+               "title_mask", "title_text", "icon_mask", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "boss_button", "vanish_active", "vanish_mute", "hide_mute", "hide_tray", "hide_notify", "cover_mute", "panels")
 BOSS_KEYS = ("cover_mode", "color", "image", "decoy_exe", "decoy_title", "decoy_image", "decoy_name")
 
 
@@ -240,10 +246,16 @@ def _style_ok(st):
 
 
 def _title_ok(v):
-    """창 하나에 따로 정한 '작업 표시줄 제목'. 없으면 None(설정을 따른다)."""
-    if not isinstance(v, dict) or v.get("mode") not in CHOICES["title_mask"]:
+    """창 하나에 따로 정한 '작업 표시줄 제목'(mode 가 빈칸이면 설정을 따름)과 아이콘(icon 이 없으면 따름). 둘 다 없으면 None."""
+    if not isinstance(v, dict):
         return None
-    return {"mode": v["mode"], "text": str(v.get("text") or "")[:100]}
+    mode, icon = v.get("mode") if v.get("mode") in CHOICES["title_mask"] else "", v.get("icon")
+    icon = {"icon": icon} if isinstance(icon, str) and _icon_ok(icon) else {}
+    return dict({"mode": mode, "text": str(v.get("text") or "")[:100]}, **icon) if mode or icon else None
+
+
+def _icon_ok(v):
+    return v == "" or v in iconset.KINDS or bool(re.fullmatch(r"[0-9a-f]{12}\.ico", v))
 
 
 def _row_ok(p):
@@ -397,9 +409,11 @@ def fit(key, v):
         return {k: x for k, x in out.items() if x is not _BAD}
     if key == "salt":
         return v if re.fullmatch("([0-9a-f]{2}){8,32}", v) else ""
+    if key == "icon_mask":
+        return v if _icon_ok(v) else ""
     if key == "own_name_text":
         return "".join(c for c in v if c.isprintable())[:60]
-    if key == "own_icon_file":      # 경로는 받지 않는다: 우리 폴더에 있는 것만
+    if key in ("own_icon_file", "float_file"):      # 경로는 받지 않는다: 우리 폴더에 있는 것만
         return v if re.fullmatch(r"[0-9a-f]{12}\.ico", v) else ""
     if key == "lab":                # 값은 글·숫자·참/거짓·빈 값만(모르는 이름은 labfx.values 가 거른다)
         return {str(k): x for k, x in v.items() if x is None or isinstance(x, (bool, int, float, str))}

@@ -117,7 +117,7 @@ class NoticeTest(Case):
 class HideOwnTest(Case):
     def test_shown_over_remote_access(self):
         """원격 화면에서는 캡처에서 뺀 창이 안 보여 다룰 수가 없으므로, 원격 접속 중에는 숨기지 않는다."""
-        got = []
+        got, self.cfg["hide_own_windows"] = [], False
         w = QWidget()
         w.setGeometry(QRect(0, 0, 50, 50))
         self.addCleanup(w.close)

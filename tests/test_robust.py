@@ -129,6 +129,7 @@ class CoreTest(unittest.TestCase):
         self.core = gui.Core(self.cfg, Eng(), updater=mock.Mock())
 
     def test_preset_says_that_shortcuts_change(self):
+        self.cfg["panic_hotkey"] = ""
         self.cfg["presets"] = {"회의": dict(config.make_preset(self.cfg), hotkey=self.cfg["hotkey"], panic_hotkey="",
                                           reveal_key="", targets=[])}
         self.assertEqual(self.core.preset_diff("회의"), [])

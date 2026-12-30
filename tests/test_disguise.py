@@ -474,7 +474,7 @@ class SettingsTest(Case):
         s.own_icons.tiles["memo"].click()       # 다른 것을 골라도 남아 있어서 다시 고를 수 있다
         self.assertFalse(tile.isHidden())
         with mock.patch.object(QFileDialog, "getOpenFileName", return_value=(__file__, "")), \
-                mock.patch("wincover.settings_window.tell") as told:
+                mock.patch("wincover.iconpick.tell") as told:
             s._pick_icon()
         self.assertEqual((told.call_count, self.cfg["own_icon"], self.cfg["own_icon_file"]), (1, "memo", kept))
         with mock.patch.object(QFileDialog, "getOpenFileName", return_value=("", "")):

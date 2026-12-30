@@ -227,7 +227,7 @@ QMessageBox QLabel#qt_msgbox_informativelabel { color: @muted; font-size: 12px; 
 GLYPHS = {     # Windows 에 들어 있는 아이콘 글꼴의 글자(윈도우 10·11 공통)
     "settings": 0xE713, "add": 0xE710, "close": 0xE711, "delete": 0xE74D, "undo": 0xE7A7, "search": 0xE721,
     "refresh": 0xE72C, "monitor": 0xE7F4, "picture": 0xEB9F, "color": 0xE790, "bolt": 0xE945, "watch": 0xE916,
-    "keyboard": 0xE765, "sliders": 0xE9E9, "wrench": 0xE90F, "pin": 0xE718, "check": 0xE73E, "accept": 0xE8FB,
+    "keyboard": 0xE765, "lock": 0xE72E, "sliders": 0xE9E9, "wrench": 0xE90F, "pin": 0xE718, "check": 0xE73E, "accept": 0xE8FB,
     "question": 0xE9CE, "info": 0xE946, "warn": 0xE7BA, "power": 0xE7E8, "star": 0xE734, "people": 0xE716,
     "cast": 0xEC15, "crop": 0xE7A8, "window": 0xE737, "click": 0xE8B0, "eye": 0xE890, "update": 0xE895,
     "save": 0xE74E, "edit": 0xE70F, "right": 0xE76C, "home": 0xE80F, "lab": 0xEC7A, "video": 0xE714,

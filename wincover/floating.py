@@ -3,14 +3,18 @@
 import ctypes
 from ctypes import wintypes as wt
 
-from PySide6.QtCore import QObject, QPoint, QPointF, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPen
+import os
+
+from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
+from . import disguise
 from .theme import px
 
-SIZE, EDGE = 30, 10             # 지름과 화면 가장자리에서 띄우는 거리
-FAINT, CLEAR = 0.4, 0.9         # 평소와 마우스를 올렸을 때의 진하기
+SIZES = {"circle": (30, 30), "dot": (16, 16), "ring": (30, 30), "bar": (12, 56), "icon": (34, 34), "file": (34, 34)}
+EDGE = 10                       # 화면 가장자리에서 띄우는 거리
+CLEAR = 0.9                     # 마우스를 올렸을 때의 진하기
 _user32 = ctypes.WinDLL("user32")
 _user32.SetWindowDisplayAffinity.argtypes = [wt.HWND, wt.DWORD]
 _user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND] + [ctypes.c_int] * 4 + [wt.UINT]
@@ -29,24 +33,46 @@ class FloatButton(QWidget):
         self._press, self._moved = on_press, on_moved
         self._from = None           # 누른 자리(화면, 버튼 안)
         self._drag = self.hollow = False
-        self.setWindowOpacity(FAINT)
+        self.look, self.icon, self.faint = "circle", QIcon(), 1.0
+
+    def show_as(self, look, icon, faint, hollow):
+        """모양, 그림, 평소의 진하기, 창을 숨겨 둔 동안인가."""
+        self.look, self.icon, self.faint, self.hollow = look, icon, faint, hollow
+        self.setWindowOpacity(max(CLEAR, faint) if self.underMouse() else faint)
+        self.update()
 
     def enterEvent(self, ev):
-        self.setWindowOpacity(CLEAR)
+        self.setWindowOpacity(max(CLEAR, self.faint))
 
     def leaveEvent(self, ev):
-        self.setWindowOpacity(FAINT)
+        self.setWindowOpacity(self.faint)
 
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor(0, 0, 0, 1))         # 고리의 가운데나 아이콘의 빈 곳도 눌리게
+        if self.look in ("icon", "file") and not self.icon.isNull():
+            p.setOpacity(0.5 if self.hollow else 1)
+            self.icon.paint(p, self.rect().adjusted(1, 1, -1, -1))
+            return
         c, r = QPointF(self.width() / 2, self.height() / 2), self.width() / 2 - 1.5
+        gray = QColor(110, 114, 120, 60 if self.hollow else 255)
+        if self.look == "ring":
+            p.setBrush(Qt.NoBrush)
+            for color, w in ((QColor(255, 255, 255, 190), px(6)), (gray, px(3))):
+                p.setPen(QPen(color, w))
+                p.drawEllipse(c, r - px(3), r - px(3))
+            return
         p.setPen(QPen(QColor(255, 255, 255, 190), 1.5))
-        p.setBrush(QColor(110, 114, 120, 60 if self.hollow else 255))
+        p.setBrush(gray)
+        if self.look == "bar":
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5), r, r)
+            return
         p.drawEllipse(c, r, r)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(255, 255, 255, 210))
-        p.drawEllipse(c, r * 0.3, r * 0.3)
+        if self.look != "dot":
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 210))
+            p.drawEllipse(c, r * 0.3, r * 0.3)
 
     def mousePressEvent(self, ev):
         if ev.button() == Qt.LeftButton:
@@ -75,7 +101,7 @@ class Floating(QObject):
 
     def __init__(self, core):
         super().__init__()
-        self.core, self.button, self._size, self._seen = core, None, 0, None
+        self.core, self.button, self._size, self._seen, self._sig, self._at = core, None, (0, 0), None, None, None
         self._t = QTimer(self, interval=1000)
         self._t.timeout.connect(self._on_top)
         core.changed.connect(self.sync)
@@ -98,12 +124,18 @@ class Floating(QObject):
             return
         if b is None:
             b = self.button = FloatButton(self._press, self._moved)
-        if b.hollow != bool(e.vanished):
-            b.hollow = bool(e.vanished)
-            b.update()
-        if self._size != px(SIZE):
-            self._size = px(SIZE)
-            b.setFixedSize(self._size, self._size)
+        cfg = self.core.cfg
+        look = cfg["float_look"]
+        sig = look, cfg["float_icon"], cfg["float_file"], cfg["float_clear"], bool(e.vanished)
+        if sig != self._sig:
+            self._sig = sig
+            icon = disguise.icon(cfg["float_icon"]) if look == "icon" else \
+                QIcon(os.path.join(disguise.FOLDER, cfg["float_file"])) if look == "file" and cfg["float_file"] else QIcon()
+            b.show_as(look, icon, 1 - cfg["float_clear"] / 100, sig[-1])
+        size = tuple(px(n) for n in SIZES[look])
+        if self._size != size or self._at != cfg["float_at"]:
+            self._size, self._at = size, cfg["float_at"]
+            b.setFixedSize(*size)
             self.place()
         if not b.isVisible():
             self.place()
@@ -135,7 +167,7 @@ class Floating(QObject):
     def _room(self, screen):
         """버튼의 왼쪽 위가 있을 수 있는 자리."""
         av, m = screen.availableGeometry(), px(EDGE)
-        return QRect(av.left() + m, av.top() + m, max(1, av.width() - 2 * m - self._size), max(1, av.height() - 2 * m - self._size))
+        return QRect(av.left() + m, av.top() + m, max(1, av.width() - 2 * m - self._size[0]), max(1, av.height() - 2 * m - self._size[1]))
 
     def _moved(self):
         b = self.button

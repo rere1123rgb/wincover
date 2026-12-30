@@ -322,6 +322,27 @@ class WindowsTest(unittest.TestCase):
         d.reject()
         self.assertIsNone(self.eng.rows[7]["own_title"])
 
+    def test_icon_of_one_window(self):
+        """작업 표시줄 아이콘도 창 하나만 따로. 제목과 아이콘은 서로 상관없이 설정을 따른다."""
+        self.eng.rows[7] = window(7, "메모", own_title=None)
+        self.cfg["icon_mask"] = "folder"
+        d = StyleDialog(self.core, 7, self.win)
+        ch, pick = d.icon_ch, lambda key: (d.icon_ch.box.setCurrentIndex(d.icon_ch.box.findData(key)), d.icon_ch.box.activated.emit(d.icon_ch.box.findData(key)))
+        self.assertEqual((ch.box.currentData(), ch.box.currentText(), ch.pic.isHidden()), ("follow", "설정대로 (바꾸기)", True))
+        for key, want in (("", ""), ("none", "none"), ("pick", "memo")):
+            pick(key)
+            self.assertEqual(self.eng.rows[7]["own_title"], {"mode": "", "text": "", "icon": want})
+            self.assertEqual(config._title_ok(self.eng.rows[7]["own_title"]), self.eng.rows[7]["own_title"])
+        self.assertFalse(ch.pic.isHidden())
+        pick("follow")
+        self.assertIsNone(self.eng.rows[7]["own_title"])
+        d.reject()
+        self.assertEqual([config.fit("icon_mask", v) for v in ("memo", "none", "0123456789ab.ico", "..\\x.ico", "없는 것")], ["memo", "none", "0123456789ab.ico", "", ""])
+        s = self.settings("general")
+        self.assertEqual(s.icon_ch.box.currentData(), "pick")
+        s.icon_ch.box.activated.emit(s.icon_ch.box.findData("none"))
+        self.assertEqual(self.cfg["icon_mask"], "none")
+
     def test_strength_is_kept_for_each_effect(self):
         c = self.core
         c.set_value("strength", 20)

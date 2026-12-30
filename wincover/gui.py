@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog
                                QMessageBox, QProgressBar, QScrollArea, QSizePolicy, QStyle, QSystemTrayIcon,
                                QToolButton, QVBoxLayout, QWidget)
 
-from . import APP_NAME, config, decoys, disguise, engine as eng, installer, labfx, lists, lock, meeting, ownicons, recall, shell, theme
+from . import APP_NAME, config, decoys, disguise, engine as eng, iconset, installer, labfx, lists, lock, meeting, ownicons, recall, shell, theme
 from . import version as _version
 from .controls import (ClearEdit, ElidedLabel, FitScroll, HelpDot, OnScreen, Switch, ToastBar, broken, button, icon_button, label,
                        plain_tip, repolish, run, screen_at_cursor, set_checked, set_quietly, show_if)
@@ -67,7 +67,7 @@ PRESET_LABELS = {
     "idle_cover_sec": "자리 비움 시 가리기", "idle_mode": "자리 비움 때 가리는 방법",
     "lock_cover": "화면 잠금 후에도 가려 두기", "lock_mode": "화면 잠금 후 가리는 방법",
     "reveal_typing": "입력 중에는 보기", "reveal_typing_sec": "입력을 멈춘 뒤 다시 가리기까지",
-    "fade": "페이드 효과", "title_mask": "작업 표시줄 제목", "preview_mask": "작업 표시줄 미리보기 가리기",
+    "fade": "페이드 효과", "title_mask": "작업 표시줄 제목", "icon_mask": "작업 표시줄 아이콘", "preview_mask": "작업 표시줄 미리보기 가리기",
     "title_text": "바꿀 제목", "boss_style": "보스 키 화면", "boss_monitors": "보스 키: 모니터별 화면",
     "cover_mute": "가릴 때 소리도 끄기", "boss_mute": "보스 키(화면 가리기): PC 소리 끄기", "boss_click": "보스 키: 가려도 클릭 가능",
     "boss_button": "보스 키: 가림 풀기 버튼",
@@ -132,6 +132,8 @@ def _pv(key, v):
         return "(여러 값)"
     if key in ("image", "decoy_image"):
         return key == "decoy_image" and decoys.LABELS.get(decoys.kind_of(v)) or os.path.basename(v) or "없음"
+    if key == "icon_mask":
+        return {"": "그대로", "none": "지우기"}.get(v) or (iconset.label(v) if v in iconset.KINDS else "선택한 파일")
     if key == "text_font":
         return v or "맑은 고딕"
     if key in ("color", "cover_text", "decoy_exe", "decoy_title", "decoy_name", "title_text", "text_color"):
@@ -888,9 +890,10 @@ class Core(QObject):
         """보스 키로 창을 숨길 때 이 창도 숨길 것인가."""
         self.engine.post("boss", tid, bool(on))
 
-    def set_own_title(self, tid, mode, text=""):
-        """창 하나의 '작업 표시줄 제목'. mode = "" 이면 설정을 따른다."""
-        self.engine.post("own_title", tid, {"mode": mode, "text": text} if mode else None)
+    def set_own_title(self, tid, mode, text="", icon=None):
+        """창 하나의 '작업 표시줄 제목'과 아이콘. mode = "", icon = None 이면 설정을 따른다."""
+        own = dict({"mode": mode, "text": text}, **{} if icon is None else {"icon": icon})
+        self.engine.post("own_title", tid, own if mode or icon is not None else None)
 
     def set_target_style(self, tid, d):
         self.engine.post("style", tid, dict(d) if d else None)
@@ -1016,7 +1019,7 @@ class Core(QObject):
         elif key == "image":
             self.remember_image(value, self.cfg["image"])
         self.cfg[key] = value
-        if key in STYLE_KEYS or key in ("spot_mouse", "spot_radius", "spot_strength", "spot_shape", "title_mask", "title_text"):
+        if key in STYLE_KEYS or key in ("spot_mouse", "spot_radius", "spot_strength", "spot_shape", "title_mask", "title_text", "icon_mask"):
             self._request_redraw()
         elif key in ("click_through", "capture_blur", "capture_only_all", "cover_titlebar", "reveal_when_active",
                      "remote_view", "use_gpu"):

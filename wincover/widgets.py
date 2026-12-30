@@ -1461,6 +1461,10 @@ class StyleDialog(QDialog):
                 self.title_cb.activated.connect(self._title_edited)
                 self.title_ed.textEdited.connect(self._title_edited)
                 body.add(Row("작업 표시줄 제목", self.title_ed, self.title_cb))
+                from .iconpick import IconChoice
+                self.icon_ch = IconChoice(follow=True)
+                self.icon_ch.changed.connect(self._title_edited)
+                body.add(Row("작업 표시줄 아이콘", self.icon_ch))
             if t.get("kind") == "window" and not t.get("special"):
                 sw = Switch(small=True)
                 sw.toggled.connect(lambda on: core.set_boss(self.tid, on))
@@ -1544,7 +1548,7 @@ class StyleDialog(QDialog):
     def _title_edited(self, *_):
         mode = self.title_cb.currentData()
         self.title_ed.setEnabled(mode == "custom")
-        self.core.set_own_title(self.tid, mode, self.title_ed.text())
+        self.core.set_own_title(self.tid, mode, self.title_ed.text(), self.icon_ch.value)
 
     def _working_style(self):
         return dict(self._ov) or None
@@ -1661,6 +1665,7 @@ class StyleDialog(QDialog):
                 set_quietly(cb, cb.setCurrentIndex, i)
         if self.title_cb is not None:
             now = t.get("own_title") or {"mode": "", "text": self.title_ed.text()}
+            self.icon_ch.show_value(now.get("icon"), cfg["icon_mask"])
             self.title_cb.setItemText(0, "설정대로 (%s)" % dict(TITLE_MODES)[cfg["title_mask"]])
             i = self.title_cb.findData(now["mode"])
             if i != self.title_cb.currentIndex():

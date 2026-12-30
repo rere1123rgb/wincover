@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, Q
                                QScrollArea, QSlider, QSpinBox, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout,
                                QWidget)
 
-from . import APP_NAME, config, disguise, meeting, ownicons, report, shell, theme
+from . import APP_NAME, config, disguise, meeting, report, shell, theme
 from . import version as _version
 from . import boss
 from .controls import (BellMark, HelpDot, NavButton, OnScreen, Page, Row, ScopeCard, Switch, ToastBar, button, icon_button, label, rich_tip,
@@ -21,7 +21,7 @@ from .controls import (BellMark, HelpDot, NavButton, OnScreen, Page, Row, ScopeC
 from .gui import (BOSS_HELP, HOTKEY_LABELS, IDLE_MODES, LOCK_MODES, SCOPES, FlowLayout, HotkeyEdit, ask, ask_text, build_label,
                   confirm_capture_only, confirm_monitor_cover, icon_pixmap, josa, make_icon, preset_lines, preset_summary,
                   qt_to_hotkey, tell)
-from .iconpick import IconStrip
+from .iconpick import IconChoice, IconStrip, ask_file
 from .theme import px
 from .widgets import (MUTE_HELP, MUTE_NOTE, NOTIFY_NOTE, TITLE_MODES, ProgramPickerDialog, SliderValue, friendly_name,
                       sync_mute_row, title_choice)
@@ -70,7 +70,10 @@ class Chips(QWidget):
 # ------------------------------------------------------------------ 단축키 한 줄
 REMOTE_NOTE = "구글 원격 데스크톱, RustDesk, TeamViewer에서 가림이 안 보이면 켜세요."
 HIDE_NOTE = "창가리기 프로그램 창이 캡처, 녹화, 화면 공유에 나오지 않게 해요."
-MOUSE_NOTE = "마우스 옆면의 버튼이에요. 정해 두면 그 버튼의 원래 기능(뒤로·앞으로)은 쓸 수 없어요."
+MOUSE_NOTE = "마우스 옆면에 있는 뒤로·앞으로 버튼을 보스 키로 써요. 정해 둔 버튼의 원래 기능은 쓸 수 없어요."
+PRESS_NOTES = {"vanish": "목록에 있는 창을 모두 숨겨요. 꺼 둔 창도 숨겨요. 한 번 더 누르면 돌아와요.",
+               "panic": "모니터 전체를 ‘보여 줄 화면’에서 고른 화면으로 덮어요. "
+                        "풀 때는 마우스 버튼이나 단축키를 한 번 더 누르거나, 마우스를 화면 오른쪽 아래로 옮겨 [가림 풀기]를 누르세요."}
 REVEAL_NOTE = "정해 둔 키를 누르고 있는 동안만 가린 내용이 보이고, 손을 떼면 다시 가려져요."
 
 
@@ -502,7 +505,7 @@ class NavPane(QWidget):
 
 class SettingsWindow(QWidget, OnScreen):
     PAGES = (("general", "일반", "settings"), ("auto", "자동 가리기", "bolt"), ("peek", "잠깐 보기", "eye"),
-             ("boss", "보스 키", "work"), ("keys", "단축키", "keyboard"), ("advanced", "고급", "wrench"), ("about", "정보", "info"))
+             ("boss", "보스 키", "work"), ("keys", "단축키", "keyboard"), ("password", "비밀번호", "lock"), ("advanced", "고급", "wrench"), ("about", "정보", "info"))
     FILTER = "%s (*.json)"
 
     def __init__(self, core, main):
@@ -644,6 +647,10 @@ class SettingsWindow(QWidget, OnScreen):
         b.add(Row("작업 표시줄 제목", self.title_mode, note="가린 창의 제목을 작업 표시줄과 Alt+Tab에서 지우거나 바꿔요. "
                   "창마다 다르게 하려면 메인 화면 목록에서 그 창의 [설정]을 누르세요. "
                   "영역은 창이 아니라서 제목이 없어요.")).add_below(self.title_text)
+        self.icon_ch = IconChoice()
+        self.icon_ch.changed.connect(lambda v: core.set_value("icon_mask", v))
+        b.add(Row("작업 표시줄 아이콘", self.icon_ch, note="가린 창의 아이콘을 작업 표시줄과 Alt+Tab에서 지우거나 바꿔요. "
+                  "작업 표시줄에 고정해 둔 프로그램은 옆에 따로 나와요. 바뀌지 않는 프로그램도 있어요."))
         b.add(Row("작업 표시줄 미리보기 가리기", self._switch("preview_mask"),
                   note="가린 창은 작업 표시줄과 Alt+Tab의 미리보기에 아이콘만 나와요."))
         b.add(Row("가려도 클릭 가능", self._switch("click_through"), note="새로 추가하는 것부터 적용돼요.",
@@ -696,19 +703,20 @@ class SettingsWindow(QWidget, OnScreen):
         b.add(Row("창가리기 알림", BellMark(s), s,
                   note="‘이 창을 가렸어요’, ‘회의가 시작돼서 모두 가렸어요’ 같은 안내를 화면 구석에 잠깐 보여 줘요. "
                        "캡처와 화면 공유에는 안 나와요."))
-        self.sw_pass = Switch(small=True)
-        self.sw_pass.toggled.connect(self._set_password)
-        self.btn_pass = button("바꾸기…", on_click=lambda: self._set_password(True))
-        keep = self.btn_pass.sizePolicy()
-        keep.setRetainSizeWhenHidden(True)
-        self.btn_pass.setSizePolicy(keep)
-        b.add(Row("비밀번호", self.btn_pass, self.sw_pass, note="창가리기를 열거나 종료할 때 물어봐요. 창을 닫거나 최소화하면 다시 잠겨요.",
-                  help="트레이 메뉴나 플로팅 버튼으로 가림을 풀 때도 물어봐요. 단축키와 마우스 버튼은 묻지 않아요.\n"
-                       "작업 관리자로 끝내는 것은 막지 못해요.\n\n"
-                       "비밀번호를 잊었다면 작업 관리자에서 창가리기를 끝내고 이 파일을 지우세요. 모든 설정이 처음 상태로 돌아가요.\n"
-                       "%LOCALAPPDATA%\\WinCover\\settings.json"))
         b.add(Row("창가리기 창도 가리기 대상에 포함", self._switch("pick_own_windows"),
                   note="가릴 창을 고를 때 창가리기 창도 목록에 나와요."))
+
+    def _password(self, p):
+        b = p.box()
+        self.sw_pass = Switch(small=True)
+        self.sw_pass.toggled.connect(self._set_password)
+        b.add(Row("비밀번호 사용", self.sw_pass, note="창가리기를 열거나 종료할 때 비밀번호를 물어봐요. 창을 닫거나 최소화하면 다시 잠겨요."))
+        self.btn_pass = button("바꾸기…", on_click=lambda: self._set_password(True))
+        self.r_pass = b.add(Row("비밀번호 바꾸기", self.btn_pass))
+        p.add(label("트레이 메뉴나 플로팅 버튼으로 가림을 풀 때도 물어봐요. 단축키와 마우스 옆 버튼은 묻지 않아요.\n"
+                    "작업 관리자로 끝내는 것은 막지 못해요.\n\n"
+                    "비밀번호를 잊었다면 작업 관리자에서 창가리기를 끝내고 아래 파일을 지우세요. 모든 설정이 처음 상태로 돌아가요.\n"
+                    "%LOCALAPPDATA%\\WinCover\\settings.json", "note", wrap=True))
 
     def _set_password(self, on):
         self.core.set_password(on, self)
@@ -717,7 +725,7 @@ class SettingsWindow(QWidget, OnScreen):
     def _sync_password(self):
         on = bool(self.cfg["password"])
         set_checked(self.sw_pass, on)
-        self.btn_pass.setVisible(on)
+        self.r_pass.setEnabled(on)
 
     def _auto(self, p):
         core = self.core
@@ -823,7 +831,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.btn_vanish = button("실행", on_click=lambda: core.engine.post("vanish"))
         b.add(Row("지금 해 보기", self.btn_vanish))
         b.add(Row("지금 쓰고 있는 창도 같이 숨기기", self._switch("vanish_active"), note="목록에 없는 창이어도 숨겨요."))
-        b.add(Row("PC 소리 끄기", self._switch("vanish_mute"), note="다른 프로그램의 소리도 모두 꺼져요."))
+        b.add(Row("창을 숨길 때 PC 소리 끄기", self._switch("vanish_mute"), note="다른 프로그램의 소리도 모두 꺼져요."))
         b = p.box("화면 가리기")
         self.keys.append(b.add(HotkeyRow(core, "panic_hotkey", "모니터 전체를 다른 화면으로 덮어요. 한 번 더 누르면 닫혀요.", title="단축키")))
         b.add(Row("지금 해 보기", button("실행", on_click=self._try_boss),
@@ -848,27 +856,47 @@ class SettingsWindow(QWidget, OnScreen):
         self._drag = boss.DragScreens(self.boss.gallery, self.boss_map, p)
         self._drag.dropped.connect(self._drop_boss)
         b = p.box()
-        b.add(Row("PC 소리 끄기", self._switch("boss_mute")))
+        b.add(Row("화면을 가릴 때 PC 소리 끄기", self._switch("boss_mute")))
         b.add(Row("가려도 클릭 가능", self._switch("boss_click"),
                   note="켜짐: 화면만 가려요. 클릭과 키보드 입력은 뒤에 있는 창에 그대로 들어가요.\n꺼짐: 클릭과 키보드 입력도 막아요."))
         self.sw_button = Switch(small=True)
         self.sw_button.toggled.connect(self._boss_button)
         self.r_button = b.add(Row("가림 풀기 버튼", self.sw_button))
-        b = p.box("마우스로 누르기")
+        b = p.box("마우스로 보스 키 누르기")
         b.add(Row("플로팅 버튼", self._switch("float_button"),
-                  note="화면에 작은 버튼을 띄워요. 끌어서 옮길 수 있고, 캡처와 화면 공유에는 안 나와요."))
+                  note="화면에 작은 버튼을 띄워 두고, 클릭하면 보스 키를 실행해요. 캡처와 화면 공유에는 안 나와요."))
+        self.float_look = QComboBox()
+        for key, text in (("circle", "원"), ("dot", "작은 점"), ("ring", "고리"), ("bar", "막대"), ("icon", "아이콘"), ("file", "이미지 파일")):
+            self.float_look.addItem(text, key)
+        self.float_look.setAccessibleName("플로팅 버튼 디자인")
+        self.float_look.activated.connect(self._set_float_look)
+        self.btn_float = button("선택…", on_click=self._pick_float)
+        r = b.add(Row("디자인", self.btn_float, self.float_look, sub=True))
+        self.float_icons = r.add_below(IconStrip(only_icons=True))
+        self.float_icons.picked.connect(lambda k: core.set_value("float_icon", k))
+        self.float_clear = QSlider(Qt.Horizontal)
+        self.float_clear.setRange(*config.LIMITS["float_clear"])
+        self.float_clear.setPageStep(10)
+        self.float_clear.setFixedWidth(px(190))
+        self.float_clear.setAccessibleName("플로팅 버튼 투명도")
+        self.float_num = SliderValue().bind(self.float_clear)
+        self.float_num.setAccessibleName("플로팅 버튼 투명도")
+        self.float_clear.valueChanged.connect(lambda v: (self.float_num.setText(str(v)), core.set_value("float_clear", int(v))))
+        clear = b.add(Row("투명도", self.float_clear, self.float_num, sub=True))
+        self.btn_home = button("처음 위치로", on_click=lambda: core.set_value("float_at", []))
+        self.float_rows = [r, clear, b.add(Row("위치", self.btn_home, note="버튼을 끌어서 옮길 수 있어요.", sub=True))]
         self.mouse = QComboBox()
         for key, text in (("", "사용 안 함"), ("back", "뒤로 버튼"), ("forward", "앞으로 버튼")):
             self.mouse.addItem(text, key)
         self.mouse.setAccessibleName("마우스 버튼")
         self.mouse.activated.connect(lambda i: core.set_value("mouse_button", self.mouse.itemData(i)))
-        self.r_mouse = b.add(Row("마우스 버튼", self.mouse, note=MOUSE_NOTE))
+        self.r_mouse = b.add(Row("마우스 옆 버튼", self.mouse, note=MOUSE_NOTE))
         self.press_do = QComboBox()
         for key, text in (("vanish", "창 숨기기"), ("panic", "화면 가리기")):
             self.press_do.addItem(text, key)
-        self.press_do.setAccessibleName("누르면 할 일")
+        self.press_do.setAccessibleName("실행할 보스 키")
         self.press_do.activated.connect(self._set_press)
-        b.add(Row("누르면 할 일", self.press_do))
+        self.r_press = b.add(Row("실행할 보스 키", self.press_do))
 
     def _set_press(self, i):
         what = self.press_do.itemData(i)
@@ -877,7 +905,35 @@ class SettingsWindow(QWidget, OnScreen):
             self.core.set_value("press_do", what)
         self._sync_press()
 
+    def _set_float_look(self, i):
+        what = self.float_look.itemData(i)
+        if what == "file" and not self.cfg["float_file"]:
+            self._pick_float()
+        else:
+            self.core.set_value("float_look", what)
+        self._sync_press()
+
+    def _pick_float(self):
+        f = self._ask_icon()
+        if f:
+            self.core.set_values({"float_file": f, "float_look": "file"})
+
+    def _sync_float(self):
+        cfg = self.cfg
+        self._combo(self.float_look, cfg["float_look"])
+        self.btn_float.setVisible(cfg["float_look"] == "file")
+        self.float_icons.setVisible(cfg["float_look"] == "icon")
+        self.float_icons.show_state(cfg["float_icon"], False)
+        if self.float_clear.value() != cfg["float_clear"]:
+            set_quietly(self.float_clear, self.float_clear.setValue, cfg["float_clear"])
+        self.float_num.setText(str(cfg["float_clear"]))
+        for r in self.float_rows:
+            r.setEnabled(cfg["float_button"])
+        self.btn_home.setEnabled(bool(cfg["float_at"]))
+
     def _sync_press(self):
+        self._sync_float()
+        self.r_press.set_note(PRESS_NOTES[self.cfg["press_do"]])
         self._combo(self.mouse, self.cfg["mouse_button"])
         self._combo(self.press_do, self.cfg["press_do"])
         bad = bool(self.cfg["mouse_button"]) and self.core.engine.mouse_ok is False
@@ -1104,6 +1160,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.r_hide.set_note(("‘원격 접속 호환 모드’가 켜져 있으면" if cfg["remote_view"] else "원격 접속 중에는") + " 숨기지 않아요."
                              if remote else HIDE_NOTE, warn=remote)
         self._combo(self.title_mode, cfg["title_mask"])
+        self.icon_ch.show_value(cfg["icon_mask"])
         self.title_text.setVisible(cfg["title_mask"] == "custom")
         if self.title_text.text() != cfg["title_text"]:
             set_quietly(self.title_text, self.title_text.setText, cfg["title_text"])
@@ -1173,16 +1230,14 @@ class SettingsWindow(QWidget, OnScreen):
         if self.sw_idle.isChecked():
             self.core.set_value("idle_cover_sec", self._idle_last)
 
+    def _ask_icon(self):
+        return ask_file(self)
+
     def _pick_icon(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "아이콘 선택", QStandardPaths.writableLocation(QStandardPaths.DesktopLocation),
-            "프로그램, 바로 가기, 이미지 (%s)" % ownicons.FILE_TYPES, options=QFileDialog.DontResolveSymlinks)
-        f = disguise.take(path) if path else ""
+        f = self._ask_icon()
         if f:
             self.core.set_value("own_icon_file", f)
             self.core.set_value("own_icon", "file")
-        elif path:
-            tell(self, "이 파일에서는 아이콘을 가져올 수 없어요.", icon=QMessageBox.Warning)
 
     def _edit_share_apps(self):
         run(ShareAppsDialog(self.core, self))

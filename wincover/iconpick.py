@@ -2,11 +2,12 @@
 """창가리기 아이콘 고르기: 종류마다 대표 하나씩 늘어놓고, 마우스를 올리면 비슷한 것들을 펼쳐 보인다."""
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QButtonGroup, QPushButton, QWidget
+from PySide6.QtCore import QStandardPaths
+from PySide6.QtWidgets import QButtonGroup, QComboBox, QDialog, QFileDialog, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 from . import disguise, iconset, ownicons, theme
-from .controls import set_checked
-from .gui import FlowLayout
+from .controls import button, run, set_checked, set_quietly
+from .gui import FlowLayout, tell
 from .theme import px
 
 OPEN_MS, SWITCH_MS, WATCH_MS, LEAVE_MS = 110, 170, 50, 280      # 펼치기까지, 옆 종류로 넘어가기까지, 살피는 간격, 접기까지
@@ -16,6 +17,105 @@ MOVES = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_
 
 def _kinds(family):
     return [row[0] for key, _label, rows in iconset.FAMILIES if key == family for row in rows]
+
+
+def ask_file(parent):
+    """아이콘이나 이미지 파일을 고르게 한다. 복사해 둔 파일의 이름, 못 하면 빈 글."""
+    path, _ = QFileDialog.getOpenFileName(
+        parent, "아이콘 선택", QStandardPaths.writableLocation(QStandardPaths.DesktopLocation),
+        "프로그램, 바로 가기, 이미지 (%s)" % ownicons.FILE_TYPES, options=QFileDialog.DontResolveSymlinks)
+    f = disguise.take(path) if path else ""
+    if path and not f:
+        tell(parent, "이 파일에서는 아이콘을 가져올 수 없어요.", icon=QMessageBox.Warning)
+    return f
+
+
+class IconDialog(QDialog):
+    """아이콘 하나를 고르는 창. 고르면 바로 알린다."""
+    picked = Signal(str)
+
+    def __init__(self, value, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("아이콘 선택")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(px(20), px(18), px(20), px(16))
+        lay.setSpacing(px(14))
+        self.strip = IconStrip(only_icons=True)
+        self.strip.setMinimumWidth(px(350))
+        self.strip.show_state(value, False)
+        self.strip.picked.connect(self._pick)
+        lay.addWidget(self.strip)
+        row = QHBoxLayout()
+        row.addWidget(button("파일에서…", on_click=self._file))
+        row.addStretch(1)
+        row.addWidget(button("닫기", "primary", on_click=self.accept))
+        lay.addLayout(row)
+
+    def _pick(self, value):
+        self.strip.show_state(value, False)
+        self.picked.emit(value)
+
+    def _file(self):
+        f = ask_file(self)
+        if f:
+            self._pick(f)
+
+
+class IconChoice(QWidget):
+    """'작업 표시줄 아이콘'을 고르는 칸: 그대로 / 지우기 / 바꾸기. follow = '설정대로'도 있다.
+    값: None(설정대로), ""(그대로), 아이콘 이름표(none = 지우기)나 파일 이름."""
+    changed = Signal(object)
+
+    def __init__(self, follow=False):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(px(8))
+        self.pic = button("", tip="아이콘 선택", on_click=self._open)
+        self.pic.setAccessibleName("아이콘 선택")
+        keep = self.pic.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)
+        self.pic.setSizePolicy(keep)
+        lay.addWidget(self.pic)
+        self.box = QComboBox()
+        for key, text in ([("follow", "")] if follow else []) + [("", "그대로"), ("none", "지우기"), ("pick", "바꾸기")]:
+            self.box.addItem(text, key)
+        self.box.setAccessibleName("작업 표시줄 아이콘")
+        self.box.activated.connect(self._chosen)
+        lay.addWidget(self.box)
+        self.value, self._last = "", "memo"
+
+    @staticmethod
+    def name_of(value):
+        return {"": "그대로", "none": "지우기"}.get(value, "바꾸기")
+
+    def show_value(self, value, common=""):
+        """common = '설정대로'일 때의 값."""
+        self.value = value
+        key = "follow" if value is None else value if value in ("", "none") else "pick"
+        if key == "pick":
+            self._last = value
+            self.pic.setIcon(disguise.icon_of(value))
+        i = self.box.findData("follow")
+        if i >= 0:
+            self.box.setItemText(i, "설정대로 (%s)" % self.name_of(common))
+        i = self.box.findData(key)
+        if i != self.box.currentIndex():
+            set_quietly(self.box, self.box.setCurrentIndex, i)
+        self.pic.setVisible(key == "pick")
+
+    def _chosen(self, i):
+        key = self.box.itemData(i)
+        self._put(None if key == "follow" else self._last if key == "pick" else key)
+
+    def _put(self, value):
+        self.show_value(value)
+        self.changed.emit(value)
+
+    def _open(self):
+        d = IconDialog(self._last, self.window())
+        d.picked.connect(self._put)
+        run(d)
 
 
 class _Tile(QPushButton):
@@ -148,8 +248,10 @@ class IconStrip(QWidget):
     """대표 아이콘들. 마지막은 파일에서 고른 것(있을 때만)."""
     picked = Signal(str)
 
-    def __init__(self):
+    def __init__(self, only_icons=False):
+        """only_icons = '없음'과 파일에서 고른 것은 빼고."""
         super().__init__()
+        self.only_icons = only_icons
         self.flow = FlowLayout(self, 4, 4)
         self.flow.setContentsMargins(0, 0, 0, 0)
         self.group = QButtonGroup(self)
@@ -176,7 +278,8 @@ class IconStrip(QWidget):
             if key != "none":
                 b.setIcon(disguise.icon(k))
             set_checked(b, key == home)
-        self.tiles["file"].setVisible(has_file)
+        self.tiles["file"].setVisible(has_file and not self.only_icons)
+        self.tiles["none"].setVisible(not self.only_icons)
         self.rescaled()
         if self.similar is not None:
             self.similar.chosen = kind

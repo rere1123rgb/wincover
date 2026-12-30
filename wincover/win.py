@@ -81,6 +81,20 @@ def set_taskbar(hwnd, app_id="", command="", icon="", name=""):
     return True
 
 
+def taskbar_unit(hwnd):
+    """이 창에 따로 정해 둔 묶는 단위. 없으면 빈 글."""
+    ctypes.windll.ole32.CoInitializeEx(None, 2)
+    p, v = ctypes.c_void_p(), _Value()
+    ctypes.windll.shell32.SHGetPropertyStoreForWindow(wt.HWND(hwnd), _guid(_STORE), ctypes.byref(p))
+    if not p:
+        return ""
+    with _Com(p) as store:
+        store.call(5, (ctypes.POINTER(_Key), ctypes.POINTER(_Value)), _Key(_guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5), ctypes.byref(v))
+        text = v.text if v.type == 31 else ""
+        ctypes.windll.ole32.PropVariantClear(ctypes.byref(v))
+    return text or ""
+
+
 # ---- 바로 가기(.lnk)
 def _shell_link():
     ole, p = ctypes.windll.ole32, ctypes.c_void_p()

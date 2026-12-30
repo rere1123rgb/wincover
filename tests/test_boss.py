@@ -314,6 +314,8 @@ class PageTest(unittest.TestCase):
     def test_without_the_button(self):
         """[가림 풀기]는 단축키로 풀 수 있을 때만, 경고하고 나서 없앤다."""
         p = self.page
+        self.cfg["panic_hotkey"] = ""
+        self.core.changed.emit()
         self.assertEqual((p.r_button.isEnabled(), p.sw_button.isChecked()), (False, True))
         self.cfg["panic_hotkey"] = "Ctrl+Alt+Q"
         self.core.changed.emit()

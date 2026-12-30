@@ -35,12 +35,13 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 from PySide6.QtCore import QRect, QRectF
 from PySide6.QtGui import QColor, QImage, QPainter, QRadialGradient
 
-from . import adjust, aside, decoys, labfx, meeting, recall, sound, veil
+from . import adjust, aside, decoys, disguise, faces, labfx, meeting, recall, sound, veil
 from . import gpu as gpu_mod
 from .config import DATA_DIR, STYLE_KEYS, log
 from .win import is_admin, window_affinity
 
 TITLE_STATE = os.path.join(DATA_DIR, "title_orig.json")     # 바꾼 창 제목의 원래 글(비정상 종료 뒤 되돌리기용)
+FACE_STATE = os.path.join(DATA_DIR, "icon_orig.json")       # 아이콘을 바꾼 창의 원래 것(〃)
 ASIDE_STATE = os.path.join(DATA_DIR, "aside.json")          # 숨긴 프로그램의 소리와 트레이 아이콘(〃)
 MUTE_STATE = os.path.join(DATA_DIR, "muted.json")           # 보스 키로 소리를 끈 장치(〃)
 
@@ -219,6 +220,7 @@ DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAK, DWMWA_CLOAKED = 13, 14
 DWMWA_CAPTION_BUTTON_BOUNDS = 5
 WM_TIMER, WM_APP, WM_HOTKEY = 0x113, 0x8000, 0x312
+SHARED_EXES = {"explorer.exe", "python.exe", "pythonw.exe", "java.exe", "javaw.exe", "wscript.exe", "mshta.exe"}      # 서로 다른 프로그램이 함께 쓰는 실행 파일
 LIST_HK = 100                # 목록마다의 단축키 번호 = 이것 + 목록 번호
 MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, MOD_NOREPEAT = 0x1, 0x2, 0x4, 0x8, 0x4000
 EVENT_SYSTEM_FOREGROUND = 0x3
@@ -1499,7 +1501,8 @@ class Overlay:
         self.boss = True          # 보스 키로 창을 숨길 때 함께 숨길 창인가
         self.hid = False          # 목록의 눈 단추로 숨겨 둔 창. 켜고 끈 것과 효과는 그대로다. 창이 닫히면 풀린다
         self.folded = 0           # 숨길 수 없어서 대신 최소화한 창: 되돌릴 때 쓸 ShowWindow 값
-        self.own_title = None     # 이 창만의 '작업 표시줄 제목' {"mode": off/clear/custom, "text": 글}(None = 설정을 따름)
+        self.own_title = None     # 이 창만의 '작업 표시줄 제목' {"mode": off/clear/custom, "text": 글, "icon": 아이콘}(없거나 mode 가 빈칸이면 설정을 따름)
+        self.icon_bad = False     # 아이콘을 바꾸지 못하는 창인가
         self.adjust = False       # 위치·크기를 조절하는 중인 영역인가(그동안만 테두리와 막대가 보이고 끌 수 있다. 저장하지 않는다)
         self.adjust_from = None   # 조절을 시작할 때의 자리(되돌리기용)
         self.lab = None           # 시험용 영역: 지금 보여 주는 실험실 기능, 제목 줄에 적을 이름과 안내
@@ -1690,6 +1693,7 @@ class Engine:
         self._boss_front = None     # 보스 키를 누를 때 쓰고 있던 창
         self._muter = sound.Muter(MUTE_STATE)
         self._quiet = False         # 소리를 끄게 했는가(_sync_mute)
+        self._faces = faces.Faces(FACE_STATE, disguise.icon_path, window_who, log)
         self._aside = aside.Aside(ASIDE_STATE, process_path, log)
         self._hidden_exes = frozenset()     # 창을 숨겨 둔 프로그램들(그 소리·트레이 아이콘·알림도 숨길 때만)
         self.mouse_ok = None        # 마우스 버튼을 단축키로 쓰고 있는가(쓰지 않으면 None)
@@ -1930,6 +1934,7 @@ class Engine:
         threading.Thread(target=self._watch, name="wincover-watch", daemon=True).start()
         self.ready.set()
         self._restore_leftover_titles()
+        self._stage("faces", self._faces.restore_leftover)
         self._restore_leftover_previews()
         self._stage("toasts", self._restore_leftover_toasts)
         self._stage("veils", self._restore_leftover_veils)
@@ -2549,6 +2554,7 @@ class Engine:
             time.sleep(0.1)
             self._busy.clear()
             self._put_back_titles()
+        self._stage("faces", self._faces.close)
         for hw in list(self._previews):
             self._set_preview(hw, None)
         self._stage("toasts", lambda: self._sync_toasts(False))
@@ -2627,7 +2633,7 @@ class Engine:
         if mute or tray or notify:
             now = frozenset(o.trace.path.lower() for o in self.overlays.values() if o.kind == "window" and o.trace and not o.open
                             and (self._gone(o) or o.enabled and self._st(o)["cover_mode"] == "hide")
-                            and window_pid(o.target) != MY_PID and o.trace.exe != "explorer.exe")
+                            and window_pid(o.target) != MY_PID and o.trace.exe not in SHARED_EXES)
         new, self._hidden_exes = now != self._hidden_exes, now
         self._aside.want(now if mute else (), now if tray else ())
         if new:
@@ -3553,7 +3559,7 @@ class Engine:
 
     # ------------------------------------------------- 가린 창 제목 바꾸기
     def _title_for(self, o):
-        own = o.own_title or {"mode": self.cfg.get("title_mask", "off"), "text": self.cfg.get("title_text", "")}
+        own = o.own_title if o.own_title and o.own_title["mode"] else {"mode": self.cfg.get("title_mask", "off"), "text": self.cfg.get("title_text", "")}
         return None if own["mode"] == "off" else own["mode"] == "custom" and own["text"].strip() and own["text"] or " "
 
     def _set_title(self, hwnd, text):
@@ -3595,6 +3601,7 @@ class Engine:
         self._put_back_titles()
 
     def _sync_titles(self):
+        self._faces.keep_only({o.target for o in self.overlays.values() if o.kind == "window"})
         for o in list(self.overlays.values()):
             self._stage("title", lambda o=o: self._sync_title(o))
         if self._titles_due:
@@ -3621,12 +3628,23 @@ class Engine:
             o.title_bad = False
             if o.orig_title is not None:
                 self._restore_title(o)
+        self._sync_face(o)
         self._check_bar(o)
+
+    def _sync_face(self, o):
+        """창의 아이콘. 작업 표시줄에서 빼 둔 동안에는 건드리지 않는다."""
+        t = o.target
+        want = (o.own_title or {}).get("icon")
+        want = (self.cfg.get("icon_mask", "") if want is None else want) if o.enabled and window_pid(t) != MY_PID else ""
+        if (want or t in self._faces._was) and not user32.GetPropW(t, veil.OFF_BAR) and self._answers(t):
+            o.icon_bad = not self._faces.dress(t, want)
+        elif not want:
+            o.icon_bad = False
 
     def _check_bar(self, o):
         """작업 표시줄에 제목이나 미리보기가 그대로 보이는 창인지 적어 둔다(화면에서 까닭을 알린다). Windows 는 관리자 권한 프로그램의
         창에 손대지 못하게 한다."""
-        ok = not (o.enabled and (o.title_bad or o.target in self._previews_bad))
+        ok = not (o.enabled and (o.title_bad or o.icon_bad or o.target in self._previews_bad))
         if ok != o.bar_ok:
             o.bar_ok = ok
             self._notify()
@@ -5346,6 +5364,8 @@ class Engine:
             self._remove(h, notify=False, final=final)
         if not final:
             self._restore_title(o)
+            if o.kind == "window":
+                self._faces.undress(o.target)
         if o.kind == "window":
             self._unveil(o)
         self._decoys.forget(oid)
