@@ -93,6 +93,20 @@ def available():
     return True
 
 
+def mouse_button(hwnd, no):
+    """마우스의 뒤로(1)·앞으로(2) 버튼을 누르면 hwnd 가 WM_HOTKEY(7)을 받고, 다른 프로그램에는 눌린 것이 가지 않는다. no = 0 이면 그만둔다. 되면 True.
+    마우스가 움직일 때마다 불리는 일이라 파이썬을 거치지 않는다."""
+    path = _dll_path()
+    if not path or struct.calcsize("P") != 8:
+        return False
+    try:
+        f = ctypes.CDLL(path).wcg_mouse
+        f.argtypes = [wt.HWND, ctypes.c_int]
+        return bool(f(hwnd, no))
+    except (OSError, AttributeError):
+        return False
+
+
 def shutdown(timeout_ms=1500):
     """끝낼 때: 뒤에서 닫히는 중인 화면 받기가 끝나기를 잠깐 기다린다."""
     if _dll:

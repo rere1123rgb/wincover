@@ -70,6 +70,7 @@ class Chips(QWidget):
 # ------------------------------------------------------------------ 단축키 한 줄
 REMOTE_NOTE = "구글 원격 데스크톱, RustDesk, TeamViewer에서 가림이 안 보이면 켜세요."
 HIDE_NOTE = "창가리기 프로그램 창이 캡처, 녹화, 화면 공유에 나오지 않게 해요."
+MOUSE_NOTE = "마우스 옆면의 버튼이에요. 정해 두면 그 버튼의 원래 기능(뒤로·앞으로)은 쓸 수 없어요."
 REVEAL_NOTE = "정해 둔 키를 누르고 있는 동안만 가린 내용이 보이고, 손을 떼면 다시 가려져요."
 
 
@@ -656,6 +657,13 @@ class SettingsWindow(QWidget, OnScreen):
         b.add(Row("빼거나 삭제할 때 확인하기", self._switch("confirm_remove")))
         b.add(Row("최근 이미지 기억하기", self._switch("keep_images"),
                   note="‘이미지’ 효과에서 고른 이미지를 3개까지 기억해요. 끄면 기록도 지워져요."))
+        b = p.box("창 숨기기")
+        b.add(Row("숨긴 프로그램 소리 끄기", self._switch("hide_mute"),
+                  note="그 프로그램의 소리만 꺼요. 브라우저는 창 하나만 숨겨도 그 브라우저의 소리가 모두 꺼져요."))
+        b.add(Row("트레이 아이콘도 숨기기", self._switch("hide_tray"),
+                  note="숨긴 프로그램이 작업 표시줄 오른쪽에 둔 아이콘도 숨겨요. 숨길 수 없는 프로그램도 있어요."))
+        b.add(Row("알림도 숨기기", self._switch("hide_notify"),
+                  note="창을 숨긴 동안에는 다른 프로그램의 Windows 알림도 안 보여요. 놓친 알림은 알림 센터에 남아요."))
         b = p.box("시작")
         self.sw_auto = Switch(small=True)
         self.sw_auto.toggled.connect(self._set_autostart)
@@ -688,8 +696,28 @@ class SettingsWindow(QWidget, OnScreen):
         b.add(Row("창가리기 알림", BellMark(s), s,
                   note="‘이 창을 가렸어요’, ‘회의가 시작돼서 모두 가렸어요’ 같은 안내를 화면 구석에 잠깐 보여 줘요. "
                        "캡처와 화면 공유에는 안 나와요."))
+        self.sw_pass = Switch(small=True)
+        self.sw_pass.toggled.connect(self._set_password)
+        self.btn_pass = button("바꾸기…", on_click=lambda: self._set_password(True))
+        keep = self.btn_pass.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)
+        self.btn_pass.setSizePolicy(keep)
+        b.add(Row("비밀번호", self.btn_pass, self.sw_pass, note="창가리기를 열거나 종료할 때 물어봐요. 창을 닫거나 최소화하면 다시 잠겨요.",
+                  help="트레이 메뉴나 플로팅 버튼으로 가림을 풀 때도 물어봐요. 단축키와 마우스 버튼은 묻지 않아요.\n"
+                       "작업 관리자로 끝내는 것은 막지 못해요.\n\n"
+                       "비밀번호를 잊었다면 작업 관리자에서 창가리기를 끝내고 이 파일을 지우세요. 모든 설정이 처음 상태로 돌아가요.\n"
+                       "%LOCALAPPDATA%\\WinCover\\settings.json"))
         b.add(Row("창가리기 창도 가리기 대상에 포함", self._switch("pick_own_windows"),
                   note="가릴 창을 고를 때 창가리기 창도 목록에 나와요."))
+
+    def _set_password(self, on):
+        self.core.set_password(on, self)
+        self._sync_password()
+
+    def _sync_password(self):
+        on = bool(self.cfg["password"])
+        set_checked(self.sw_pass, on)
+        self.btn_pass.setVisible(on)
 
     def _auto(self, p):
         core = self.core
@@ -795,7 +823,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.btn_vanish = button("실행", on_click=lambda: core.engine.post("vanish"))
         b.add(Row("지금 해 보기", self.btn_vanish))
         b.add(Row("지금 쓰고 있는 창도 같이 숨기기", self._switch("vanish_active"), note="목록에 없는 창이어도 숨겨요."))
-        b.add(Row("소리도 끄기", self._switch("vanish_mute")))
+        b.add(Row("PC 소리 끄기", self._switch("vanish_mute"), note="다른 프로그램의 소리도 모두 꺼져요."))
         b = p.box("화면 가리기")
         self.keys.append(b.add(HotkeyRow(core, "panic_hotkey", "모니터 전체를 다른 화면으로 덮어요. 한 번 더 누르면 닫혀요.", title="단축키")))
         b.add(Row("지금 해 보기", button("실행", on_click=self._try_boss),
@@ -820,12 +848,40 @@ class SettingsWindow(QWidget, OnScreen):
         self._drag = boss.DragScreens(self.boss.gallery, self.boss_map, p)
         self._drag.dropped.connect(self._drop_boss)
         b = p.box()
-        b.add(Row("소리도 끄기", self._switch("boss_mute")))
+        b.add(Row("PC 소리 끄기", self._switch("boss_mute")))
         b.add(Row("가려도 클릭 가능", self._switch("boss_click"),
                   note="켜짐: 화면만 가려요. 클릭과 키보드 입력은 뒤에 있는 창에 그대로 들어가요.\n꺼짐: 클릭과 키보드 입력도 막아요."))
         self.sw_button = Switch(small=True)
         self.sw_button.toggled.connect(self._boss_button)
         self.r_button = b.add(Row("가림 풀기 버튼", self.sw_button))
+        b = p.box("마우스로 누르기")
+        b.add(Row("플로팅 버튼", self._switch("float_button"),
+                  note="화면에 작은 버튼을 띄워요. 끌어서 옮길 수 있고, 캡처와 화면 공유에는 안 나와요."))
+        self.mouse = QComboBox()
+        for key, text in (("", "사용 안 함"), ("back", "뒤로 버튼"), ("forward", "앞으로 버튼")):
+            self.mouse.addItem(text, key)
+        self.mouse.setAccessibleName("마우스 버튼")
+        self.mouse.activated.connect(lambda i: core.set_value("mouse_button", self.mouse.itemData(i)))
+        self.r_mouse = b.add(Row("마우스 버튼", self.mouse, note=MOUSE_NOTE))
+        self.press_do = QComboBox()
+        for key, text in (("vanish", "창 숨기기"), ("panic", "화면 가리기")):
+            self.press_do.addItem(text, key)
+        self.press_do.setAccessibleName("누르면 할 일")
+        self.press_do.activated.connect(self._set_press)
+        b.add(Row("누르면 할 일", self.press_do))
+
+    def _set_press(self, i):
+        what = self.press_do.itemData(i)
+        if what != "panic" or self.cfg["press_do"] == what \
+                or confirm_monitor_cover(self, self.core, "화면 가리기로 바꿀까요?", "바꾸기", self.core.hotkey_value("panic_hotkey")):
+            self.core.set_value("press_do", what)
+        self._sync_press()
+
+    def _sync_press(self):
+        self._combo(self.mouse, self.cfg["mouse_button"])
+        self._combo(self.press_do, self.cfg["press_do"])
+        bad = bool(self.cfg["mouse_button"]) and self.core.engine.mouse_ok is False
+        self.r_mouse.set_note("이 PC에서는 마우스 버튼을 쓸 수 없어요." if bad else MOUSE_NOTE, warn=bad)
 
     def _screens_soon(self, *_):
         self._screens.start()
@@ -1035,6 +1091,8 @@ class SettingsWindow(QWidget, OnScreen):
 
         self._sync_boss()
         self._sync_button()
+        self._sync_press()
+        self._sync_password()
 
         sync_mute_row(self.r_mute, scope)
         seen = bool(getattr(core.engine, "remote_on", False)) and not cfg["remote_view"]       # 원격 접속을 알아채서 저절로 켜진 것

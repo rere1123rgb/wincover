@@ -23,6 +23,7 @@ _ENUMERATOR = _guid("BCDE0395-E52F-467C-8E3D-C4579291692E")
 _I_ENUMERATOR = _guid("A95664D2-9614-4F35-A746-DE8DB63617E6")
 _I_MANAGER = _guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F")
 _I_CONTROL2 = _guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D")
+_I_SIMPLE = _guid("87CE5498-68D6-44E5-9215-6DA47EF883D8")
 _I_VOLUME = _guid("5CDF2C82-841E-4546-9722-0CF74078229A")
 
 
@@ -88,13 +89,38 @@ def sounding_pids():
     return out
 
 
-def _device_id(dev):
+def _text(p, index):
     s = _P()
-    _call(dev, 5, ctypes.byref(s), types=(_PP,))
+    _call(p, index, ctypes.byref(s), types=(_PP,))
     try:
         return ctypes.wstring_at(s)
     finally:
         ctypes.windll.ole32.CoTaskMemFree(s)
+
+
+def programs(path_of):
+    """프로그램마다의 소리를 하나씩: (실행 파일의 경로(소문자), 이 소리의 이름, 끝나지 않았는가, 꺼져 있는가, 끄고 켜는 함수). path_of(pid) = 경로."""
+    try:
+        with _speakers() as (ask, devices):
+            for dev in devices:
+                try:
+                    sessions = ask(_open(ask, dev, _I_MANAGER), 5)
+                    for j in range(_number(sessions, 3, ctypes.c_int)):
+                        s = ask(sessions, 4, j, types=(ctypes.c_int,))
+                        s2, vol = (ask(s, 0, ctypes.byref(i), types=(ctypes.POINTER(_GUID),)) for i in (_I_CONTROL2, _I_SIMPLE))
+                        pid = _number(s2, 14, wt.DWORD)
+                        exe = path_of(pid).lower() if pid else ""
+                        if exe:
+                            yield exe, _text(s2, 13), _number(s, 3, ctypes.c_int) != 2, bool(_number(vol, 6, wt.BOOL)), \
+                                lambda on, vol=vol: _call(vol, 5, int(on), None, types=(wt.BOOL, _P))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+
+
+def _device_id(dev):
+    return _text(dev, 5)
 
 
 def mute(on, only=None):

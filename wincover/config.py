@@ -74,7 +74,15 @@ DEFAULTS = {
     "panic_hotkey": "",         # 보스 키(화면 가리기, 기본 없음)
     "vanish_hotkey": "",        # 보스 키(창 숨기기, 기본 없음)
     "vanish_active": False,     # 〃 지금 쓰는 창도 함께
-    "vanish_mute": True,        # 〃 소리도 끄기
+    "vanish_mute": True,        # 〃 PC 전체의 소리도 끄기
+    "hide_mute": False,         # 숨긴 창(효과, 눈 단추, 보스 키)의 프로그램 소리 끄기
+    "hide_tray": False,         # 〃 트레이 아이콘 숨기기
+    "hide_notify": False,       # 〃 알림 숨기기(그동안 Windows 알림은 모두)
+    "float_button": False,      # 플로팅 버튼
+    "float_at": [],             # 그 자리 [모니터 이름, 가로 0~1, 세로 0~1]. 빈칸 = 처음 자리
+    "mouse_button": "",         # 단축키처럼 쓸 마우스 버튼: back(뒤로) / forward(앞으로)
+    "press_do": "vanish",       # 플로팅 버튼과 마우스 버튼이 하는 일: vanish(창 숨기기) / panic(화면 가리기)
+    "password": "",             # 창을 열 때와 끝낼 때 묻는 비밀번호. 알아볼 수 없게 바꾼 것만 적는다(lock). 빈칸 = 안 씀
     "boss_style": {"cover_mode": "decoy", "decoy_image": "update"},     # 보스 키를 누르면 띄울 화면
     "boss_monitors": {},        # 따로 정한 모니터 {고유 이름: 화면(boss_style 과 같은 모양) / "black" / "off"(가리지 않기)}
     "boss_mute": True,          # 보스 키를 누르면 소리도 끄기
@@ -145,7 +153,7 @@ LIMITS = {"strength": (0, 100), "opacity": (5, 100), "dim": (0, 90), "text_size"
 CHOICES = {"cover_mode": ("blur", "mosaic", "solid", "image", "near", "decoy", "hide"),
            "image_fit": ("cover", "contain", "stretch", "tile"), "text_align": ("left", "center", "right"),
            "title_mask": ("off", "clear", "custom"), "spot_shape": ("circle", "band"),
-           "own_name": ("off", "clear", "custom"),
+           "own_name": ("off", "clear", "custom"), "mouse_button": ("", "back", "forward"), "press_do": ("vanish", "panic"),
            "own_icon": iconset.KINDS + ("file",),
            "usage": ("", "share", "near", "both"), "idle_mode": ("solid", "all"), "lock_mode": ("solid", "all")}
 STRENGTH_MODES = ("blur", "mosaic", "near")      # 강도가 있는 효과
@@ -156,7 +164,7 @@ STYLE_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "im
               "text_align",
               "decoy_exe", "dim", "two_tone", "decoy_title", "decoy_image", "decoy_name", "hide_bar")
 LOCAL_KEYS = ("lists", "list_now", "first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors", "recent_images",
-              "boss_monitors", "preset_set", "own_name", "own_name_text", "own_icon", "own_icon_file",
+              "boss_monitors", "preset_set", "float_at", "password", "own_name", "own_name_text", "own_icon", "own_icon_file",
               "ui_scale", "salt")   # 이 PC에서만 뜻이 있는 값
 PANELS_MAX = 100
 LISTS_MAX, LIST_NAME_MAX = 30, 40
@@ -169,7 +177,7 @@ PRESET_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "i
                "cover_titlebar", "click_through", "reveal_when_active", "auto_apps",
                "title_keywords", "share_border", "notify_cover", "notify_only_sharing",
                "share_auto", "share_apps", "idle_cover_sec", "idle_mode", "lock_cover", "lock_mode", "reveal_typing", "reveal_typing_sec", "fade",
-               "title_mask", "title_text", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "boss_button", "vanish_active", "vanish_mute", "cover_mute", "panels")
+               "title_mask", "title_text", "preview_mask", "boss_style", "boss_monitors", "boss_mute", "boss_click", "boss_button", "vanish_active", "vanish_mute", "hide_mute", "hide_tray", "hide_notify", "cover_mute", "panels")
 BOSS_KEYS = ("cover_mode", "color", "image", "decoy_exe", "decoy_title", "decoy_image", "decoy_name")
 
 
@@ -367,6 +375,9 @@ def fit(key, v):
         return {m: max(0, min(100, _num(n))) for m, n in v.items() if m in STRENGTH_MODES and _num(n) is not None}
     if key == "recent_images":
         return list(dict.fromkeys(p for p in v if isinstance(p, str) and p))[:RECENT_IMAGES]
+    if key == "float_at":
+        ok = len(v) == 3 and isinstance(v[0], str) and all(isinstance(x, (int, float)) and 0 <= x <= 1 for x in v[1:])
+        return v if ok else []
     if key == "region_size":
         n = [_num(x) or 0 for x in v]
         return n if len(n) == 2 and all(REGION_MIN <= x <= REGION_MAX for x in n) else _BAD

@@ -1,0 +1,246 @@
+# -*- coding: utf-8 -*-
+"""비밀번호, 플로팅 버튼, 숨긴 프로그램 설정."""
+import hashlib
+import os
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import sandbox  # noqa: E402,F401
+from PySide6.QtCore import QPoint, Qt                               # noqa: E402
+from PySide6.QtTest import QTest                                    # noqa: E402
+from PySide6.QtWidgets import QApplication                          # noqa: E402
+
+from wincover import config, floating, gui, lock, report            # noqa: E402
+import test_windows                                                 # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+
+
+class Base(unittest.TestCase):
+    setUp, settings, drop_all = test_windows.WindowsTest.setUp, test_windows.WindowsTest.settings, staticmethod(test_windows.WindowsTest.drop_all)
+
+    def answers(self, *texts):
+        """비밀번호 창에 차례로 넣을 글. 다 쓰면 취소한다. 물어본 횟수를 센다."""
+        left, self.asked = list(texts), 0
+
+        def run(d):
+            self.asked += 1
+            while left:
+                t = left.pop(0)
+                for e in (d.first, d.again):
+                    if e is not None:
+                        e.setText(t)
+                d.ok.click()
+                if d.result():
+                    return True
+            return False
+        p = mock.patch.object(lock, "run", run)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def lock(self, text="가나 1!"):
+        with mock.patch.object(lock, "ROUNDS", 1000):
+            self.cfg["password"] = lock.make(text)
+        self.win.hide()
+
+
+class PasswordTest(Base):
+    def test_only_the_right_one(self):
+        with mock.patch.object(lock, "ROUNDS", 1000):
+            a, b = lock.make("비밀 1"), lock.make("비밀 1")
+        self.assertNotEqual(a, b)
+        n, salt, key = a.split("$")
+        self.assertEqual(key, hashlib.pbkdf2_hmac("sha256", "비밀 1".encode("utf-8"), bytes.fromhex(salt), int(n)).hex())
+        self.assertNotIn("비밀", a)
+        self.assertTrue(lock.fits("비밀 1", a) and lock.fits("비밀 1", b))
+        for text, stored in (("비밀 2", a), ("", a), ("x", ""), ("x", "망가진 글"), ("x", "1$zz$00")):
+            self.assertFalse(lock.fits(text, stored))
+
+    def test_opening(self):
+        self.answers()
+        self.win.show_and_raise()
+        self.assertTrue(self.win.isVisible())       # 비밀번호가 없으면 묻지 않는다
+        self.assertEqual(self.asked, 0)
+        self.lock()
+        self.answers("틀림")
+        self.win.show_and_raise()
+        self.assertFalse(self.win.isVisible())
+        self.answers("틀림", "가나 1!")
+        self.win.show_and_raise()
+        self.assertTrue(self.win.isVisible())
+        self.win.show_and_raise()
+        self.assertEqual(self.asked, 1)             # 열려 있는 동안에는 다시 묻지 않는다
+        self.win.close()
+        self.assertFalse(self.core.let_in())
+
+    def test_minimised_is_closed(self):
+        self.win.show()
+        self.lock()
+        self.win.show()
+        self.win.showMinimized()
+        app.processEvents()
+        app.processEvents()
+        self.assertFalse(self.win.isVisible())
+        self.assertFalse(self.win.isMinimized())
+
+    def test_quitting(self):
+        self.lock()
+        with mock.patch.object(self.core, "quit") as quit_:
+            self.answers("틀림")
+            self.core.ask_quit()
+            quit_.assert_not_called()
+            self.win.show()                         # 창이 열려 있어도 끝낼 때는 묻는다
+            self.answers()
+            self.core.ask_quit()
+            self.assertEqual((self.asked, quit_.called), (1, False))
+            self.answers("가나 1!")
+            self.core.ask_quit()
+            quit_.assert_called_once()
+
+    def test_tray(self):
+        tray = gui.Tray(self.core, self.win)
+        texts = lambda: [a.text().split("\t")[0] for a in tray.menu.actions() if a.text()]
+        self.lock()
+        self.eng.rows = {1: test_windows_row()}
+        self.answers()
+        tray.rebuild()
+        self.assertEqual(texts(), ["창가리기 열기", "가리기 끄기", "종료"])
+        self.eng.posts.clear()
+        tray.menu.actions()[1].trigger()
+        self.assertEqual((self.asked, self.eng.posts), (1, []))
+        self.answers("가나 1!")
+        tray.menu.actions()[1].trigger()
+        self.assertEqual(self.eng.posts, [("all", False)])
+        tray.tray.hide()
+
+    def test_settings_row(self):
+        s = self.settings("general")
+        with mock.patch.object(lock, "ROUNDS", 1000):
+            self.answers()
+            s.sw_pass.click()
+            self.assertFalse(s.sw_pass.isChecked() or self.cfg["password"])      # 정하지 않고 닫았다
+            self.answers("하나")
+            s.sw_pass.click()
+            self.assertTrue(s.sw_pass.isChecked() and lock.fits("하나", self.cfg["password"]))
+            self.answers("틀림")
+            s.sw_pass.click()
+            self.assertTrue(s.sw_pass.isChecked() and self.cfg["password"])
+            self.answers("하나", "둘")
+            s.btn_pass.click()
+            self.assertTrue(lock.fits("둘", self.cfg["password"]))
+            self.answers("둘")
+            s.sw_pass.click()
+            self.assertEqual((s.sw_pass.isChecked(), self.cfg["password"]), (False, ""))
+
+    def test_does_not_leave(self):
+        """내보낸 파일과 진단 정보에 들어가지 않고, 설정을 초기화해도 남는다."""
+        self.lock()
+        self.assertIn("password", config.LOCAL_KEYS)
+        self.assertNotIn(self.cfg["password"], " ".join(report.settings(self.cfg)))
+        with mock.patch.object(gui, "ask", lambda *a, **k: (True, [True] * 3)):
+            self.core.reset_settings()
+        self.assertTrue(self.cfg["password"])
+
+    def test_after_the_boss_key(self):
+        """숨긴 창을 되돌려도 창가리기 창은 따라 나오지 않는다."""
+        for private in (False, True):
+            self.cfg["password"] = "x" if private else ""
+            self.win.show()
+            self.core.vanished.emit(True, False)
+            self.assertFalse(self.win.isVisible())
+            self.core.vanished.emit(False, False)
+            self.assertEqual(self.win.isVisible(), not private)
+
+
+def test_windows_row():
+    from test_undo import window
+    return window(1, "창")
+
+
+class FloatTest(Base):
+    def button(self):
+        f = floating.Floating(self.core)
+        self.addCleanup(f.close)
+        self.core.set_option("float_button", True)
+        return f
+
+    def test_on_and_off(self):
+        f = floating.Floating(self.core)
+        self.addCleanup(f.close)
+        self.assertIsNone(f.button)
+        self.core.set_option("float_button", True)
+        self.assertTrue(f.button.isVisible())
+        self.eng.panic = True                       # 화면을 덮은 동안에는 비켜 준다
+        self.core.changed.emit()
+        self.assertFalse(f.button.isVisible())
+        self.eng.panic = False
+        self.core.changed.emit()
+        self.assertTrue(f.button.isVisible())
+        self.core.set_option("float_button", False)
+        self.assertFalse(f.button.isVisible())
+
+    def test_click_and_drag(self):
+        f = self.button()
+        b, mid = f.button, QPoint(f.button.width() // 2, f.button.height() // 2)
+        self.eng.posts.clear()
+        QTest.mouseClick(b, Qt.LeftButton, Qt.NoModifier, mid)
+        self.assertEqual(self.eng.posts, [("press",)])
+        at = b.pos()
+        QTest.mousePress(b, Qt.LeftButton, Qt.NoModifier, mid)
+        QTest.mouseMove(b, mid - QPoint(200, 90))
+        QTest.mouseRelease(b, Qt.LeftButton, Qt.NoModifier, mid)
+        self.assertEqual(self.eng.posts, [("press",)])          # 옮긴 것은 누른 것이 아니다
+        self.assertEqual(b.pos(), at - QPoint(200, 90))
+        now = b.pos()
+        f.place()
+        self.assertLessEqual((b.pos() - now).manhattanLength(), 2)
+        self.assertEqual(config.fit("float_at", self.cfg["float_at"]), self.cfg["float_at"])
+
+    def test_stays_on_a_screen(self):
+        f, av = self.button(), app.primaryScreen().availableGeometry()
+        for at in ([], ["없는 모니터", 0.0, 0.0], ["없는 모니터", 1.0, 1.0]):
+            self.cfg["float_at"] = at
+            f.place()
+            self.assertTrue(av.contains(f.button.geometry()), at)
+        f.button.move(av.right() + 500, av.bottom() + 500)
+        f._moved()
+        self.assertTrue(av.contains(f.button.geometry()))
+
+    def test_bringing_back_asks(self):
+        f = self.button()
+        self.lock()
+        self.eng.posts.clear()
+        self.answers()
+        f._press()
+        self.assertEqual((self.asked, self.eng.posts), (0, [("press",)]))       # 숨기는 것은 바로
+        self.eng.vanished = True
+        f._press()
+        self.assertEqual((self.asked, len(self.eng.posts)), (1, 1))
+        self.answers("가나 1!")
+        f._press()
+        self.assertEqual(len(self.eng.posts), 2)
+
+
+class ValuesTest(Base):
+    def test_fit(self):
+        self.assertEqual([config.fit("float_at", v) for v in ([], ["a", 2, 0], ["a", 0.5], [1, 0, 0], ["a", 0, 1])], [[], [], [], [], ["a", 0, 1]])
+        for k in ("hide_mute", "hide_tray", "hide_notify", "float_button"):
+            self.assertIs(config.DEFAULTS[k], False)
+        self.assertEqual((config.DEFAULTS["password"], config.DEFAULTS["mouse_button"]), ("", ""))
+
+    def test_boss_page(self):
+        s = self.settings("boss")
+        self.eng.posts.clear()
+        s.mouse.setCurrentIndex(1)
+        s.mouse.activated.emit(1)
+        self.assertEqual(self.cfg["mouse_button"], "back")
+        self.assertIn(("hotkey",), self.eng.posts)
+        with mock.patch("wincover.settings_window.confirm_monitor_cover", lambda *a, **k: False):
+            s.press_do.setCurrentIndex(1)
+            s.press_do.activated.emit(1)
+        self.assertEqual((self.cfg["press_do"], s.press_do.currentIndex()), ("vanish", 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

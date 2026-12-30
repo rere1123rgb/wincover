@@ -97,6 +97,7 @@ class SettingsFileTest(unittest.TestCase):
 
 class Eng:
     sharing = panic = vanished = False
+    mouse_ok = None
     away = ""
 
     def __init__(self):

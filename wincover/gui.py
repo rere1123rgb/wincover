@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog
                                QMessageBox, QProgressBar, QScrollArea, QSizePolicy, QStyle, QSystemTrayIcon,
                                QToolButton, QVBoxLayout, QWidget)
 
-from . import APP_NAME, config, decoys, disguise, engine as eng, installer, labfx, lists, meeting, ownicons, recall, shell, theme
+from . import APP_NAME, config, decoys, disguise, engine as eng, installer, labfx, lists, lock, meeting, ownicons, recall, shell, theme
 from . import version as _version
 from .controls import (ClearEdit, ElidedLabel, FitScroll, HelpDot, OnScreen, Switch, ToastBar, broken, button, icon_button, label,
                        plain_tip, repolish, run, screen_at_cursor, set_checked, set_quietly, show_if)
@@ -69,9 +69,10 @@ PRESET_LABELS = {
     "reveal_typing": "입력 중에는 보기", "reveal_typing_sec": "입력을 멈춘 뒤 다시 가리기까지",
     "fade": "페이드 효과", "title_mask": "작업 표시줄 제목", "preview_mask": "작업 표시줄 미리보기 가리기",
     "title_text": "바꿀 제목", "boss_style": "보스 키 화면", "boss_monitors": "보스 키: 모니터별 화면",
-    "cover_mute": "가릴 때 소리도 끄기", "boss_mute": "보스 키(화면 가리기): 소리도 끄기", "boss_click": "보스 키: 가려도 클릭 가능",
+    "cover_mute": "가릴 때 소리도 끄기", "boss_mute": "보스 키(화면 가리기): PC 소리 끄기", "boss_click": "보스 키: 가려도 클릭 가능",
     "boss_button": "보스 키: 가림 풀기 버튼",
-    "vanish_active": "보스 키(창 숨기기): 지금 쓰고 있는 창도 같이 숨기기", "vanish_mute": "보스 키(창 숨기기): 소리도 끄기",
+    "vanish_active": "보스 키(창 숨기기): 지금 쓰고 있는 창도 같이 숨기기", "vanish_mute": "보스 키(창 숨기기): PC 소리 끄기",
+    "hide_mute": "숨긴 프로그램 소리 끄기", "hide_tray": "숨긴 프로그램 트레이 아이콘 숨기기", "hide_notify": "숨긴 프로그램 알림 숨기기",
 }
 VALUE_NAMES = {     # 화면에 보이는 말로
     "image_fit": dict(FITS), "text_align": {"left": "왼쪽", "center": "가운데", "right": "오른쪽"},
@@ -693,7 +694,7 @@ class Core(QObject):
                        [x[:2] for x in also], QMessageBox.Warning, danger=True)
         if not ok:
             return False
-        keep = {"first_run_done", "salt"}.union(*(keys for (_t, _on, keys), on in zip(also, wipe) if not on))
+        keep = {"first_run_done", "salt", "password"}.union(*(keys for (_t, _on, keys), on in zip(also, wipe) if not on))
         self._replace_settings({k: v for k, v in config.DEFAULTS.items() if k not in keep}, "설정 초기화", clear=True)
         for key, on, off, _back in SHELL_SWITCHES:
             if on():
@@ -1020,6 +1021,8 @@ class Core(QObject):
         elif key in ("click_through", "capture_blur", "capture_only_all", "cover_titlebar", "reveal_when_active",
                      "remote_view", "use_gpu"):
             self.engine.post("restyle")
+        elif key == "mouse_button":
+            self.engine.post("hotkey")
         elif key == "hide_own_windows":
             self.apply_hide_own()
         elif key in disguise.KEYS:
@@ -1885,10 +1888,34 @@ class Core(QObject):
             return True
         return False
 
+    # ---- 비밀번호
+    def let_in(self, info=""):
+        """우리 창을 보거나 숨긴 것을 되돌려도 되는가. 창이 이미 열려 있으면 묻지 않는다."""
+        w = self.confirm_parent
+        if not self.cfg["password"] or w is not None and w.isVisible() and not w.isMinimized():
+            return True
+        return lock.ask(self.cfg["password"], info=info)
+
+    def set_password(self, on, parent=None):
+        """비밀번호를 새로 정하거나(on) 없앤다. 있던 것은 먼저 묻는다. 했으면 True."""
+        old = self.cfg["password"]
+        if old and not lock.ask(old, parent, "비밀번호 바꾸기" if on else "비밀번호 끄기", "지금 비밀번호를 입력하세요."):
+            return False
+        new = lock.choose(parent) if on else ""
+        if on and not new:
+            return False
+        self.set_value("password", new)
+        return True
+
     def ask_quit(self, parent=None):
         """[종료]를 눌렀을 때. 가리는 중이면 모두 풀리므로 먼저 묻는다."""
         n = self.active_count()
         if self._confirming:
+            return
+        if self.cfg["password"]:
+            info = ("가리거나 숨긴 %d개가" if self.counts()[1] else "가리고 있는 %d개가") % n + " 모두 풀려요. 다시 켜면 이어서 가려요." if n else ""
+            if lock.ask(self.cfg["password"], parent, "종료", info, "종료", danger=True):
+                self.quit()
             return
         if n:
             self._confirming = True
@@ -3898,13 +3925,14 @@ class MainWindow(QWidget, OnScreen):
             if trying:
                 self.core.toast.emit("숨길 창이 없어요. 먼저 창을 추가하세요")
         elif on and not trying:
+            private = bool(self.cfg["password"])
             while QApplication.activeModalWidget() is not None:     # 묻던 것은 취소한 것으로 친다
                 w = QApplication.activeModalWidget()
                 w.close()
                 if QApplication.activeModalWidget() is w:
                     break
             self._hide_ours()
-            self._gone_ours, self._hidden = self._hidden, []
+            self._gone_ours, self._hidden = [] if private else self._hidden, []
         elif not on:
             for w in self._gone_ours:
                 try:
@@ -3914,6 +3942,16 @@ class MainWindow(QWidget, OnScreen):
                 except RuntimeError:
                     pass
             self._gone_ours = []
+
+    def show_and_raise(self):
+        if self.core.let_in():
+            super().show_and_raise()
+
+    def changeEvent(self, ev):
+        """비밀번호를 쓰면 최소화해 둔 창을 아무나 다시 열 수 없게 트레이로 보낸다."""
+        super().changeEvent(ev)
+        if ev.type() == QEvent.WindowStateChange and self.isMinimized() and self.cfg["password"]:
+            QTimer.singleShot(0, self, lambda: (self.close(), self.setWindowState(self.windowState() & ~Qt.WindowMinimized)))
 
     def _on_picking(self, on):
         if on:
@@ -3973,7 +4011,7 @@ class Tray(QObject):
         self._notice = None
         core.changed.connect(self.refresh)
         core.notify.connect(self.say)
-        core.notify_undo.connect(lambda text: self.message(text, core.undo))
+        core.notify_undo.connect(lambda text: self.message(text, self._gated(core.undo)))
         core.notify_once.connect(lambda text: self.message(text, always=True))
         core.undo_changed.connect(self._undo_changed)
         self.refresh()
@@ -4014,8 +4052,13 @@ class Tray(QObject):
         self.tray.setToolTip(disguise.tooltip(*self.core.counts(), on, " (방송·회의 중)" if self.core.sharing else "",
                                               self.core.list_name(self.core.list_shown()) if len(self.core.lists()) > 1 else ""))
 
+    def _gated(self, do):
+        """가린 것이 드러날 수 있는 일은 비밀번호를 묻고 한다."""
+        return lambda *_: do() if self.core.let_in() else None
+
     def rebuild(self):
         core, m = self.core, self.menu
+        private = core.cfg["password"] and not self.window.isVisible()
         for old in m.findChildren(QMenu):       # clear() 는 하위 메뉴 객체를 지우지 않는다
             old.deleteLater()
         m.clear()
@@ -4026,12 +4069,16 @@ class Tray(QObject):
         a.triggered.connect(self.window.show_and_raise)
         hk = core.hotkey_value()
         m.addAction(("가리기 끄기" if core.engine.any_on() else "가리기 켜기") + ("\t" + hk if hk else "")
-                    ).triggered.connect(core.toggle_all)
+                    ).triggered.connect(self._gated(core.toggle_all) if core.engine.any_on() else core.toggle_all)
         if core.engine.vanished:
-            m.addAction("숨긴 창 다시 보기").triggered.connect(lambda: core.engine.post("vanish"))
+            m.addAction("숨긴 창 다시 보기").triggered.connect(self._gated(lambda: core.engine.post("vanish")))
         if getattr(core.engine, "_lock_hold", None) is not None:
             m.addAction("화면 잠금 후 가림 풀기").triggered.connect(
-                lambda: core.engine.post("release_lock"))
+                self._gated(lambda: core.engine.post("release_lock")))
+        if private:                     # 목록 이름과 프리셋은 창을 열어야 볼 수 있다
+            m.addSeparator()
+            m.addAction("종료").triggered.connect(lambda: core.ask_quit())
+            return
         lists.fill_menu(m, core)
         pm = m.addMenu("효과 프리셋")
         fill_presets(pm, core, self.window)

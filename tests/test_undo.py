@@ -16,6 +16,7 @@ class FakeEngine:
     """창을 만들지 않는 엔진. 목록을 통째로 바꾸고 되돌리는 셈은 진짜 엔진의 것이다."""
     state = None                    # covers_state() 가 돌려줄 것
     panic = vanished = busy = False # busy = 명령을 쌓아 두기만 한다(catch_up 까지)
+    mouse_ok = None
     _swap, _note, _revert, _let_go = (getattr(eng.Engine, k) for k in ("_swap", "_note", "_revert", "_let_go"))
     _scan_share_apps = _scan_auto_apps = sync_all = lambda self: None
     list_hotkeys = {}

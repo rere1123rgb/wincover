@@ -35,12 +35,13 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 from PySide6.QtCore import QRect, QRectF
 from PySide6.QtGui import QColor, QImage, QPainter, QRadialGradient
 
-from . import adjust, decoys, labfx, meeting, recall, sound, veil
+from . import adjust, aside, decoys, labfx, meeting, recall, sound, veil
 from . import gpu as gpu_mod
 from .config import DATA_DIR, STYLE_KEYS, log
 from .win import is_admin, window_affinity
 
 TITLE_STATE = os.path.join(DATA_DIR, "title_orig.json")     # 바꾼 창 제목의 원래 글(비정상 종료 뒤 되돌리기용)
+ASIDE_STATE = os.path.join(DATA_DIR, "aside.json")          # 숨긴 프로그램의 소리와 트레이 아이콘(〃)
 MUTE_STATE = os.path.join(DATA_DIR, "muted.json")           # 보스 키로 소리를 끈 장치(〃)
 
 # ---------------------------------------------------------------- Win32
@@ -1689,6 +1690,10 @@ class Engine:
         self._boss_front = None     # 보스 키를 누를 때 쓰고 있던 창
         self._muter = sound.Muter(MUTE_STATE)
         self._quiet = False         # 소리를 끄게 했는가(_sync_mute)
+        self._aside = aside.Aside(ASIDE_STATE, process_path, log)
+        self._hidden_exes = frozenset()     # 창을 숨겨 둔 프로그램들(그 소리·트레이 아이콘·알림도 숨길 때만)
+        self.mouse_ok = None        # 마우스 버튼을 단축키로 쓰고 있는가(쓰지 않으면 None)
+        self._mouse_now = 0         # 지금 듣고 있는 마우스 버튼
         self._unlock = {}           # [가림 풀기] 버튼: {덮은 모니터의 자리: 버튼}
         self._unlock_out = []       # 서서히 사라지는 중인 [가림 풀기]
         self._boss_try = False      # 설정의 [실행]으로 띄운 보스 키 화면인가
@@ -1948,6 +1953,7 @@ class Engine:
         self._watch_quit.set()
         if self._quiet:
             self._muter.set(False).join(2)
+        self._listen_mouse(0)
         if self.vanished:
             self._set_vanish(False)
         self._shutdown_restore()
@@ -1956,6 +1962,7 @@ class Engine:
         self._leave_step(now=True)
         if self.gpu_available:
             gpu_mod.shutdown()
+        self._aside.close()
         if self._fg_hook:
             user32.UnhookWinEvent(self._fg_hook)
         if self._auto_hook:
@@ -2032,6 +2039,7 @@ class Engine:
             self._stage("border", self._sync_border)
             self._stage("moving", self._sync_moving)
             self._stage("mute", self._sync_mute)
+            self._stage("aside", self._sync_aside)
             t1 = time.perf_counter()
             base = (t1 - t0) * 1000
             # 한 번 그리는 데 오래 걸리면 그만큼 쉬었다 그려 CPU를 다 쓰지 않게 한다. 자리와 순서는 그와 상관없이
@@ -2077,6 +2085,7 @@ class Engine:
             setattr(self, attr, ok)
             if not ok:
                 log(f"RegisterHotKey({key}) failed {ctypes.get_last_error()}")
+        self._listen_mouse({"back": 1, "forward": 2}.get(self.cfg.get("mouse_button"), 0))
         for i in self.list_hotkeys:
             user32.UnregisterHotKey(self.msgwnd, LIST_HK + i)
         self.list_hotkeys = {}
@@ -2084,6 +2093,20 @@ class Engine:
             spec = parse_hotkey(p.get("hotkey", ""))
             if spec:
                 self.list_hotkeys[p["id"]] = bool(user32.RegisterHotKey(self.msgwnd, LIST_HK + p["id"], spec[0] | MOD_NOREPEAT, spec[1]))
+
+    def _listen_mouse(self, no):
+        if no != self._mouse_now:
+            ok = gpu_mod.mouse_button(self.msgwnd, no)
+            self._mouse_now, self.mouse_ok = no if ok else 0, ok if no else None
+            if not ok:
+                log("mouse button failed")
+
+    def _press(self):
+        """플로팅 버튼이나 마우스 버튼을 눌렀다."""
+        if self.panic or self.cfg.get("press_do") == "panic" and not self.vanished:
+            self._set_panic(not self.panic)
+        else:
+            self._set_vanish(not self.vanished)
 
     # ---- 목록 바꾸기
     def _switch(self, rows, to):
@@ -2596,6 +2619,37 @@ class Engine:
         if want != self._quiet:
             self._quiet = want
             self._muter.set(want)
+
+    # ---- 숨긴 창의 프로그램이 남기는 소리, 트레이 아이콘, 알림
+    def _sync_aside(self):
+        mute, tray, notify = (bool(self.cfg.get(k, False)) for k in ("hide_mute", "hide_tray", "hide_notify"))
+        now = frozenset()
+        if mute or tray or notify:
+            now = frozenset(o.trace.path.lower() for o in self.overlays.values() if o.kind == "window" and o.trace and not o.open
+                            and (self._gone(o) or o.enabled and self._st(o)["cover_mode"] == "hide")
+                            and window_pid(o.target) != MY_PID and o.trace.exe != "explorer.exe")
+        new, self._hidden_exes = now != self._hidden_exes, now
+        self._aside.want(now if mute else (), now if tray else ())
+        if new:
+            self._sync_toasts()
+
+    def _hide_popup(self, h):
+        """창을 숨긴 프로그램이 스스로 띄운 알림 창이면 감춘다. 감췄으면 True. 메뉴와 대화상자는 알림이 아니다."""
+        if not (self._hidden_exes and self.cfg.get("hide_notify", False)) or h in self.overlays:
+            return False
+        ex = user32.GetWindowLongPtrW(h, GWL_EXSTYLE)
+        if not (ex & WS_EX_TOPMOST and ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) or class_name(h) in ("#32768", "tooltips_class32") \
+                or process_path(window_pid(h)).lower() not in self._hidden_exes:
+            return False
+        x, y, w, hh = window_rect(h)
+        mx, my, mw, mh = next((r for _n, r, _p in list_monitors() if _intersect(r, (x + w // 2, y + hh // 2, 1, 1))), (x, y, 0, 0))
+        if mw and (w > 0.5 * mw or hh > 0.5 * mh):
+            return False
+        fg = user32.GetForegroundWindow()
+        if fg and process_path(window_pid(fg)).lower() == process_path(window_pid(h)).lower() and (x + w // 2 < mx + 0.6 * mw or y + hh // 2 < my + 0.6 * mh):
+            return False                    # 쓰고 있는 다른 창이 띄운 목록이나 말풍선
+        user32.ShowWindowAsync(h, 0)
+        return True
 
     def _reopened(self):
         """창가리기를 또 켰다. [가림 풀기]가 없는 보스 키 화면이 떠 있으면, 단축키를 잊은 것으로 보고 걷는다."""
@@ -4092,8 +4146,9 @@ class Engine:
         return False
 
     def _sync_toasts(self, want=None):
-        """덮어 둔 자리에 뜨는 Windows 알림은 가림막보다 위에 나오므로 알림 창 자체를 숨긴다."""
-        want = self._over_toasts() if want is None else want
+        """덮어 둔 자리에 뜨는 Windows 알림은 가림막보다 위에 나오므로 알림 창 자체를 숨긴다. 숨긴 프로그램의 알림도 숨길 때는 자리와 상관없이."""
+        if want is None:
+            want = bool(self._hidden_exes and self.cfg.get("hide_notify", False)) or self._over_toasts()
         if not (want or self._toasts_off):
             return
         if not (self._toast and class_name(self._toast) == CORE_WINDOW):
@@ -4639,6 +4694,8 @@ class Engine:
                         self._fire("list_hotkey", None if wp == 6 else wp - LIST_HK)
                     elif wp == 5:
                         self._set_vanish(not self.vanished)
+                    elif wp == 7:
+                        self._press()
                     elif wp == 2:
                         self._set_panic(not self.panic)
                     elif wp == 3:
@@ -4766,6 +4823,8 @@ class Engine:
             if event in (EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED):
                 # 새로 뜬 최상위 창만(자식 컨트롤·메뉴 등은 건너뜀) -> 자동 가리기를 바로 검사
                 if id_obj == 0 and hwnd and user32.GetAncestor(hwnd, GA_ROOT) == hwnd:
+                    if self._hide_popup(int(hwnd)):
+                        return
                     self._there.setdefault(int(hwnd), time.monotonic())
                     if self.closed and self._reopen(int(hwnd)):
                         self.sync_all()
@@ -4980,6 +5039,8 @@ class Engine:
                     self.list_id = cmd[1]
                 elif op == "vanish":
                     self._set_vanish(not self.vanished, trying=True)
+                elif op == "press":         # 플로팅 버튼
+                    self._press()
                 elif op == "hide":          # 창 하나를 바로 숨기거나 다시 보인다
                     o = self._find(cmd[1])
                     if o and o.kind == "window" and not o.closed:

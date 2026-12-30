@@ -788,6 +788,54 @@ __declspec(dllexport) void wcg_shutdown(int timeout_ms) {
     } catch (...) {}
 }
 
+// A side button of the mouse (1 = back, 2 = forward) as a shortcut: hwnd gets WM_HOTKEY 7, other programs do not see the button.
+// no = 0 stops it. Called from one thread only.
+static HANDLE g_mouse_thread = nullptr;
+static DWORD g_mouse_tid = 0;
+static HWND g_mouse_to = nullptr;
+static int g_mouse_no = 0;
+
+static LRESULT CALLBACK mouse_proc(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && (wp == WM_XBUTTONDOWN || wp == WM_XBUTTONUP) &&
+        HIWORD(((const MSLLHOOKSTRUCT*)lp)->mouseData) == g_mouse_no) {
+        if (wp == WM_XBUTTONDOWN) PostMessageW(g_mouse_to, WM_HOTKEY, 7, 0);
+        return 1;
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+static DWORD WINAPI mouse_thread(LPVOID ready) {
+    HMODULE me = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)&mouse_proc, &me);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    MSG m;
+    PeekMessageW(&m, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    HHOOK hook = SetWindowsHookExW(WH_MOUSE_LL, mouse_proc, me, 0);
+    SetEvent((HANDLE)ready);
+    if (!hook) return 0;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {}
+    UnhookWindowsHookEx(hook);
+    return 1;
+}
+
+__declspec(dllexport) int wcg_mouse(HWND hwnd, int no) {
+    if (g_mouse_thread) {
+        PostThreadMessageW(g_mouse_tid, WM_QUIT, 0, 0);
+        WaitForSingleObject(g_mouse_thread, 1000);
+        CloseHandle(g_mouse_thread);
+        g_mouse_thread = nullptr;
+    }
+    if (!no) return 1;
+    g_mouse_to = hwnd;
+    g_mouse_no = no;
+    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ready) return 0;
+    g_mouse_thread = CreateThread(nullptr, 0, mouse_thread, ready, 0, &g_mouse_tid);
+    if (g_mouse_thread) WaitForSingleObject(ready, INFINITE);
+    CloseHandle(ready);
+    return g_mouse_thread && WaitForSingleObject(g_mouse_thread, 0) == WAIT_TIMEOUT;
+}
+
 }  // extern "C"
 
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID reserved) {

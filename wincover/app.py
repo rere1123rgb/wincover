@@ -163,6 +163,8 @@ def main(argv=None):
     core.bring_back()
     win = MainWindow(core)
     tray = Tray(core, win)
+    from .floating import Floating
+    floating = Floating(core)
 
     def on_conn():
         c = server.nextPendingConnection()
@@ -180,6 +182,7 @@ def main(argv=None):
     server.newConnection.connect(on_conn)
 
     def shutdown():
+        floating.close()
         server.close()          # 끝나는 중에 또 켜면 그쪽이 기다렸다가 뜨게
         try:
             config.save(core._cfg_to_save())    # 엔진을 끄면 가릴 대상 목록이 비므로 먼저 저장한다
@@ -213,7 +216,10 @@ def main(argv=None):
                     engine.post("add", h, label)
 
     if show:
-        win.show_and_raise() if updated or failed else win.show()
+        if cfg["password"]:
+            QTimer.singleShot(0, win.show_and_raise)
+        else:
+            win.show_and_raise() if updated or failed else win.show()
         if not cfg.get("first_run_done"):
             QTimer.singleShot(0, lambda: win.open_wizard(first_run=True))
     QTimer.singleShot(1500, installer.mark_started)
