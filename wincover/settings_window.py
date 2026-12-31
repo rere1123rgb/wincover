@@ -14,11 +14,10 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, Q
                                QWidget)
 
 from . import APP_NAME, config, disguise, meeting, report, shell, theme, uninstall
-from . import version as _version
 from . import boss
 from .controls import (BellMark, HelpDot, NavButton, OnScreen, Page, Row, ScopeCard, Switch, ToastBar, button, icon_button, label, rich_tip,
                        run, screen_at_cursor, set_checked, set_quietly, show_if)
-from .gui import (BOSS_HELP, HOTKEY_LABELS, IDLE_MODES, LOCK_MODES, SCOPES, FlowLayout, HotkeyEdit, ask, ask_text, build_label,
+from .gui import (BOSS_HELP, HOTKEY_LABELS, IDLE_MODES, LOCK_MODES, SCOPES, FlowLayout, HotkeyEdit, ask, ask_text, version_label,
                   confirm_capture_only, confirm_monitor_cover, icon_pixmap, josa, make_icon, preset_lines, preset_summary,
                   qt_to_hotkey, tell)
 from .iconpick import IconChoice, IconStrip, ask_file
@@ -1073,7 +1072,7 @@ class SettingsWindow(QWidget, OnScreen):
         v.setSpacing(px(2))
         v.addStretch(1)
         v.addWidget(label(APP_NAME, "h1"))
-        v.addWidget(label(build_label(_version.BUILD), "note"))
+        v.addWidget(label(version_label(), "note"))
         v.addStretch(1)
         h.addLayout(v, 1)
         self.btn_update = button("업데이트 확인", on_click=lambda: self.main.open_update(None))

@@ -223,11 +223,8 @@ VK_LBUTTON, VK_ESCAPE = 0x01, 0x1B
 make_icon = ownicons.make_icon
 
 
-def build_label(build):
-    s = str(int(build)) if build else ""
-    if len(s) < 12:
-        return "개발용"
-    return "버전 %s.%s.%s" % (s[:4], s[4:6], s[6:8]) + (" (%s:%s)" % (s[8:10], s[10:12]) if s[8:12].strip("0") else "")
+def version_label():
+    return "버전 " + _version.NAME if _version.NAME else "개발용"
 
 
 # ------------------------------------------------------------------ 우리 창을 캡처에서 숨기기
@@ -2206,14 +2203,14 @@ class UpdateDialog(QDialog):
         if res.kind == "available":
             m = res.manifest
             self.title.setText("새 버전이 있어요")
-            lines = [m.date] if m.date else []
+            lines = ["버전 %s" % m.date + (" (지금 버전: %s)" % _version.NAME if _version.NAME else "")] if m.date else []
             lines.append(m.note)
             lines += ["· " + i for i in m.items]
             self.body.setText("\n".join(x for x in lines if x))
             self._buttons("지금 업데이트", "나중에", self.start_update, self.later)
         elif res.kind == "none":
             self.title.setText("최신 버전이에요")
-            self.body.setText(build_label(_version.BUILD))
+            self.body.setText(version_label())
             self._buttons("닫기", "")
         elif res.kind == "disabled":
             self.title.setText("이 버전은 업데이트를 확인하지 않아요")

@@ -74,8 +74,7 @@ $productName = [regex]::Unescape('\uCC3D\uAC00\uB9AC\uAE30')
 # Release what is in dist\ under the tag that version.json points to.
 function Publish-Dist {
   $m = [IO.File]::ReadAllText($jsonPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-  $stamp = "$($m.version)"
-  $title = "$productName $($m.date) ($($stamp.Substring(8, 2)):$($stamp.Substring(10, 2)))"      # as the app shows its version
+  $title = "$productName $($m.date)"      # as the app shows its version
   if ((Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower() -ne $m.app.sha256) { throw "dist\version.json does not belong to dist\$appName-app.zip" }
   if ($m.app.url -notmatch ('^https://github\.com/' + [regex]::Escape($Repo) + '/releases/download/(v[0-9.]+)/' + "$appName-app\.zip$")) { throw "this build was not made for ${Repo}: $($m.app.url)" }
   $tag = $Matches[1]
@@ -264,7 +263,8 @@ if (-not (Test-Path $env:WC_PRIVATE_WORDS)) { Write-Output "note   : no private_
 # Build stamp (yyyyMMddHHmm) = the update version number of this build.
 $stamp = Get-Date -Format 'yyyyMMddHHmm'
 $day = [datetime]::ParseExact($stamp, 'yyyyMMddHHmm', $null).ToString('yyyy.MM.dd')
-if ($Repo -and -not $ZipUrl) { $ZipUrl = "https://github.com/$Repo/releases/download/v$(Get-ReleaseName $day)/$appName-app.zip" }
+$name = if ($Repo) { Get-ReleaseName $day } else { $day }
+if ($Repo -and -not $ZipUrl) { $ZipUrl = "https://github.com/$Repo/releases/download/v$name/$appName-app.zip" }
 Write-Output "source : $src"
 Write-Output "stamp  : $stamp"
 if ($UpdateUrl) { Write-Output "update : $UpdateUrl" } else { Write-Output "update : (none, dev build: the app will not check for updates)" }
@@ -279,7 +279,7 @@ $origBytes = [IO.File]::ReadAllBytes($versionPy)
 Push-Location $src
 try {
   # 1) Stamp wincover\version.py (restored in finally).
-  $newVer = "# -*- coding: utf-8 -*-`r`n# Written by build_release.ps1 for this build.`r`nBUILD = $stamp`r`nUPDATE_URL = `"$UpdateUrl`"`r`n"
+  $newVer = "# -*- coding: utf-8 -*-`r`n# Written by build_release.ps1 for this build.`r`nBUILD = $stamp`r`nNAME = `"$name`"`r`nUPDATE_URL = `"$UpdateUrl`"`r`n"
   [IO.File]::WriteAllBytes($versionPy, [Text.Encoding]::ASCII.GetBytes($newVer))
 
   # 2) PyInstaller onedir. Relative paths so the user name is not baked into .pyc.
@@ -316,7 +316,7 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=$nums, prodvers=$nums, mask=0x3f, flags
   kids=[StringFileInfo([StringTable('041204B0', [
     StringStruct('FileDescription', '$productName'), StringStruct('FileVersion', '$verText'), StringStruct('InternalName', '$appName'),
     StringStruct('LegalCopyright', 'MIT License'), StringStruct('OriginalFilename', '$appName.exe'),
-    StringStruct('ProductName', '$productName ($appName)'), StringStruct('ProductVersion', '$verText')])]),
+    StringStruct('ProductName', '$productName ($appName)'), StringStruct('ProductVersion', '$name')])]),
     VarFileInfo([VarStruct('Translation', [0x0412, 1200])])])
 "@, (New-Object Text.UTF8Encoding($false)))
   $pyArgs += @("--version-file", $verFile)
@@ -378,7 +378,7 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=$nums, prodvers=$nums, mask=0x3f, flags
       $items10 = @($Items | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim() } | Select-Object -First 10)
       $manifest = [ordered]@{
         version = [int64]$stamp
-        date    = $day
+        date    = $name      # shown as the version
         note    = $notes[$Note]
         items   = $items10
         app     = [ordered]@{ url = $ZipUrl; size = $zipSize; sha256 = $zipSha }

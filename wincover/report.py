@@ -83,7 +83,7 @@ def text(cfg, screens, covers, gpu):
             n = kinds.setdefault("닫힌 창" if c.get("closed") else "창" if c["kind"] == "window" else "모니터" if c["full_monitor"] else "영역", [0, 0])
             n[0] += 1
             n[1] += bool(c["enabled"])
-    lines = ["창가리기 %s%s" % (_version.BUILD or "개발용", " (관리자 권한)" if win.is_admin() else ""),
+    lines = ["창가리기 %s%s" % ("%s (%d)" % (_version.NAME, _version.BUILD) if _version.NAME else "개발용", " (관리자 권한)" if win.is_admin() else ""),
              "Windows %s (%d.%d.%d)" % (11 if v.build >= 22000 else v.major, v.major, v.minor, v.build),
              "그래픽: %s / 하드웨어 가속 %s" % (", ".join(graphics()) or "모름", gpu),
              "화면: " + ", ".join("%dx%d %d%%" % (w, h, round(s * 100)) for w, h, s in screens),
