@@ -742,7 +742,7 @@ class WindowsTest(unittest.TestCase):
     def test_switches_change_only_their_setting(self):
         s = self.settings()
         self.assertFalse(s.sw["notify_only_sharing"].isEnabled())
-        for key in ("share_auto", "notify_cover", "spot_mouse"):        # 켜야 그 아래 것을 누를 수 있다
+        for key in ("notify_cover", "spot_mouse"):        # 켜야 그 아래 것을 누를 수 있다
             self.core.set_option(key, True)
         for key, sw in s.sw.items():
             before = copy.deepcopy(self.cfg)

@@ -72,8 +72,9 @@ REMOTE_NOTE = "구글 원격 데스크톱, RustDesk, TeamViewer에서 가림이 
 HIDE_NOTE = "창가리기 프로그램 창이 캡처, 녹화, 화면 공유에 나오지 않게 해요."
 MOUSE_NOTE = "마우스 옆면에 있는 뒤로·앞으로 버튼을 보스 키로 써요. 정해 둔 버튼의 원래 기능은 쓸 수 없어요."
 PRESS_NOTES = {"vanish": "목록에 있는 창을 모두 숨겨요. 꺼 둔 창도 숨겨요. 한 번 더 누르면 돌아와요.",
-               "panic": "모니터 전체를 ‘보여 줄 화면’에서 고른 화면으로 덮어요. "
-                        "풀 때는 마우스 버튼이나 단축키를 한 번 더 누르거나, 마우스를 화면 오른쪽 아래로 옮겨 [가림 풀기]를 누르세요."}
+               "panic": "모니터 전체를 ‘보여 줄 화면’에서 고른 화면으로 덮어요. "}
+UNCOVER_NOTES = {"float_do": "가린 동안에는 플로팅 버튼이 안 보여요. 풀 때는 화면 가리기 단축키를 누르거나, 마우스를 화면 오른쪽 아래로 옮겨 [가림 풀기]를 누르세요.",
+                 "mouse_do": "풀 때는 한 번 더 누르거나, 마우스를 화면 오른쪽 아래로 옮겨 [가림 풀기]를 누르세요."}
 REVEAL_NOTE = "정해 둔 키를 누르고 있는 동안만 가린 내용이 보이고, 손을 떼면 다시 가려져요."
 
 
@@ -752,7 +753,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.r_share = b.add(Row("방송·회의 중 자동 가리기", self._switch("share_auto"),
                                  help="방송 프로그램이 켜져 있거나 통화·회의를 하는 동안 목록에 있는 것을 모두 가리고, "
                                       "끝나면 원래대로 돌려놔요."))
-        self.r_apps = b.add(Row("방송·회의 프로그램", button("편집…", on_click=self._edit_share_apps), sub=True))
+        self.r_apps = b.add(Row("방송·회의 프로그램", button("편집…", on_click=self._edit_share_apps)))
         b = p.box("알림")
         b.add(Row("Windows 알림 가리기", self._switch("notify_cover"), note=NOTIFY_NOTE))
         self.r_notify = b.add(Row("방송·회의 중에만", self._switch("notify_only_sharing"), sub=True))
@@ -864,7 +865,9 @@ class SettingsWindow(QWidget, OnScreen):
         self.r_button = b.add(Row("가림 풀기 버튼", self.sw_button))
         b = p.box("마우스로 보스 키 누르기")
         b.add(Row("플로팅 버튼", self._switch("float_button"),
-                  note="화면에 작은 버튼을 띄워 두고, 클릭하면 보스 키를 실행해요. 캡처와 화면 공유에는 안 나와요."))
+                  note="화면에 작은 버튼을 띄워 두고, 클릭하면 아래에서 고른 보스 키를 실행해요. 캡처와 화면 공유에는 안 나와요."))
+        self.press_do, self.r_press = {}, {}
+        self._press_row(b, "float_do", "플로팅 버튼")
         self.float_look = QComboBox()
         for key, text in (("circle", "원"), ("dot", "작은 점"), ("ring", "고리"), ("bar", "막대"), ("icon", "아이콘"), ("file", "이미지 파일")):
             self.float_look.addItem(text, key)
@@ -891,18 +894,22 @@ class SettingsWindow(QWidget, OnScreen):
         self.mouse.setAccessibleName("마우스 버튼")
         self.mouse.activated.connect(lambda i: core.set_value("mouse_button", self.mouse.itemData(i)))
         self.r_mouse = b.add(Row("마우스 옆 버튼", self.mouse, note=MOUSE_NOTE))
-        self.press_do = QComboBox()
-        for key, text in (("vanish", "창 숨기기"), ("panic", "화면 가리기")):
-            self.press_do.addItem(text, key)
-        self.press_do.setAccessibleName("실행할 보스 키")
-        self.press_do.activated.connect(self._set_press)
-        self.r_press = b.add(Row("실행할 보스 키", self.press_do))
+        self._press_row(b, "mouse_do", "마우스 옆 버튼")
 
-    def _set_press(self, i):
-        what = self.press_do.itemData(i)
-        if what != "panic" or self.cfg["press_do"] == what \
+    def _press_row(self, box, key, name):
+        """바로 위의 버튼이 실행할 보스 키."""
+        c = self.press_do[key] = QComboBox()
+        for what, text in (("vanish", "창 숨기기"), ("panic", "화면 가리기")):
+            c.addItem(text, what)
+        c.setAccessibleName(name + "으로 실행할 보스 키")
+        c.activated.connect(lambda i: self._set_press(key, i))
+        self.r_press[key] = box.add(Row("실행할 보스 키", c, sub=True))
+
+    def _set_press(self, key, i):
+        what = self.press_do[key].itemData(i)
+        if what != "panic" or self.cfg[key] == what \
                 or confirm_monitor_cover(self, self.core, "화면 가리기로 바꿀까요?", "바꾸기", self.core.hotkey_value("panic_hotkey")):
-            self.core.set_value("press_do", what)
+            self.core.set_value(key, what)
         self._sync_press()
 
     def _set_float_look(self, i):
@@ -933,9 +940,12 @@ class SettingsWindow(QWidget, OnScreen):
 
     def _sync_press(self):
         self._sync_float()
-        self.r_press.set_note(PRESS_NOTES[self.cfg["press_do"]])
+        for key, row in self.r_press.items():
+            what = self.cfg[key]
+            row.set_note(PRESS_NOTES[what] + (UNCOVER_NOTES[key] if what == "panic" else ""))
+            row.setEnabled(bool(self.cfg["float_button" if key == "float_do" else "mouse_button"]))
+            self._combo(self.press_do[key], what)
         self._combo(self.mouse, self.cfg["mouse_button"])
-        self._combo(self.press_do, self.cfg["press_do"])
         bad = bool(self.cfg["mouse_button"]) and self.core.engine.mouse_ok is False
         self.r_mouse.set_note("이 PC에서는 마우스 버튼을 쓸 수 없어요." if bad else MOUSE_NOTE, warn=bad)
 
@@ -1114,9 +1124,7 @@ class SettingsWindow(QWidget, OnScreen):
             if exe_name(e) not in apps:
                 apps.append(exe_name(e))
         self.r_apps.set_note(", ".join(apps[:3]) + (" 외 %d개" % (len(apps) - 3) if len(apps) > 3 else ""))
-        self.r_apps.setEnabled(auto)
-        self.r_notify.setEnabled(auto and cfg["notify_cover"])
-        self.r_notify.set_note("" if auto else "‘방송·회의 중 자동 가리기’를 켜면 쓸 수 있어요.")
+        self.r_notify.setEnabled(cfg["notify_cover"])
         self._sync_idle()
         self.r_gpu.refresh()
         self.app_chips.set_items([(exe_name(e), e) for e in cfg["auto_apps"]])

@@ -79,13 +79,14 @@ DEFAULTS = {
     "hide_tray": True,          # 〃 트레이 아이콘 숨기기
     "hide_notify": True,        # 〃 알림 숨기기(그동안 Windows 알림은 모두)
     "float_button": False,      # 플로팅 버튼
+    "float_do": "vanish",       # 그것이 하는 일(mouse_do 와 같음)
     "float_at": [],             # 그 자리 [모니터 이름, 가로 0~1, 세로 0~1]. 빈칸 = 처음 자리
     "float_look": "circle",     # 그 모양: circle(원) / dot(작은 점) / ring(고리) / bar(막대) / icon(아이콘) / file(고른 파일)
     "float_icon": "memo",       # 아이콘일 때: iconset.KINDS
     "float_file": "",           # 고른 파일의 그림을 복사해 둔 것의 이름(own_icon_file 과 같은 폴더)
     "float_clear": 60,          # 투명도 0~90(마우스를 올리면 또렷해진다)
     "mouse_button": "",         # 단축키처럼 쓸 마우스 버튼: back(뒤로) / forward(앞으로)
-    "press_do": "vanish",       # 플로팅 버튼과 마우스 버튼이 하는 일: vanish(창 숨기기) / panic(화면 가리기)
+    "mouse_do": "vanish",       # 그 버튼이 하는 일: vanish(창 숨기기) / panic(화면 가리기)
     "password": "",             # 창을 열 때와 끝낼 때 묻는 비밀번호. 알아볼 수 없게 바꾼 것만 적는다(lock). 빈칸 = 안 씀
     "boss_style": {"cover_mode": "decoy", "decoy_image": "update"},     # 보스 키를 누르면 띄울 화면
     "boss_monitors": {},        # 따로 정한 모니터 {고유 이름: 화면(boss_style 과 같은 모양) / "black" / "off"(가리지 않기)}
@@ -140,7 +141,7 @@ DEFAULTS = {
     "share_auto": False,        # 방송·회의가 시작되면 가릴 대상을 모두 켜고, 끝나면 그때 켠 것을 끄기
     "share_apps": [],           # 비어 있으면 기본 목록(meeting.DEFAULT)
     "notify_cover": False,      # 알림이 뜨는 화면 귀퉁이 가리기
-    "notify_only_sharing": True,  # share_auto 가 켜져 있으면 공유 중에만 알림 자리 가리기
+    "notify_only_sharing": False,  # 방송·회의 중에만 알림 자리 가리기
     "reveal_when_active": False,  # 사용 중에는 보기: 가린 창을 쓰는 동안 보이기(창마다 따로 정할 수도 있다)
     "hotkey": "Ctrl+Alt+Shift+Space",       # 전체 켜기/끄기 단축키("" = 안 씀). 다른 프로그램이 쓸 만하지 않은 것으로
     "auto_apps": [],            # 이 앱의 창은 뜨면 자동으로 가림(실행 파일 이름, 소문자)
@@ -158,7 +159,7 @@ LIMITS = {"strength": (0, 100), "opacity": (5, 100), "dim": (0, 90), "text_size"
 CHOICES = {"cover_mode": ("blur", "mosaic", "solid", "image", "near", "decoy", "hide"),
            "image_fit": ("cover", "contain", "stretch", "tile"), "text_align": ("left", "center", "right"),
            "title_mask": ("off", "clear", "custom"), "spot_shape": ("circle", "band"),
-           "own_name": ("off", "clear", "custom"), "mouse_button": ("", "back", "forward"), "press_do": ("vanish", "panic"),
+           "own_name": ("off", "clear", "custom"), "mouse_button": ("", "back", "forward"), "float_do": ("vanish", "panic"), "mouse_do": ("vanish", "panic"),
            "float_look": ("circle", "dot", "ring", "bar", "icon", "file"), "float_icon": tuple(k for k in iconset.KINDS if k != "none"),
            "own_icon": iconset.KINDS + ("file",),
            "usage": ("", "share", "near", "both"), "idle_mode": ("solid", "all"), "lock_mode": ("solid", "all")}
@@ -424,15 +425,22 @@ def fit_all(raw, keys=DEFAULTS):
     """raw 에서 쓸 수 있는 값만 골라 새 dict 로."""
     out = {}
     for k in keys:
-        if k in raw:
-            v = fit(k, raw[k])
+        was = "press_do" if k in ("float_do", "mouse_do") and k not in raw else k       # 예전에는 둘이 하나였다
+        if was in raw:
+            v = fit(k, raw[was])
             if v is not _BAD:
                 out[k] = v
     return out
 
 
-def _renew(cfg):
-    """예전 판이 저장한 것을 지금의 뜻에 맞춘다."""
+def _renew(cfg, raw):
+    """예전 판이 저장한 것(raw)을 지금의 뜻에 맞춘다."""
+    if "mouse_do" not in raw:           # '방송·회의 중에만'은 자동 가리기를 켰을 때만 듣는 설정이었다
+        key = "notify_only_sharing"
+        cfg[key] = cfg["share_auto"] and raw.get(key) is not False
+        for p in cfg["presets"].values():
+            if not p.get("share_auto", True) and key in p:
+                p[key] = False
     rows = [(r, cfg) for k in _ROWS for r in cfg[k]]
     for name, p in cfg["presets"].items():
         p.pop("idle_after_lock", None)
@@ -477,7 +485,7 @@ def load():
         cfg.update(fit_all(raw))
         if "preset_set" not in raw:
             cfg["presets"] = {**{n: p for n, p in copy.deepcopy(START_PRESETS).items() if n not in cfg["presets"]}, **cfg["presets"]}
-        _renew(cfg)
+        _renew(cfg, raw)
         cfg["lists"] = with_lists(cfg["lists"], split_lists(cfg["presets"]))
         if cfg["list_now"] not in {x["id"] for x in cfg["lists"]}:
             cfg["list_now"] = cfg["lists"][0]["id"]
@@ -584,7 +592,10 @@ def import_settings(path, salt=""):
         _drop_network_images(out)
         if here != recall.here(salt):
             _drop_strange_windows(out.get("presets", {}))
-        _renew(dict(DEFAULTS, **out))
+        new = dict(copy.deepcopy(DEFAULTS), **out)
+        _renew(new, raw)
+        if "notify_only_sharing" in raw or "share_auto" in raw:
+            out["notify_only_sharing"] = new["notify_only_sharing"]
     except RecursionError:          # 일부러 깊게 겹쳐 만든 파일
         raise ValueError("too deep")
     return out

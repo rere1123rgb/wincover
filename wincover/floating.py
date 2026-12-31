@@ -126,7 +126,7 @@ class Floating(QObject):
             b = self.button = FloatButton(self._press, self._moved)
         cfg = self.core.cfg
         look = cfg["float_look"]
-        sig = look, cfg["float_icon"], cfg["float_file"], cfg["float_clear"], bool(e.vanished)
+        sig = look, cfg["float_icon"], cfg["float_file"], cfg["float_clear"], bool(e.vanished) and cfg["float_do"] == "vanish"
         if sig != self._sig:
             self._sig = sig
             icon = disguise.icon(cfg["float_icon"]) if look == "icon" else \
@@ -179,7 +179,8 @@ class Floating(QObject):
         self.place()
 
     def _press(self):
-        if not self.core.engine.vanished or self.core.let_in():     # 숨긴 것을 다시 보이는 버튼은 누구나 누를 수 있다
+        back = self.core.engine.vanished and self.core.cfg["float_do"] == "vanish"
+        if not back or self.core.let_in():     # 숨긴 것을 다시 보이는 버튼은 누구나 누를 수 있다
             self.core.engine.post("press")
 
     def close(self):

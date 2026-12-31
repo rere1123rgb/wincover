@@ -343,6 +343,8 @@ class Wizard(QDialog, OnScreen):
         if u in ("share", "both"):
             ch["share_auto"] = self.sw["share_auto"].isChecked()
             ch["notify_cover"] = self.sw["notify_cover"].isChecked()
+            if ch["share_auto"] and ch["notify_cover"] and not (cfg["share_auto"] and cfg["notify_cover"]):
+                ch["notify_only_sharing"] = True
             ch["hide_own_windows"] = self.sw["hide_own_windows"].isChecked()
         if u in ("near", "both"):
             ch["spot_mouse"] = self.sw["spot_mouse"].isChecked()

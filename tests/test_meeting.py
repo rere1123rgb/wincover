@@ -160,6 +160,21 @@ class SharingTest(EngineCase):
         self.e._scan_share_apps()
         self.assertEqual((b.enabled, self.e.sharing, self.e.sharing_app), (True, False, ""))
 
+    def test_notifications_alone(self):
+        """자동 가리기를 꺼 두어도 알림 자리는 방송·회의 중에만 가릴 수 있다."""
+        e, b = self.e, self.cover(2, False)
+        e.cfg.update(share_auto=False, notify_cover=True, notify_only_sharing=True)
+        e._share_now = "obs64.exe"
+        e._scan_share_apps()
+        self.assertEqual((e._share_now, e._meeting(), e.sharing, b.enabled), ("obs64.exe", True, False, False))
+        e._share_now = ""
+        self.assertTrue(e._meeting())
+        self.now[0] += eng.SHARE_HOLD + 1
+        self.assertFalse(e._meeting())
+        e.cfg["notify_cover"] = False
+        e._scan_share_apps()
+        self.assertIsNone(e._share_now)
+
     def test_waits_until_saved_covers_are_back(self):
         self.e._born, self.e._ready, self.e._share_now = self.now[0], False, "obs64.exe"
         b = self.cover(2, False)

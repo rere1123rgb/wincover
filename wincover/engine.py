@@ -1669,6 +1669,7 @@ class Engine:
         self.sharing_app = ""       # 그렇게 본 까닭이 된 프로그램
         self._share_now = None      # 살펴보는 스레드가 남긴 결과: 프로그램 이름, "" = 없음, None = 아직 모름
         self._share_seen = 0.0
+        self._meet_seen = None      # 알림 자리: 방송·회의를 마지막으로 본 때
         self._share_on = set()      # 방송·회의가 시작돼서 우리가 켠 가림막(끝나면 이것만 끈다)
         self._was_before = set()    # 그때의 _was_on
         self._watch_quit = threading.Event()
@@ -2106,9 +2107,9 @@ class Engine:
             if not ok:
                 log("mouse button failed")
 
-    def _press(self):
-        """플로팅 버튼이나 마우스 버튼을 눌렀다."""
-        if self.panic or self.cfg.get("press_do") == "panic" and not self.vanished:
+    def _press(self, key):
+        """플로팅 버튼(float_do)이나 마우스 버튼(mouse_do)을 눌렀다. 정해 둔 보스 키의 단축키와 똑같이 움직인다."""
+        if self.cfg.get(key) == "panic":
             self._set_panic(not self.panic)
         else:
             self._set_vanish(not self.vanished)
@@ -3962,7 +3963,7 @@ class Engine:
                     if on != self._remote_proc:
                         self._remote_proc = on
                         self.post("watch")
-                on = self.cfg.get("share_auto", False)
+                on = self._wants_meet()
                 if on:
                     asked = time.monotonic()
                 if on or meet and time.monotonic() - asked < SHARE_KEEP:
@@ -3990,7 +3991,7 @@ class Engine:
         for _ in range(10):
             if self._watch_quit.wait(1.0):
                 return True
-            if self._quiet or self.cfg.get("share_auto", False) or any(o.enabled for o in list(self.overlays.values()) if not o.special):
+            if self._quiet or self._wants_meet() or any(o.enabled for o in list(self.overlays.values()) if not o.special):
                 break
         return False
 
@@ -3998,9 +3999,23 @@ class Engine:
     def _share_apps(self):
         return {a.lower() for a in (self.cfg.get("share_apps") or SHARE_APPS_DEFAULT)}
 
+    def _wants_meet(self):
+        """방송·회의 중인지 알아야 하는 설정이 켜져 있는가."""
+        return self.cfg.get("share_auto", False) or self.cfg.get("notify_cover", False) and self.cfg.get("notify_only_sharing", False)
+
+    def _meeting(self):
+        """알림 자리를 가릴 만큼 방송·회의 중인가. 잠깐 끊긴 것은 이어진 것으로 본다."""
+        now = time.monotonic()
+        if self._share_now:
+            self._meet_seen = now
+        elif self._share_now is None:
+            self._meet_seen = None
+        return self._meet_seen is not None and now - self._meet_seen < SHARE_HOLD
+
     def _scan_share_apps(self):
         if not self.cfg.get("share_auto", False):
-            self._share_now = None
+            if not self._wants_meet():
+                self._share_now = None
             self._share_on, self._was_before = set(), set()
             if self.sharing:
                 self.sharing, self.sharing_app = False, ""
@@ -4133,8 +4148,8 @@ class Engine:
     # ------------------------------------------------- 알림 자리 가리기
     def _sync_notify_corner(self):
         want = bool(self.cfg.get("notify_cover", False))
-        if want and self.cfg.get("share_auto", False) and self.cfg.get("notify_only_sharing", True):
-            want = self.sharing
+        if want and self.cfg.get("notify_only_sharing", False):
+            want = self._meeting()
         o = self.overlays.get(self._notify_id) if self._notify_id is not None else None
         if want and not o:
             nid = self._add_panel(notify_corner_rect(), True, "알림 자리")
@@ -4713,7 +4728,7 @@ class Engine:
                     elif wp == 5:
                         self._set_vanish(not self.vanished)
                     elif wp == 7:
-                        self._press()
+                        self._press("mouse_do")
                     elif wp == 2:
                         self._set_panic(not self.panic)
                     elif wp == 3:
@@ -5058,7 +5073,7 @@ class Engine:
                 elif op == "vanish":
                     self._set_vanish(not self.vanished, trying=True)
                 elif op == "press":         # 플로팅 버튼
-                    self._press()
+                    self._press("float_do")
                 elif op == "hide":          # 창 하나를 바로 숨기거나 다시 보인다
                     o = self._find(cmd[1])
                     if o and o.kind == "window" and not o.closed:

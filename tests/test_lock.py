@@ -245,11 +245,42 @@ class FloatTest(Base):
         self.assertEqual(len(self.eng.posts), 2)
 
 
+    def test_covering_does_not_ask(self):
+        f = self.button()
+        self.lock()
+        self.core.set_value("float_do", "panic")
+        self.eng.vanished = True
+        self.core.changed.emit()
+        self.assertFalse(f.button.hollow)
+        self.eng.posts.clear()
+        self.answers()
+        f._press()
+        self.assertEqual((self.asked, self.eng.posts), (0, [("press",)]))
+
+
 class ValuesTest(Base):
+    def test_one_value_became_two(self):
+        self.assertEqual(config.fit_all({"press_do": "panic"}), {"float_do": "panic", "mouse_do": "panic"})
+        self.assertEqual(config.fit_all({"press_do": "panic", "float_do": "vanish", "mouse_do": "vanish"}), {"float_do": "vanish", "mouse_do": "vanish"})
+        self.assertEqual(config.fit_all({"press_do": "?"}), {})
+
     def test_fit(self):
         self.assertEqual([config.fit("float_at", v) for v in ([], ["a", 2, 0], ["a", 0.5], [1, 0, 0], ["a", 0, 1])], [[], [], [], [], ["a", 0, 1]])
         self.assertEqual([config.DEFAULTS[k] for k in ("hide_mute", "hide_tray", "hide_notify", "float_button")], [True, True, True, False])
         self.assertEqual((config.DEFAULTS["password"], config.DEFAULTS["mouse_button"]), ("", ""))
+
+    def test_only_in_meetings(self):
+        """예전에는 자동 가리기를 켰을 때만 듣던 설정이다: 하던 대로 가린다."""
+        def new(**raw):
+            cfg = dict(config.DEFAULTS, presets={}, **raw)
+            config._renew(cfg, raw)
+            return cfg["notify_only_sharing"]
+        key = "notify_only_sharing"
+        self.assertEqual([new(share_auto=a, **{key: k}) for a, k in ((False, True), (True, True), (True, False))], [False, True, False])
+        self.assertTrue(new(share_auto=False, mouse_do="panic", **{key: True}))
+        p = {"가": {"share_auto": False, key: True}, "나": {"share_auto": True, key: True}}
+        config._renew(dict(config.DEFAULTS, presets=p), {})
+        self.assertEqual((p["가"][key], p["나"][key]), (False, True))
 
     def test_boss_page(self):
         s = self.settings("boss")
@@ -270,10 +301,16 @@ class ValuesTest(Base):
         self.assertFalse(s.float_icons.isHidden() or not s.btn_float.isHidden())
         s.float_icons.tiles["folder"].click()
         self.assertEqual(self.cfg["float_icon"], "folder")
-        with mock.patch("wincover.settings_window.confirm_monitor_cover", lambda *a, **k: False):
-            s.press_do.setCurrentIndex(1)
-            s.press_do.activated.emit(1)
-        self.assertEqual((self.cfg["press_do"], s.press_do.currentIndex()), ("vanish", 0))
+        box = s.press_do["float_do"]
+        for yes, now in ((False, ("vanish", 0)), (True, ("panic", 1))):
+            with mock.patch("wincover.settings_window.confirm_monitor_cover", lambda *a, **k: yes):
+                box.setCurrentIndex(1)
+                box.activated.emit(1)
+            self.assertEqual((self.cfg["float_do"], box.currentIndex()), now)
+        self.assertEqual((self.cfg["mouse_do"], s.press_do["mouse_do"].currentIndex()), ("vanish", 0))      # 따로따로
+        self.assertTrue(s.r_press["mouse_do"].isEnabled())
+        self.core.set_option("float_button", False)
+        self.assertFalse(s.r_press["float_do"].isEnabled())
 
 
 if __name__ == "__main__":
