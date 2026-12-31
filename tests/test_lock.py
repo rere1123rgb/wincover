@@ -245,6 +245,35 @@ class FloatTest(Base):
         self.assertEqual(len(self.eng.posts), 2)
 
 
+    def test_menu(self):
+        opened = []
+        f = floating.Floating(self.core, lambda: opened.append(1))
+        self.addCleanup(f.close)
+        self.core.set_option("float_button", True)
+        names, pick = [], ""
+
+        def choose(m, at):
+            names[:] = [a.text() for a in m.actions() if a.text()]
+            return next((a for a in m.actions() if a.text() == pick), None)
+        f._ask = choose
+        b, mid = f.button, QPoint(f.button.width() // 2, f.button.height() // 2)
+        self.eng.posts.clear()
+        QTest.mouseClick(b, Qt.RightButton, Qt.NoModifier, mid)
+        self.assertEqual((names, self.eng.posts), (["창 숨기기", "버튼 없애기", "설정"], []))
+        pick = "창 숨기기"
+        f._menu(QPoint(0, 0))
+        self.assertEqual(self.eng.posts, [("press",)])
+        pick = "설정"
+        f._menu(QPoint(0, 0))
+        self.assertEqual(opened, [1])
+        self.core.set_value("float_at", ["x", 0.5, 0.5])
+        pick = "처음 위치로"
+        f._menu(QPoint(0, 0))
+        self.assertEqual(self.cfg["float_at"], [])
+        pick = "버튼 없애기"
+        f._menu(QPoint(0, 0))
+        self.assertFalse(self.cfg["float_button"] or b.isVisible())
+
     def test_covering_does_not_ask(self):
         f = self.button()
         self.lock()
@@ -268,6 +297,17 @@ class ValuesTest(Base):
         self.assertEqual([config.fit("float_at", v) for v in ([], ["a", 2, 0], ["a", 0.5], [1, 0, 0], ["a", 0, 1])], [[], [], [], [], ["a", 0, 1]])
         self.assertEqual([config.DEFAULTS[k] for k in ("hide_mute", "hide_tray", "hide_notify", "float_button")], [True, True, True, False])
         self.assertEqual((config.DEFAULTS["password"], config.DEFAULTS["mouse_button"]), ("", ""))
+
+    def test_own_click(self):
+        """예전에는 '가려도 클릭 가능'이 설정과 같아도 적혀 있었다."""
+        def new(raw):
+            cfg = dict(config.DEFAULTS, **config.fit_all(raw))
+            config._renew(cfg, raw)
+            return [[r.get("locked") for r in x] for x in (cfg["panels"], cfg["lists"][0]["panels"], cfg["presets"]["가"]["targets"])]
+        rows = [{"rect": [0, 0, 50, 50], "locked": v} for v in (True, False)]
+        raw = {"click_through": False, "panels": rows, "lists": [{"id": 1, "panels": rows}], "presets": {"가": {"click_through": True, "targets": [dict(r, kind="panel") for r in rows]}}}
+        self.assertEqual(new(raw), [[True, None], [True, None], [None, False]])
+        self.assertEqual(new(dict(raw, close_quits=False)), [[True, False]] * 3)
 
     def test_only_in_meetings(self):
         """예전에는 자동 가리기를 켰을 때만 듣던 설정이다: 하던 대로 가린다."""

@@ -92,6 +92,8 @@ DEFAULTS = {
     "boss_monitors": {},        # 따로 정한 모니터 {고유 이름: 화면(boss_style 과 같은 모양) / "black" / "off"(가리지 않기)}
     "boss_mute": True,          # 보스 키를 누르면 소리도 끄기
     "cover_mute": False,        # 가리는 동안 PC 전체의 소리도 끄기
+    "close_quits": False,       # 창가리기 창을 닫으면 종료(끄면 트레이에 남는다)
+    "as_admin": False,          # 켤 때마다 관리자 권한으로 다시 켠다
     "boss_click": False,        # 보스 키 화면을 클릭하면 아래 창이 눌린다
     "boss_button": True,        # 보스 키 화면에 [가림 풀기] 버튼이 나온다. 끄면 단축키로만 닫는다
     "region_size": [1200, 600],  # 크기를 입력해서 추가할 때 마지막으로 쓴 가로·세로
@@ -170,7 +172,7 @@ STYLE_KEYS = ("cover_mode", "strength", "gray", "color", "opacity", "image", "im
               "cover_text", "text_font", "text_size", "text_color", "text_shadow", "text_underline",
               "text_align",
               "decoy_exe", "dim", "two_tone", "decoy_title", "decoy_image", "decoy_name", "hide_bar")
-LOCAL_KEYS = ("lists", "list_now", "first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors", "recent_images",
+LOCAL_KEYS = ("as_admin", "lists", "list_now", "first_run_done", "tray_hint_shown", "monitor_cover_warned", "update_skip", "windows", "monitors", "recent_images",
               "boss_monitors", "preset_set", "float_at", "float_look", "float_file", "password", "own_name", "own_name_text", "own_icon", "own_icon_file",
               "ui_scale", "salt")   # 이 PC에서만 뜻이 있는 값
 PANELS_MAX = 100
@@ -264,10 +266,10 @@ def _row_ok(p):
     p = dict(p, style=_style_ok(p.get("style")), at=_num(p.get("at")) or 0)
     if "own_title" in p:
         p["own_title"] = _title_ok(p["own_title"])
-    for k in ("locked", "enabled", "named", "was", "out", "closed"):
+    for k in ("enabled", "named", "was", "out", "closed"):
         if k in p:
             p[k] = p[k] is True
-    for k in ("in_use", "spot"):                    # 없으면 설정을 따른다
+    for k in ("locked", "in_use", "spot"):          # 없으면 설정을 따른다
         if not isinstance(p.get(k), bool):
             p.pop(k, None)
     if p.get("boss") is not False:                  # 없으면 보스 키로 함께 숨긴다
@@ -442,6 +444,7 @@ def _renew(cfg, raw):
             if not p.get("share_auto", True) and key in p:
                 p[key] = False
     rows = [(r, cfg) for k in _ROWS for r in cfg[k]]
+    more = [(r, cfg) for x in cfg["lists"] for k in (*_ROWS, "targets") for r in x.get(k) or ()]
     for name, p in cfg["presets"].items():
         p.pop("idle_after_lock", None)
         new = START_PRESETS.get(name)
@@ -451,6 +454,10 @@ def _renew(cfg, raw):
     for row, common in rows:            # 개별 설정은 공통 효과와 다른 값만 적혀 있었다
         if row.get("style"):
             row["style"] = dict({k: common.get(k, cfg[k]) for k in STYLE_KEYS}, **row["style"])
+    if "close_quits" not in raw:        # '가려도 클릭 가능'은 설정과 같아도 늘 적혀 있었다: 다른 것만 따로 정한 것으로 본다
+        for row, common in rows + more:
+            if row.get("locked", True) == common.get("click_through", cfg["click_through"]):
+                row.pop("locked", None)
 
 
 def _read():

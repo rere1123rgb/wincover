@@ -444,10 +444,15 @@ class WindowsTest(unittest.TestCase):
         self.assertEqual((both.editor.bar.strength.value(), one.editor.bar.strength.value()), (33, 33))
         row = self.win._rows[7]                             # 창 하나: 목록과 그 창의 설정
         for _ in range(2):
-            for w, other in ((row.btn_lock, one.rows["locked"].switch), (one.rows["locked"].switch, row.btn_lock)):
-                w.click()
-                self.core.changed.emit()
-                self.assertEqual({w.isChecked(), other.isChecked()}, {self.eng.rows[7]["locked"]})
+            row.btn_lock.click()
+            self.core.changed.emit()
+            self.assertEqual(self.eng.rows[7]["locked"], row.btn_lock.isChecked())
+            self.assertEqual(one.choices["locked"][0].currentIndex(), 1 if row.btn_lock.isChecked() else 2)
+        cb = one.choices["locked"][0]
+        cb.activated.emit(0)                                # 다시 설정을 따른다
+        for on in (False, True):
+            self.core.set_option("click_through", on)
+            self.assertEqual((self.eng.rows[7]["locked"], row.btn_lock.isChecked(), cb.currentIndex()), (None, on, 0))
         row.btn_use.click()
         self.core.changed.emit()
         self.assertEqual(one.choices["in_use"][0].currentIndex(), 1 if row.btn_use.isChecked() else 2)

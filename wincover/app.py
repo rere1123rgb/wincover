@@ -4,12 +4,14 @@ import ctypes
 import ctypes.wintypes as wt
 import getpass
 import hashlib
+import os
+import subprocess
 import sys
 import threading
 import time
 import traceback
 
-from . import APP_NAME, config, installer
+from . import APP_NAME, config, installer, uninstall
 from . import version as _version
 
 
@@ -67,6 +69,22 @@ def _claim(name, msg, seconds=20):
         if mine or time.monotonic() > end:
             return True
         time.sleep(0.1)
+
+
+def _elevate(argv):
+    """'항상 관리자 권한으로 실행': 관리자 권한으로 다시 켠다. 이미 그렇거나 사용자가 거절하면 False(지금 권한으로 쓴다)."""
+    from .win import is_admin
+    if is_admin():
+        return False
+    args = argv + ["--elevated"]
+    if "--wait-pid" in args:            # 이미 기다린 것
+        i = args.index("--wait-pid")
+        del args[i:i + 2]
+    args += ["--wait-pid", str(os.getpid())]
+    script = [] if getattr(sys, "frozen", False) else [os.path.abspath(sys.argv[0])]
+    run = ctypes.windll.shell32.ShellExecuteW
+    run.restype = ctypes.c_void_p
+    return (run(None, "runas", sys.executable, subprocess.list2cmdline(script + args), None, 1) or 0) > 32
 
 
 def main(argv=None):
@@ -142,6 +160,8 @@ def main(argv=None):
 
     from . import engine as eng
     cfg = config.load()
+    if cfg["as_admin"] and not {"--updated", "--update-failed", "--elevated"} & set(argv) and _elevate(argv):
+        return 0
     eng.INCLUDE_OWN = bool(cfg.get("pick_own_windows", False))
     engine = eng.Engine(cfg)
     engine.launch()             # 화면을 준비하는 동안 함께 준비한다
@@ -164,7 +184,7 @@ def main(argv=None):
     win = MainWindow(core)
     tray = Tray(core, win)
     from .floating import Floating
-    floating = Floating(core)
+    floating = Floating(core, lambda: core.let_in() and win.show_settings("boss"))
 
     def on_conn():
         c = server.nextPendingConnection()
@@ -225,5 +245,7 @@ def main(argv=None):
     QTimer.singleShot(1500, installer.mark_started)
     core.start_background_checks()
     code = app.exec()
+    if core.removing is not None:
+        uninstall.finish(core.removing)
     return code
 

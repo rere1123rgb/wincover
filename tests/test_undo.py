@@ -227,7 +227,7 @@ class UndoTest(unittest.TestCase):
                 mock.patch.object(gui.QMessageBox, "clickedButton", lambda self_: self_.buttons()[0]), \
                 mock.patch.object(gui.QMessageBox, "information"), \
                 mock.patch.object(config, "save"):
-            self.assertTrue(self.core.apply_preset_confirm("A", None))
+            self.assertTrue(self.core.choose_preset("A", None))
             self.assertEqual(self.core.cfg["strength"], 77)
             self.assertEqual([r["label"] for r in self.eng.rows.values()], ["새 판"])
             self.assertEqual(self.core.undo_text(), "효과 프리셋 ‘A’ 적용")
@@ -240,7 +240,7 @@ class UndoTest(unittest.TestCase):
         self.eng.rows = {-1: panel(-1, "영역 1", (10, 20, 300, 200))}
         self.core.cfg["presets"]["A"] = {"targets": [{"kind": "panel", "rect": [1, 2, 3, 4], "label": "영역 1", "enabled": True}]}
         with mock.patch.object(gui, "ask", lambda *a, **k: (True, False)), mock.patch.object(config, "save"):
-            self.assertTrue(self.core.apply_preset_confirm("A", None))
+            self.assertTrue(self.core.choose_preset("A", None))
             self.assertEqual([r["rect"] for r in self.eng.rows.values()], [(1, 2, 3, 4)])
             self.assertTrue(self.core.undo())
         self.assertEqual([(i, r["rect"]) for i, r in self.eng.rows.items()], [(-1, (10, 20, 300, 200))])
@@ -302,7 +302,7 @@ class UndoTest(unittest.TestCase):
     def test_window_dialog(self):
         """대상의 설정 창: 바로 보이고, 취소하면 그대로, 확인하면 한 번에 되돌릴 수 있다."""
         from wincover.widgets import StyleDialog
-        before = window(7, "메모장", in_use=None, named=False)
+        before = window(7, "메모장", in_use=None, named=False, locked=None)
         p = mock.patch.object(gui.eng, "window_open", lambda t: not t.get("closed"))
         p.start()
         self.addCleanup(p.stop)
@@ -310,12 +310,12 @@ class UndoTest(unittest.TestCase):
             self.eng.rows = {7: dict(before)}
             d = StyleDialog(self.core, 7)
             self.assertEqual(sorted(d.rows), ["boss", "in_use", "locked", "spot"])
-            for cb, _setting in d.choices.values():
-                self.assertEqual((cb.currentIndex(), cb.itemText(0)), (0, "설정대로 (꺼짐)"))
+            for cb, setting in d.choices.values():
+                self.assertEqual((cb.currentIndex(), cb.itemText(0)), (0, "설정대로 (켜짐)" if setting == "click_through" else "설정대로 (꺼짐)"))
                 cb.setCurrentIndex(1)
                 cb.activated.emit(1)
             self.assertIs(self.eng.rows[7]["spot"], True)
-            d.rows["locked"].switch.click()
+            d.choices["locked"][0].activated.emit(2)
             d.name.setText("비밀")
             d.sw_own.click()
             now = self.eng.rows[7]
@@ -430,7 +430,7 @@ class UndoTest(unittest.TestCase):
         c.cfg.update(first_run_done=True, strength=40)
         with mock.patch.object(gui, "ask", lambda *a, **k: (True, False)), mock.patch.object(config, "save"), \
                 mock.patch.object(gui.eng, "window_open", lambda t: not t.get("closed")):
-            for act in (lambda: c.apply_preset_confirm("설정만"), lambda: c.apply_wizard({"strength": 77}, "both")):
+            for act in (lambda: c.choose_preset("설정만"), lambda: c.apply_wizard({"strength": 77}, "both")):
                 rows.clear()
                 rows.update({-1: panel(-1, "영역 1", (0, 0, 9, 9), enabled=False), 8: window(8, "메신저")})
                 act()
@@ -439,7 +439,7 @@ class UndoTest(unittest.TestCase):
                 rows[7] = window(7, "통장")
                 self.assertTrue(c.undo())
                 self.assertEqual((c.cfg["strength"], list(rows), rows[-1]["enabled"], rows[-1]["style"]), (40, [-1, 7], True, look))
-            c.apply_preset_confirm("둘")                      # 목록을 통째로 바꾸는 프리셋
+            c.choose_preset("둘")                      # 목록을 통째로 바꾸는 프리셋
             new = {r["label"]: r for r in rows.values()}
             self.assertEqual(sorted(new), ["그림", "표"])
             new["표"]["enabled"] = True                       # 프리셋이 넣은 것도 그 뒤에 켰으면 남는다
@@ -486,7 +486,7 @@ class UndoTest(unittest.TestCase):
         """앞의 되돌리기를 엔진이 아직 못 했을 때 또 되돌려도 차례대로 돌아온다."""
         self.core.cfg["presets"]["A"] = {"targets": [{"kind": "panel", "rect": [1, 2, 3, 4], "label": "표"}]}
         with mock.patch.object(gui, "ask", lambda *a, **k: (True, False)), mock.patch.object(config, "save"):
-            self.core.apply_preset_confirm("A")
+            self.core.choose_preset("A")
             self.core.remove(next(iter(self.eng.rows)))
             self.assertEqual(self.eng.rows, {})
             self.eng.busy = True
@@ -580,7 +580,7 @@ class UndoTest(unittest.TestCase):
         self.core.removed.connect(said.append)
         self.core.cfg["presets"]["회의"] = {"strength": 12}
         with mock.patch.object(gui, "ask", lambda *a, **k: (True, False)), mock.patch.object(gui, "TargetApplyDialog"):
-            self.assertTrue(self.core.apply_preset_confirm("회의", None))
+            self.assertTrue(self.core.choose_preset("회의", None))
         self.assertEqual(said, ["‘회의’를 적용했어요"])
 
     def test_main_window(self):

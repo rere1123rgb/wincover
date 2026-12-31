@@ -217,7 +217,7 @@ class ListTest(unittest.TestCase):
         self.put(dict(t, id=t["uid"] << 40, closed=True))
         self.core.changed.emit()
         self.assertEqual((d.tid, d.isVisible()), (t["uid"] << 40, True))
-        d.rows["locked"].switch.click()
+        d.choices["locked"][0].activated.emit(2)
         self.assertEqual(self.eng.posts[-1][:2], ("lock", t["uid"] << 40))
         m.open_style(t["uid"] << 40)
         self.assertEqual(list(m._style_dlgs.values()), [d])
@@ -288,7 +288,7 @@ class ListTest(unittest.TestCase):
             self.assertNotIn("C:", json.dumps(saved))
             self.assertEqual(self.core.preset_diff("내 것"), [])
             self.eng.rows.clear()
-            self.core.apply_preset_confirm("내 것")                         # 프로그램의 다른 창(9)으로 대신하지 않는다
+            self.core.choose_preset("내 것")                         # 프로그램의 다른 창(9)으로 대신하지 않는다
             a, b = self.eng.rows.values()
             self.assertEqual((a["id"], b["closed"], b["enabled"], b["style"]["cover_mode"], self.said[-1]), (7, True, False, "mosaic", "‘내 것’을 적용했어요"))
             self.assertEqual(recall.Trace(SALT, b["trace"]).fits({"kakaotalk.exe"}, "친구 하나"), LAST)
@@ -300,7 +300,7 @@ class ListTest(unittest.TestCase):
             self.assertEqual(self.core.preset_diff("내 것"), [])
             exes.clear()                                                    # 열려 있을 때 담은 창인데 지금은 프로그램이 꺼져 있다
             self.eng.rows.clear()
-            self.core.apply_preset_confirm("내 것")
+            self.core.choose_preset("내 것")
         rows = list(self.eng.rows.values())
         self.assertEqual(([r["closed"] for r in rows], self.said[-1]), ([True, True], "‘내 것’을 적용했어요 (닫힌 창 1개는 열면 가려져요)"))
         self.assertEqual(recall.Trace(SALT, rows[0]["trace"]).fits({"notepad.exe"}, "*메모.txt - 메모장"), LAST)

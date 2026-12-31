@@ -83,7 +83,7 @@ class CoreTest(CoreCase):
     def test_targets_are_left_alone(self):
         self.eng.rows = {-1: panel(-1, "영역 1", (1, 2, 30, 40)), -2: panel(-2, "영역 2", (1, 2, 30, 40), {"cover_mode": "solid"})}
         with mock.patch.object(gui, "TargetApplyDialog") as dlg:
-            self.assertTrue(self.core.apply_preset_confirm(NAMES[1]))
+            self.assertTrue(self.core.choose_preset(NAMES[1]))
         self.assertEqual([r["id"] for r in dlg.call_args[0][1]], [-2])          # 따로 정한 효과를 쓰는 것만 묻는다
         self.assertEqual(sorted(self.eng.rows), [-2, -1])
         self.assertTrue(self.core.undo())
@@ -221,7 +221,7 @@ class CoreTest(CoreCase):
         on = lambda: [r["enabled"] for r in self.eng.rows.values()]                                 # noqa: E731
         with mock.patch.object(gui.eng, "window_exe", lambda h: ("", "bank.exe" if h == 7 else "notepad.exe")), \
                 mock.patch.object(gui.eng, "window_text", lambda h: ""), mock.patch.object(gui.eng, "window_open", lambda t: not t.get("closed")):
-            self.assertTrue(self.core.apply_preset_confirm("은행"))
+            self.assertTrue(self.core.choose_preset("은행"))
             self.assertEqual(on(), [True, False])
             self.assertTrue(self.core.undo())
         self.assertEqual((on(), self.cfg["auto_apps"]), ([False, False], []))

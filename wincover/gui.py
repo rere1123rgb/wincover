@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QDialog
                                QMessageBox, QProgressBar, QScrollArea, QSizePolicy, QStyle, QSystemTrayIcon,
                                QToolButton, QVBoxLayout, QWidget)
 
-from . import APP_NAME, config, decoys, disguise, engine as eng, iconset, installer, labfx, lists, lock, meeting, ownicons, recall, shell, theme
+from . import APP_NAME, config, decoys, disguise, engine as eng, iconset, installer, labfx, lists, lock, meeting, ownicons, recall, shell, theme, uninstall
 from . import version as _version
 from .controls import (ClearEdit, ElidedLabel, FitScroll, HelpDot, OnScreen, Switch, ToastBar, broken, button, icon_button, label,
                        plain_tip, repolish, run, screen_at_cursor, set_checked, set_quietly, show_if)
@@ -72,6 +72,7 @@ PRESET_LABELS = {
     "cover_mute": "가릴 때 소리도 끄기", "boss_mute": "보스 키(화면 가리기): PC 소리 끄기", "boss_click": "보스 키: 가려도 클릭 가능",
     "boss_button": "보스 키: 가림 풀기 버튼",
     "vanish_active": "보스 키(창 숨기기): 지금 쓰고 있는 창도 같이 숨기기", "vanish_mute": "보스 키(창 숨기기): PC 소리 끄기",
+    "close_quits": "창을 닫으면 종료하기",
     "hide_mute": "숨긴 프로그램 소리 끄기", "hide_tray": "숨긴 프로그램 트레이 아이콘 숨기기", "hide_notify": "숨긴 프로그램 알림 숨기기",
 }
 VALUE_NAMES = {     # 화면에 보이는 말로
@@ -348,6 +349,7 @@ class Core(QObject):
         self._pick_hint = None
         self._hid = self.hides_own()
         self._hide_filter = HideOwnFilter(self.hides_own)
+        self.removing = None        # 제거하는 중: 설정도 지우는가
         QApplication.instance().installEventFilter(self._hide_filter)
         disguise.setup(self.cfg)
 
@@ -804,8 +806,14 @@ class Core(QObject):
         except Exception:
             return None
 
+    def click_through(self, t):
+        """이 항목에 '가려도 클릭 가능'이 켜져 있는가."""
+        own = t.get("locked")
+        return bool(self.cfg["click_through"] if own is None else own)
+
     def set_lock(self, tid, on):
-        self.engine.post("lock", tid, bool(on))
+        """이 항목만의 '가려도 클릭 가능'. on = None 이면 설정을 따른다."""
+        self.engine.post("lock", tid, None if on is None else bool(on))
 
     def set_adjust(self, tid, on):
         """영역의 위치·크기 조절을 켜고 끈다."""
@@ -1383,8 +1391,7 @@ class Core(QObject):
                 if not t.get("named"):
                     d.pop("label", None)
             d.pop("fixed", None)
-            for k in ("enabled", "locked"):
-                d[k] = bool(d.get(k, True))
+            d["enabled"] = bool(d.get("enabled", True))
             out.append(json.dumps(d, sort_keys=True, ensure_ascii=False, default=str))
         return sorted(out)
 
@@ -1395,14 +1402,10 @@ class Core(QObject):
     def has_targets(self):
         return bool(self._own_targets())
 
-    def apply_preset_confirm(self, name, parent=None):
-        """무엇이 바뀌는지 보여 주고 [적용]을 눌러야 적용한다."""
-        lines = self.preset_diff(name)
-        if not lines:
+    def choose_preset(self, name, parent=None):
+        """고른 프리셋을 바로 적용한다(되돌릴 수 있다). 내 화면에서 가림이 풀리는 '공유 화면만'으로 바뀔 때는 먼저 묻는다."""
+        if not self.preset_diff(name):
             tell(parent, "지금 설정과 같아서 바뀌는 게 없어요.")
-            return False
-        if not ask(parent, "효과 프리셋 적용", "‘%s’%s 적용할까요?" % (name, josa(name, "을를")),
-                   "\n".join("· " + x for x in lines), "적용")[0]:
             return False
         if self._preset_scope(name) == "share" != self.scope() and not confirm_capture_only(parent, self):
             return False
@@ -1463,7 +1466,7 @@ class Core(QObject):
         """지금 가림막을 프리셋에 담는 모양으로(창은 프로그램·제목, 영역은 위치, 모니터는 고유 이름).
         프리셋이 없는 창 대신 가린 창은, 고친 것이 없으면 담지 않는다: 원래 창이 닫힌 창으로 남아 있다."""
         def look(t):
-            return bool(t["enabled"]), bool(t.get("locked")), t.get("style") or None, t.get("in_use"), t.get("spot"), t.get("boss", True), t.get("own_title") or None
+            return bool(t["enabled"]), t.get("locked"), t.get("style") or None, t.get("in_use"), t.get("spot"), t.get("boss", True), t.get("own_title") or None
         tg = []
         stood = {t["stand"]: look(t) for t in self._own_targets() if t.get("closed") and t.get("stand")}
         for t in self._own_targets():
@@ -1480,7 +1483,7 @@ class Core(QObject):
                         continue
                 if not exe:
                     continue
-                tg.append({"kind": "window", "exe": exe, "title": title, "locked": bool(t.get("locked"))})
+                tg.append({"kind": "window", "exe": exe, "title": title})
                 if t.get("closed"):
                     tg[-1]["trace"] = dict(t["trace"], path=exe)
                 elif not recall.flows(exe) and self._flows(t):
@@ -1497,12 +1500,13 @@ class Core(QObject):
                 tg.append({"kind": "monitor", "rect": [int(x) for x in t["rect"]], "label": t.get("label"), "named": bool(t.get("named")),
                            "monitor_id": t.get("monitor_id") or "", "monitor_dev": t.get("monitor_dev")})
             elif t.get("rect"):
-                tg.append({"kind": "panel", "rect": [int(x) for x in t["rect"]], "label": t.get("label"),
-                           "locked": bool(t.get("locked"))})
+                tg.append({"kind": "panel", "rect": [int(x) for x in t["rect"]], "label": t.get("label")})
             else:
                 continue
             if t.get("spot") is not None:
                 tg[-1]["spot"] = bool(t["spot"])
+            if t.get("locked") is not None and not is_monitor(t):
+                tg[-1]["locked"] = bool(t["locked"])
             tg[-1].update(style=copy.deepcopy(t.get("style")) or None, enabled=bool(t["enabled"]) and not t.get("by_share"))
         return tg
 
@@ -1930,6 +1934,21 @@ class Core(QObject):
                 self._confirming = False
         self.quit()
 
+    def ask_uninstall(self, parent=None):
+        """[창가리기 제거]. 파일은 끝난 뒤에 지워진다."""
+        if self._confirming or self.cfg["password"] and not lock.ask(self.cfg["password"], parent, "창가리기 제거", "비밀번호를 입력하세요."):
+            return
+        ok, wipe = ask(parent, "창가리기 제거", "창가리기를 제거할까요?",
+                       ("가린 것이 모두 풀려요.\n" if self.active_count() else "") + "프로그램 파일, 자동 실행과 시작 메뉴 등록이 지워져요.\n되돌릴 수 없어요.",
+                       "제거", "설정도 지우기", QMessageBox.Warning, danger=True)
+        if not ok:
+            return
+        if not uninstall.begin():
+            tell(parent, "제거하지 못했어요.", "권한을 묻는 창이 뜨면 [예]를 눌러 주세요.", QMessageBox.Warning)
+            return
+        self.removing = wipe
+        self.quit()
+
     def quit(self):
         self.quitting = True
         QApplication.quit()
@@ -2059,7 +2078,7 @@ def fill_presets(menu, core, parent):
         a = menu.addAction(n.replace("&", "&&"))
         a.setCheckable(True)
         a.setChecked(not core.preset_diff(n))
-        a.triggered.connect(lambda _=False, n=n: core.apply_preset_confirm(n, parent))
+        a.triggered.connect(lambda _=False, n=n: core.choose_preset(n, parent))
 
 
 class TargetApplyDialog(QDialog):
@@ -3289,9 +3308,10 @@ class TargetRow(QFrame):
         if bool(self.name.property("off")) != (off or self.closed):
             self.name.setProperty("off", off or self.closed)
             repolish(self.name)
-        for b, key in ((self.btn_lock, "locked"), (self.btn_adjust, "adjust")):
-            if b is not None:
-                set_checked(b, t.get(key))
+        if self.btn_lock is not None:
+            set_checked(self.btn_lock, self.core.click_through(t))
+        if self.btn_adjust is not None:
+            set_checked(self.btn_adjust, t.get("adjust"))
         if self.btn_use is not None:
             set_checked(self.btn_use, self.core.in_use(t))
             for b in (self.btn_lock, self.btn_use):         # '공유 화면만'이거나 숨긴 창이면 고를 것이 없다
@@ -3986,6 +4006,9 @@ class MainWindow(QWidget, OnScreen):
             ev.accept()
             return
         ev.ignore()
+        if self.cfg["close_quits"] and not (self.cfg["password"] and self.isMinimized()):
+            QTimer.singleShot(0, self, lambda: self.core.ask_quit(self))
+            return
         for d in [self._picker, self._lab, self._settings, self._effect_dlg, self._preset_dlg] \
                 + list(self._style_dlgs.values()):
             if d is not None:

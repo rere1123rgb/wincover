@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, Q
                                QScrollArea, QSlider, QSpinBox, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout,
                                QWidget)
 
-from . import APP_NAME, config, disguise, meeting, report, shell, theme
+from . import APP_NAME, config, disguise, meeting, report, shell, theme, uninstall
 from . import version as _version
 from . import boss
 from .controls import (BellMark, HelpDot, NavButton, OnScreen, Page, Row, ScopeCard, Switch, ToastBar, button, icon_button, label, rich_tip,
@@ -347,7 +347,7 @@ class PresetDialog(QDialog):
     def _apply(self):
         n = self.current()
         if n:
-            self.core.apply_preset_confirm(n, self)
+            self.core.choose_preset(n, self)
 
     def _save(self):
         n = self.main.save_preset(self)
@@ -654,10 +654,10 @@ class SettingsWindow(QWidget, OnScreen):
                   "작업 표시줄에 고정해 둔 프로그램은 옆에 따로 나와요. 바뀌지 않는 프로그램도 있어요."))
         b.add(Row("작업 표시줄 미리보기 가리기", self._switch("preview_mask"),
                   note="가린 창은 작업 표시줄과 Alt+Tab의 미리보기에 아이콘만 나와요."))
-        b.add(Row("가려도 클릭 가능", self._switch("click_through"), note="새로 추가하는 것부터 적용돼요.",
+        b.add(Row("가려도 클릭 가능", self._switch("click_through"),
                   help="켜짐: 흐리게 가려져 있어도 그 창을 평소처럼 클릭해서 쓸 수 있어요.\n"
                        "꺼짐: 가린 곳을 클릭해도 반응하지 않아요. 잘못 누르는 걸 막고 싶을 때 끄세요.\n\n"
-                       "이미 추가한 것은 메인 화면의 목록에서 하나씩 바꾸세요."))
+                       "항목마다 따로 정할 수도 있어요. 따로 정한 항목은 여기서 바꿔도 그대로예요."))
         b.add(Row("제목 표시줄도 가리기", self._switch("cover_titlebar")))
         self.r_mute = b.add(Row("가릴 때 소리도 끄기", self._switch("cover_mute"), note=MUTE_NOTE, help=MUTE_HELP))
         b.add(Row("가린 곳에 테두리 표시", self._switch("share_border"), note="내 화면에만 보여요."))
@@ -704,6 +704,7 @@ class SettingsWindow(QWidget, OnScreen):
         b.add(Row("창가리기 알림", BellMark(s), s,
                   note="‘이 창을 가렸어요’, ‘회의가 시작돼서 모두 가렸어요’ 같은 안내를 화면 구석에 잠깐 보여 줘요. "
                        "캡처와 화면 공유에는 안 나와요."))
+        b.add(Row("창을 닫으면 종료하기", self._switch("close_quits"), note="꺼 두면 창을 닫아도 트레이에서 계속 실행돼요."))
         b.add(Row("창가리기 창도 가리기 대상에 포함", self._switch("pick_own_windows"),
                   note="가릴 창을 고를 때 창가리기 창도 목록에 나와요."))
 
@@ -1051,6 +1052,7 @@ class SettingsWindow(QWidget, OnScreen):
         else:
             b.add(Row("관리자 권한으로 다시 시작", button("다시 시작", on_click=self.main.relaunch_admin),
                       note="관리자 권한으로 실행한 프로그램이 제대로 가려지지 않을 때 필요해요."))
+        b.add(Row("항상 관리자 권한으로 실행", self._switch("as_admin"), note="다음에 켤 때부터 적용돼요. 켤 때마다 Windows가 허용할지 물어봐요."))
         self.r_gpu = b.add(GpuRow(core, self._switch("use_gpu")))
         b = p.box()
         b.add(Row("설정 파일", button("내보내기…", on_click=self._export), button("가져오기…", on_click=self._import),
@@ -1085,6 +1087,10 @@ class SettingsWindow(QWidget, OnScreen):
         b.add(Row("진단 정보", button("복사", on_click=self._copy_report),
                   note="문제를 알릴 때 함께 보내 주세요. 창 제목과 프로그램 이름은 들어가지 않아요."))
         b.add(Row("오픈 소스 라이선스", button("보기", on_click=self._licenses)))
+        if uninstall.possible():
+            b = p.box()
+            b.add(Row("창가리기 제거", button("제거", on_click=lambda: self.core.ask_uninstall(self)),
+                      note="프로그램 파일과 자동 실행, 시작 메뉴 등록을 지워요."))
 
     def _draw_logo(self):
         self.logo.setPixmap(icon_pixmap(self._icon, px(48), self.devicePixelRatioF()))

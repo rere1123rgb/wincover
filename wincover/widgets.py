@@ -1447,11 +1447,9 @@ class StyleDialog(QDialog):
         el.addWidget(self.editor)
         body.add(self.ed_box)
         if tid is not None:
-            for key, title, note, put in self._options(t):
-                sw = Switch(small=True)
-                sw.toggled.connect(lambda on, f=put: f(self.tid, on))
-                self.rows[key] = body.add(Row(title, sw, note=note))
             self.choices = {}                               # {키: (고르는 칸, 따르는 설정)}
+            if not (t.get("special") or t.get("full_monitor")):
+                self._own_choice(body, "locked", "click_through", "가려도 클릭 가능", CLICK_NOTE, core.set_lock)
             if t.get("kind") == "window":
                 self._own_choice(body, "in_use", "reveal_when_active", "사용 중에는 보기", IN_USE_NOTE, core.set_in_use)
             if not t.get("special"):
@@ -1504,12 +1502,6 @@ class StyleDialog(QDialog):
         QTimer.singleShot(0, self._fit_size)
 
     # ---- 대상 하나
-    def _options(self, t):
-        """(키, 이름, 설명, 바꾸는 함수)"""
-        if t.get("special") or t.get("full_monitor"):
-            return ()
-        return (("locked", "가려도 클릭 가능", CLICK_NOTE, self.core.set_lock),)
-
     def _own_choice(self, body, key, setting, title, note, put):
         """설정을 따르거나 이 항목만 켜고 끄는 줄."""
         cb = QComboBox()

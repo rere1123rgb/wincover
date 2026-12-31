@@ -93,6 +93,23 @@ def set_autostart(on):
         return False
 
 
+def forget():
+    """자동 실행과 시작 메뉴에서 이 프로그램을 뺀다(제거할 때). 다른 폴더에 있는 창가리기의 것은 그대로 둔다."""
+    if _run_value() == _run_command():
+        set_autostart(False)
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED, 0, winreg.KEY_SET_VALUE) as k:
+                winreg.DeleteValue(k, APP_ID)
+        except OSError:
+            pass
+    for p in _mine():
+        try:
+            if _same([read_shortcut(p)[0]], [target()[0]]):
+                os.remove(p)
+        except OSError as e:
+            log(f"shortcut remove error: {type(e).__name__} {e.winerror}")
+
+
 # ---------------------------------------------------------------- 시작 메뉴
 def _mine():
     """시작 메뉴에 만들어 둔 바로 가기들. 이름은 바뀌므로 안에 적힌 ID 로 찾는다(사용자가 직접 만든 것은 건드리지 않는다)."""

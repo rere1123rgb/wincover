@@ -1434,7 +1434,7 @@ def _monitor_info(mon, work):
 # ---------------------------------------------------------------- 가림막
 class Overlay:
     """kind="window": 고른 창을 따라다니는 가림막(id = 대상 hwnd).
-    kind="panel": 화면에 둔 가림판/영역(id = 음수 번호). locked 면 클릭이 통과하고 움직이지 않는다."""
+    kind="panel": 화면에 둔 가림판/영역(id = 음수 번호). locked 면 클릭이 통과한다(None = 설정을 따름)."""
     uids = itertools.count(1)
 
     def __init__(self, oid, label, kind="window", rect=None, locked=False):
@@ -1765,10 +1765,10 @@ class Engine:
         swap(대상들, regions=False) = 목록(regions 면 그 가운데 영역)을 통째로 바꾼다
         note(기록, "before"|"after") = 되돌리기 기록에 지금의 목록을 적는다  undo(기록) = 그 사이에 바뀐 것만 되돌린다
         restyle() redraw() hotkey() highlight(hwnd|None)
-        add_panel(rect, locked=설정값, label=None, style=None, enabled=True)
+        add_panel(rect, locked=None, label=None, style=None, enabled=True)
         add_monitor(번호)
         lab_panel(기능, 제목, 실험실 창의 자리) = 실험실 기능을 보여 줄 시험용 영역(저장 안 함). 기능이 None 이면 없앤다
-        select_region() lock(id,bool) style(id, dict|None) in_use(id, bool|None) spot(id, bool|None) own_title(id, dict|None)
+        select_region() lock(id, bool|None) style(id, dict|None) in_use(id, bool|None) spot(id, bool|None) own_title(id, dict|None)
         hide(id, bool) = 창 하나를 바로 숨긴다  boss(id, bool) = 보스 키로 함께 숨길 것인가  vanish() = 보스 키로 창을 숨기거나 되돌린다
         adjust(id,bool) = 영역의 위치·크기 조절  rect(id, 사각형)  add_sized(가로, 세로, 모니터 번호=None)
         ready() = 저장해 둔 가림막을 다 되살렸다(그 뒤부터 방송·회의를 살핀다)
@@ -1801,7 +1801,7 @@ class Engine:
     def _row(self, o):
         t = o.id
         return dict(id=t, uid=o.uid, kind=o.kind, label=o.label, enabled=o.enabled, by_share=t in self._share_on or t in self._away_on, was=t in self._was(),
-                    capture_ok=o.capture_ok, locked=self._click_through(o), rect=o.place if o.region else o.rect,
+                    capture_ok=o.capture_ok, locked=self._own_click(o), rect=o.place if o.region else o.rect,
                     style=o.style, spot=o.spot, boss=o.boss, hid=o.hid, adjust=o.adjust,
                     special=o.special, lab=o.lab, tint=o.tint,
                     full_monitor=o.full_monitor, monitor_id=o.monitor_id, monitor_dev=o.monitor_dev, away=o.away,
@@ -1825,15 +1825,17 @@ class Engine:
         for o in own:
             # 회의 때문에 켠 것은 꺼 둔 것으로 적는다(다시 켰을 때 아직 회의 중이면 다시 켜진다)
             r = dict(at=uids.index(o.uid), enabled=o.enabled and o.id not in self._share_on | self._away_on, was=o.id in was, style=o.style, spot=o.spot)
+            if self._own_click(o) is not None and not o.full_monitor:
+                r["locked"] = self._own_click(o)
             if o.kind == "window":      # 제목은 개인 정보일 수 있으니 사용자가 붙인 이름만 적는다
-                out["windows"].append(dict(r, id=o.target or 0, who=o.who, locked=self._click_through(o), in_use=o.in_use, boss=None if o.boss else False, hid=o.hid or None,
+                out["windows"].append(dict(r, id=o.target or 0, who=o.who, in_use=o.in_use, boss=None if o.boss else False, hid=o.hid or None,
                                            own_title=o.own_title, named=o.named, label=o.label if o.named else None, auto=o.auto,
                                            closed=o.closed, trace=o.trace and o.trace.state(), stand=o.stand))
             elif o.full_monitor:
                 out["monitors"].append(dict(r, rect=list(o.rect), named=o.named, label=o.label,
                                             monitor_id=o.monitor_id, monitor_dev=o.monitor_dev))
             else:
-                out["panels"].append(dict(r, rect=list(o.place), label=o.label, locked=o.locked))
+                out["panels"].append(dict(r, rect=list(o.place), label=o.label))
         out["windows"] += [dict(id=h, who=window_who(h), out=True) for h in list(self._dismissed) if user32.IsWindow(h)]
         return out
 
@@ -2293,8 +2295,7 @@ class Engine:
         known = bool((t.get("trace") or {}).get("marks"))
         if not known or not t.get("auto"):
             return known
-        same = self._click_default()
-        return bool(t["style"] or t["named"] or t["in_use"] is not None or t.get("spot") is not None or not t.get("boss", True) or t["own_title"] or t.get("locked", same) != same
+        return bool(t["style"] or t["named"] or t["in_use"] is not None or t.get("spot") is not None or not t.get("boss", True) or t["own_title"] or t.get("locked") is not None
                     or not (t["enabled"] and not t.get("by_share") or t.get("was")))
 
     def _keep(self, how, since=None):
@@ -2303,7 +2304,6 @@ class Engine:
         o.uid = how.get("uid") or o.uid
         o.id, o.target, o.closed, o.since, o.who = o.uid << 40, None, True, since, how.get("who")
         o.trace, o.stand = recall.Trace(self.cfg["salt"], how["trace"]), how.get("stand")
-        o.click = self._click_default()
         self._set_up(o, how)
         o.hid = False               # 다시 열었는데 안 보이면 고장 난 줄 안다
         rest = [c for c in self.closed.values() if c.id != o.id]
@@ -4336,7 +4336,7 @@ class Engine:
         min_px = round(24 * _dpi_scale())
         created = False
         if ok and rect and rect[2] >= min_px and rect[3] >= min_px:
-            oid = self._add_panel(rect, self._click_default())
+            oid = self._add_panel(rect, None)
             created = oid is not None
             if created:
                 self._set_adjust(self.overlays[oid], True)      # 너무 크게 골랐어도 바로 줄일 수 있게
@@ -4377,7 +4377,7 @@ class Engine:
 
     # ------------------------------------------------- 가림판
     def _add_panel(self, rect, locked=True, label=None, style=None, oid=None):
-        """oid = 쓰던 번호(되살릴 때. 그사이 다른 영역이 쓰고 있으면 빈 번호로)."""
+        """locked = 클릭을 통과시키는가(None = 설정을 따름). oid = 쓰던 번호(되살릴 때. 그사이 다른 영역이 쓰고 있으면 빈 번호로)."""
         if rect is None:
             mx, my, mw, mh = monitor_rect_at_cursor()
             sc = monitor_dpi_scale(mx + mw // 2, my + mh // 2)
@@ -4407,7 +4407,7 @@ class Engine:
     def _add_sized(self, w, h, no=None):
         """크기를 숫자로 정한 영역. 그 모니터 가운데에 두고, 바로 옮길 수 있게 조절을 켠다."""
         mx, my, mw, mh = next((r for n, r, _p in list_monitors() if n == no), None) or monitor_rect_at_cursor()
-        oid = self._add_panel((mx + max(0, (mw - w) // 2), my + max(0, (mh - h) // 2), w, h), self._click_default())
+        oid = self._add_panel((mx + max(0, (mw - w) // 2), my + max(0, (mh - h) // 2), w, h), None)
         if oid is not None:
             self._set_adjust(self.overlays[oid], True)
         return oid is not None
@@ -4655,14 +4655,14 @@ class Engine:
         self._kick()
 
     def _set_panel_locked(self, o, locked):
-        o.locked = bool(locked)
+        o.locked = locked
         self._style(o)
         self._notify()
 
     def _panel_menu(self, o):
         m = user32.CreatePopupMenu()
         user32.AppendMenuW(m, MF_STRING | (MF_CHECKED if o.adjust else 0), 3, "위치·크기 조절")
-        user32.AppendMenuW(m, MF_STRING | (MF_CHECKED if o.locked else 0), 1, "가려도 클릭 가능")
+        user32.AppendMenuW(m, MF_STRING | (MF_CHECKED if self._click_through(o) else 0), 1, "가려도 클릭 가능")
         user32.AppendMenuW(m, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(m, MF_STRING, 2, "삭제")
         pt = wt.POINT()
@@ -4676,7 +4676,7 @@ class Engine:
         if cmd == 3:
             self._set_adjust(o, not o.adjust)
         elif cmd == 1:
-            self._set_panel_locked(o, not o.locked)
+            self._set_panel_locked(o, not self._click_through(o))
         elif cmd == 2:
             # 화면(GUI)이 "정말 없앨까요?"를 묻고, 되돌리기 기록을 남긴 뒤 remove 를 보낸다
             if self.on_event:
@@ -5102,14 +5102,14 @@ class Engine:
                     if o and o.kind == "panel" and not o.full_monitor:
                         self._move_to(o, cmd[2])
                         changed = True
-                elif op == "lock":          # 클릭 통과 켜기/끄기 (가림막마다)
+                elif op == "lock":          # 클릭 통과(None = 설정을 따름)
                     o = self._find(cmd[1])
                     if o and o.kind == "panel":
-                        o.locked = bool(cmd[2])
+                        o.locked = cmd[2]
                         self._style(o)
                         changed = True
                     elif o:
-                        o.click = bool(cmd[2])
+                        o.click = cmd[2]
                         self._style(o)
                         changed = True
                 elif op == "in_use":        # 쓰는 동안에는 보이기(None = 설정을 따름)
@@ -5153,12 +5153,18 @@ class Engine:
         return next((o.id for o in (*self.closed.values(), *self.overlays.values()) if i in (o.old, o.uid << 40)), i)
 
     def _click_default(self):
-        """새로 만드는 가림막이 클릭을 통과시키는가(설정의 '가려도 클릭 가능'). 만든 뒤에는 저마다 바꾼다."""
+        """설정의 '가려도 클릭 가능'."""
         return bool(self.cfg.get("click_through", True))
 
     def _click_through(self, o):
         """이 가림막이 클릭을 아래로 통과시키는가."""
-        return bool(o.locked if o.kind == "panel" else o.click)
+        own = self._own_click(o)
+        return self._click_default() if own is None else own
+
+    @staticmethod
+    def _own_click(o):
+        """이 가림막에 따로 정한 것. None = 설정을 따른다."""
+        return o.locked if o.kind == "panel" else o.click
 
     def _style(self, o, hwnd=None):
         """hwnd: 바꿀 창(기본 o.hwnd). GPU 가림막 창은 만들 때만 정해지는 WS_EX_NOREDIRECTIONBITMAP 을
@@ -5245,7 +5251,7 @@ class Engine:
     def _restore(self, how, at=None):
         """저장해 둔 대상 하나를 그 모습대로 되살리고 그 번호를 돌려준다(다시 켰을 때, 되돌리기, 프리셋). how = snapshot_ex 나 covers_state 의
         한 줄. 이미 가리는 창·모니터면 그것을 바꾼다. at = 새로 만들지 않고 바꿀 영역의 번호."""
-        how = dict({"enabled": True, "style": None, "label": None, "named": False, "in_use": None, "spot": None, "boss": True, "hid": False, "own_title": None}, **how)
+        how = dict({"enabled": True, "style": None, "label": None, "named": False, "locked": None, "in_use": None, "spot": None, "boss": True, "hid": False, "own_title": None}, **how)
         if how["kind"] == "window":
             h = int(how["id"])
             if not window_open(how):
@@ -5264,7 +5270,7 @@ class Engine:
             label = ""                  # 예전 이름: '영역 N'으로 바꿔 부른다
         how["label"] = label
         o = self.overlays.get(at) or self.overlays.get(self._add_panel(
-            how.get("rect"), self._click_default() if locked is None else bool(locked), label or None, oid=how.get("id")))
+            how.get("rect"), locked, label or None, oid=how.get("id")))
         if o is None:
             return None
         self._set_up(o, how, at is None)
@@ -5307,12 +5313,12 @@ class Engine:
                 o.own_title = how["own_title"]
             if "auto" in how:
                 o.auto = how["auto"]
-            if how.get("locked") is not None:
-                o.click = bool(how["locked"])
+            if "locked" in how:
+                o.click = how["locked"]
                 self._style(o)
         elif not o.full_monitor:
-            if how.get("locked") is not None and o.locked != bool(how["locked"]):
-                o.locked = bool(how["locked"])
+            if "locked" in how and o.locked != how["locked"]:
+                o.locked = how["locked"]
                 self._style(o)
             if how.get("rect") and tuple(how["rect"]) != tuple(o.rect):
                 self._move_to(o, how["rect"])
@@ -5343,7 +5349,6 @@ class Engine:
             log(f"CreateWindowEx failed {ctypes.get_last_error()}")
             return False
         self._by_hwnd[int(o.hwnd)] = o
-        o.click = self._click_default()         # (대화상자는 띄운 창을 따른다: _follow_parent)
         self._style(o)
         o.who = window_who(target)
         if parent is None:

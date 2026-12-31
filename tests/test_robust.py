@@ -162,15 +162,15 @@ class CoreTest(unittest.TestCase):
         with mock.patch.object(gui, "QMessageBox") as box, \
                 mock.patch.object(gui, "confirm_capture_only", return_value=False) as ask:
             box.return_value.clickedButton.return_value = box.return_value.addButton.return_value
-            self.assertFalse(c.apply_preset_confirm("공유만"))      # 경고에서 취소하면 그대로
+            self.assertFalse(c.choose_preset("공유만"))      # 경고에서 취소하면 그대로
             self.assertEqual(c.scope(), "mine")
             ask.return_value = True
-            self.assertTrue(c.apply_preset_confirm("공유만"))
+            self.assertTrue(c.choose_preset("공유만"))
             self.assertEqual((c.scope(), ask.call_count), ("share", 2))
             self.assertTrue(c.undo())
             self.assertEqual(c.scope(), "mine")
             c.set_scope("share")
-            self.assertTrue(c.apply_preset_confirm("나만"))
+            self.assertTrue(c.choose_preset("나만"))
             self.assertEqual((c.scope(), ask.call_count), ("mine", 2))
 
     def test_old_preset_does_not_end_share_only(self):

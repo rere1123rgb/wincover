@@ -7,7 +7,7 @@ import os
 
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from . import disguise
 from .theme import px
@@ -16,6 +16,8 @@ SIZES = {"circle": (30, 30), "dot": (16, 16), "ring": (30, 30), "bar": (12, 56),
 EDGE = 10                       # 화면 가장자리에서 띄우는 거리
 CLEAR = 0.9                     # 마우스를 올렸을 때의 진하기
 _user32 = ctypes.WinDLL("user32")
+_user32.GetForegroundWindow.restype = wt.HWND
+_user32.SetForegroundWindow.argtypes = [wt.HWND]
 _user32.SetWindowDisplayAffinity.argtypes = [wt.HWND, wt.DWORD]
 _user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND] + [ctypes.c_int] * 4 + [wt.UINT]
 
@@ -23,14 +25,14 @@ _user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND] + [ctypes.c_int] * 4 + [wt.UI
 class FloatButton(QWidget):
     own_affinity = True         # 캡처에서 뺄지 스스로 정한다(gui.HideOwnFilter 가 건드리지 않게)
 
-    def __init__(self, on_press, on_moved):
+    def __init__(self, on_press, on_moved, on_menu):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
                          | Qt.NoDropShadowWindowHint)
         for a in (Qt.WA_TranslucentBackground, Qt.WA_ShowWithoutActivating):
             self.setAttribute(a)
         self.setAttribute(Qt.WA_QuitOnClose, False)
         self.setAccessibleName("보스 키")
-        self._press, self._moved = on_press, on_moved
+        self._press, self._moved, self._menu = on_press, on_moved, on_menu
         self._from = None           # 누른 자리(화면, 버튼 안)
         self._drag = self.hollow = False
         self.look, self.icon, self.faint = "circle", QIcon(), 1.0
@@ -87,6 +89,8 @@ class FloatButton(QWidget):
             self.move(at - self._from[1])
 
     def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.RightButton and self._from is None and self.rect().contains(ev.position().toPoint()):
+            self._menu(ev.globalPosition().toPoint())
         if ev.button() != Qt.LeftButton or self._from is None:
             return
         self._from = None
@@ -99,8 +103,9 @@ class FloatButton(QWidget):
 class Floating(QObject):
     """설정과 지금 상태에 맞춰 버튼을 띄우고, 치우고, 제자리에 둔다."""
 
-    def __init__(self, core):
+    def __init__(self, core, open_settings=lambda: None):
         super().__init__()
+        self.open_settings = open_settings
         self.core, self.button, self._size, self._seen, self._sig, self._at = core, None, (0, 0), None, None, None
         self._t = QTimer(self, interval=1000)
         self._t.timeout.connect(self._on_top)
@@ -123,7 +128,7 @@ class Floating(QObject):
                 b.hide()
             return
         if b is None:
-            b = self.button = FloatButton(self._press, self._moved)
+            b = self.button = FloatButton(self._press, self._moved, self._menu)
         cfg = self.core.cfg
         look = cfg["float_look"]
         sig = look, cfg["float_icon"], cfg["float_file"], cfg["float_clear"], bool(e.vanished) and cfg["float_do"] == "vanish"
@@ -182,6 +187,39 @@ class Floating(QObject):
         back = self.core.engine.vanished and self.core.cfg["float_do"] == "vanish"
         if not back or self.core.let_in():     # 숨긴 것을 다시 보이는 버튼은 누구나 누를 수 있다
             self.core.engine.post("press")
+
+    def _name(self):
+        """누르면 하는 일."""
+        return "화면 가리기" if self.core.cfg["float_do"] == "panic" else "숨긴 창 다시 보기" if self.core.engine.vanished else "창 숨기기"
+
+    def _menu(self, at):
+        """오른쪽 클릭 메뉴."""
+        m = QMenu(self.button)
+        m.own_affinity = True
+        todo = {m.addAction(self._name()): self._press}
+        m.addSeparator()
+        if self.core.cfg["float_at"]:
+            todo[m.addAction("처음 위치로")] = lambda: self.core.set_value("float_at", [])
+        todo[m.addAction("버튼 없애기")] = lambda: self.core.set_option("float_button", False)
+        todo[m.addAction("설정")] = self.open_settings
+        _user32.SetWindowDisplayAffinity(int(m.winId()), 0 if self._seen else 0x11)
+        before = _user32.GetForegroundWindow()
+        _user32.SetForegroundWindow(int(self.button.winId()))       # 앞에 있는 프로그램이 아니면 바깥을 클릭해도 메뉴가 안 닫힌다
+        self._t.stop()                  # 버튼이 메뉴 위로 올라오지 않게
+        try:
+            picked = self._ask(m, at)
+        finally:
+            if before and _user32.GetForegroundWindow() == int(self.button.winId()):
+                _user32.SetForegroundWindow(before)
+            if self.button.isVisible():
+                self._t.start()
+        m.deleteLater()
+        if picked in todo:
+            todo[picked]()
+
+    @staticmethod
+    def _ask(m, at):
+        return m.exec(at)
 
     def close(self):
         self._t.stop()
