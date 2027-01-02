@@ -1139,7 +1139,7 @@ def explorer(v):
             if W >= 340:
                 p.glyph(0xE710, x + tw + 22, 24, 11, EX_INK)
         y = 40
-    if H - y >= 110:                                         # 이동 단추, 경로, 검색
+    if H - y >= 110:                                         # 이동 버튼, 경로, 검색
         p.fill(0, y, W, 48, "#f7f9fc")
         cy = y + 24
         x = 24

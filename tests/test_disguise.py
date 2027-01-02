@@ -500,7 +500,7 @@ class SettingsTest(Case):
 
 
 class PreviewButtonTest(Case):
-    """[공유 화면 미리보기] 단추."""
+    """[공유 화면 미리보기] 버튼."""
 
     def test_text_goes_when_narrow(self):
         m, b = self.main, self.main.btn_preview

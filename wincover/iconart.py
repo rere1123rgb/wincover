@@ -69,7 +69,7 @@ def draw(size, on=True, kind="app"):
     m = 0 if small else n * .035
     ink = INKS.get(kind, WHITE) if on else WHITE
     im = _tile(n, COLORS[kind] if on else OFF, m)
-    if not small:                           # 제목 줄: 단추 점 셋과 가는 줄
+    if not small:                           # 제목 줄: 버튼 점 셋과 가는 줄
         bar = Image.new("RGBA", (n, n), (0, 0, 0, 0))
         d = ImageDraw.Draw(bar)
         d.rectangle([m, n * .235, n - m - 1, n * .257], fill=ink[:3] + (70,))

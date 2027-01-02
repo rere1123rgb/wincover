@@ -32,7 +32,7 @@ KEYS = ("cover_mode", "strength", "opacity", "gray", "dim", "share_auto", "notif
 
 
 class ChoiceCard(QAbstractButton):
-    """큰 선택 단추: 아이콘 + 이름 + 한 줄 설명."""
+    """큰 선택 버튼: 아이콘 + 이름 + 한 줄 설명."""
 
     def __init__(self, icon, title, desc):
         super().__init__()
@@ -279,7 +279,7 @@ class Wizard(QDialog, OnScreen):
         self.idle_min = QSpinBox()
         self.idle_min.setRange(1, 60)
         self.idle_min.setSuffix("분")
-        self.idle_min.setAccessibleName("자리 비움으로 볼 시간")
+        self.idle_min.setAccessibleName("대기 시간")
         self.sw["idle"].toggled.connect(self.idle_min.setEnabled)
         self.boss = HotkeyRow(self.core, "panic_hotkey", "누르면 %s이 떠요. 한 번 더 누르면 닫혀요."
                               % ("모니터마다 정한 화면" if self.cfg["boss_monitors"] else screen_name(self.cfg["boss_style"])),

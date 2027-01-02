@@ -52,7 +52,7 @@ class FloatButton(QWidget):
     def paintEvent(self, ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor(0, 0, 0, 1))         # 고리의 가운데나 아이콘의 빈 곳도 눌리게
+        p.fillRect(self.rect(), QColor(0, 0, 0, 1))         # 링의 가운데나 아이콘의 빈 곳도 눌리게
         if self.look in ("icon", "file") and not self.icon.isNull():
             p.setOpacity(0.5 if self.hollow else 1)
             self.icon.paint(p, self.rect().adjusted(1, 1, -1, -1))

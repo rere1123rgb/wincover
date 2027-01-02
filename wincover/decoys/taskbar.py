@@ -6,7 +6,7 @@ APPS = ["browser", "excel", "word", "powerpoint", "notepad", "vscode"]
 
 
 def _active(kind):
-    """그 화면이 떠 있을 때 눌린 모습이 되는 단추. 자기 아이콘이 없는 것은 인터넷 창 안의 화면이다."""
+    """그 화면이 떠 있을 때 눌린 모습이 되는 버튼. 자기 아이콘이 없는 것은 인터넷 창 안의 화면이다."""
     return "folder" if kind == "explorer" else kind if kind in ICONS else "browser"
 
 

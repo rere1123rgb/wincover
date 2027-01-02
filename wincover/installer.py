@@ -157,7 +157,7 @@ def explain(e, *paths):
     files = [p for p in paths if os.path.isfile(p)] + [os.path.join(d, f) for p in paths for d, _, fs in os.walk(p) for f in fs]
     names = users_of(files) if files else []
     if names:
-        return "다른 프로그램이 창가리기 파일을 쓰고 있어요: %s\n그 프로그램을 끄고 다시 해 보세요." % ", ".join(names[:3])
+        return "다른 프로그램이 창가리기 파일을 쓰고 있어요: %s\n그 프로그램을 종료하고 다시 해 보세요." % ", ".join(names[:3])
     return "다른 프로그램이 창가리기 파일을 쓰고 있어요.\n잠시 뒤에 다시 해 보고, 계속 안 되면 PC를 다시 시작한 뒤 해 보세요."
 
 
@@ -462,7 +462,7 @@ class Install:
                 self.files.clean()
                 return 0
             self.log("the new version did not start")
-            self.fail("새 버전이 켜지지 않았어요.")
+            self.fail("새 버전이 실행되지 않았어요.")
             self.undo() if own else self.as_admin("--install-undo")
         drop(ready_path(self.work))
         self.start("--update-failed")

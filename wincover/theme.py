@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""창가리기 디자인: 색·글자 크기·단추 모양·아이콘을 한곳에서 정한다. 밝게/어둡게는 Windows 설정을 따른다.
+"""창가리기 디자인: 색·글자 크기·버튼 모양·아이콘을 한곳에서 정한다. 밝게/어둡게는 Windows 설정을 따른다.
 
 화면을 만드는 파일은 색을 직접 쓰지 않고 c("accent")처럼 이름으로 쓴다. 크기는 px(n): 보통 글자 크기일 때의
-값이며, Windows 글자 크기나 화면 비율(set_scale)을 키우면 같이 커진다.
+값이며, Windows 글자 크기나 화면 배율(set_scale)을 키우면 같이 커진다.
 """
 import ctypes
 import re
@@ -236,8 +236,8 @@ GLYPHS = {     # Windows 에 들어 있는 아이콘 글꼴의 글자(윈도우 
 
 _t = LIGHT
 _k = 1.0
-_scale = 1.0                # 화면 비율(1.0 = 100%)
-_base, _pt = 1.0, 9.75      # 화면 비율 100% 일 때의 _k 와 글자 크기(pt)
+_scale = 1.0                # 화면 배율(1.0 = 100%)
+_base, _pt = 1.0, 9.75      # 화면 배율 100% 일 때의 _k 와 글자 크기(pt)
 _icon_font = None
 _pix = {}
 _filter = None
@@ -265,7 +265,7 @@ def factor():
 
 
 def scale():
-    """화면 비율(1.0 = 100%)."""
+    """화면 배율(1.0 = 100%)."""
     return _scale
 
 
@@ -390,7 +390,7 @@ def pixmap(name, size, color="text", dpr=1.0):
 
 
 def _padded(pm, gap, dpr):
-    """오른쪽에 빈칸을 붙인다(단추 글자와 아이콘 사이를 벌리려고)."""
+    """오른쪽에 빈칸을 붙인다(버튼 글자와 아이콘 사이를 벌리려고)."""
     if not gap:
         return pm
     out = QPixmap(pm.width() + int(round(gap * dpr)), pm.height())
@@ -411,7 +411,7 @@ def icon(name, color="text", size=16, gap=0):
 
 
 def set_icon(button, name, color="text", size=16, gap=0):
-    """단추에 아이콘을 단다. 밝게/어둡게나 화면 비율이 바뀌면 같이 바뀐다. gap = 글자와의 사이."""
+    """버튼에 아이콘을 단다. 밝게/어둡게나 화면 배율이 바뀌면 같이 바뀐다. gap = 글자와의 사이."""
     button.setProperty("wcIcon", [name, color, size, gap])
     gap = px(gap) if gap else 0
     button.setIcon(icon(name, color, size, gap))

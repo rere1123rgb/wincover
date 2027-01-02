@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""화면 비율(− 100% +): 떠 있는 창을 그대로 둔 채 글자·여백·창 크기를 한꺼번에 바꾼다.
+"""화면 배율(− 100% +): 떠 있는 창을 그대로 둔 채 글자·여백·창 크기를 한꺼번에 바꾼다.
 
 - 만들 때 px() 로 정한 크기는 100% 때의 값을 그 객체에 적어 두고 거기서 다시 셈한다(반올림 오차가 쌓이지 않게).
 - 그릴 때나 sizeHint() 에서 px() 를 부르는 것은 저절로 따라온다. 따로 셈해 둔 크기는 그 위젯의 rescaled() 가 고친다.
-- 창의 rescaled() 는 창 크기를 정한 뒤에 부른다. 좁으면 단추 글자를 접는 창은 fit_width(너비) 로 접는다.
+- 창의 rescaled() 는 창 크기를 정한 뒤에 부른다. 좁으면 버튼 글자를 접는 창은 fit_width(너비) 로 접는다.
 - 작업 영역보다 큰 창은 내용을 Scroller 에 담고 foot(맨 아랫줄 위젯)은 밖에 남긴다. 창에 scrolls(on) 이 있으면 부른다.
 해상도나 배율이 바뀌어 작업 영역이 달라질 때도 같은 방법으로 맞춘다. 엔진이 그리는 가림막과는 상관없다.
 """
@@ -339,7 +339,7 @@ class _Place:
                          self.win.minimumHeight() if self.least[1] else None]
 
     def rescale(self, hold=None):
-        """새 비율의 크기로 바꾼다. hold = (위젯, 그 안의 자리(0~1), 화면의 점): 그 점이 그대로 있게(누르던 단추나
+        """새 비율의 크기로 바꾼다. hold = (위젯, 그 안의 자리(0~1), 화면의 점): 그 점이 그대로 있게(누르던 버튼이나
         마우스 아래). 없으면 창 가운데가 그대로 있게."""
         win, k, old = self.win, theme.factor(), self.win.geometry()
         grow, self.k, self.due = k > self.k, k, False
@@ -377,7 +377,7 @@ class _Place:
             src, at, p = hold
             if not (back and QRect(src.mapToGlobal(QPoint(0, 0)), src.size()).contains(p.toPoint())):
                 d = p - src.mapToGlobal(QPointF(at.x() * src.width(), at.y() * src.height()))
-                if max(abs(d.x()), abs(d.y())) > 2:         # 배치가 끝나야 단추의 새 자리를 알 수 있다
+                if max(abs(d.x()), abs(d.y())) > 2:         # 배치가 끝나야 버튼의 새 자리를 알 수 있다
                     g = win.geometry()
                     self._put(g.x() + d.x(), g.y() + d.y(), g.width(), g.height(), area)
                 self.mid = win.geometry().toRectF().center()
@@ -503,7 +503,7 @@ class Scaler(QObject):
 
     # ---- 적용
     def _apply_soon(self):
-        # 누르는 동안 단추가 움직이면 뗄 때 눌리지 않고, 펼친 목록은 창을 따라오지 않는다
+        # 누르는 동안 버튼이 움직이면 뗄 때 눌리지 않고, 펼친 목록은 창을 따라오지 않는다
         if QApplication.mouseButtons() or QApplication.activePopupWidget():
             self._t.start()
         else:
@@ -656,7 +656,7 @@ class Scaler(QObject):
         self.set(percent, hold)
         toast = getattr(win, "toast", None)
         if toast is not None and win is not self.main:          # 메인 창에는 숫자가 보인다
-            toast.show_text("화면 비율 %d%%" % percent)
+            toast.show_text("화면 배율 %d%%" % percent)
 
 
 # ------------------------------------------------------------------ − 100% +
@@ -669,8 +669,8 @@ class _Number(QLineEdit):
         self.setObjectName("num")
         self.setAlignment(Qt.AlignCenter)
         self.setMaxLength(6)
-        self.setAccessibleName("화면 비율")
-        self.setToolTip("화면 비율 (Ctrl + 마우스 휠)")
+        self.setAccessibleName("화면 배율")
+        self.setToolTip("화면 배율 (Ctrl + 마우스 휠)")
         self.returnPressed.connect(self._enter)
 
     def rescaled(self):
@@ -763,6 +763,6 @@ class ScaleBox(QFrame):
             b.setEnabled(on)
 
     def _hand_over(self, b):
-        """끄거나 감출 단추의 초점을 숫자로 옮긴다(그냥 두면 Qt 가 창의 다음 단추인 [종료]로 넘긴다)."""
+        """끄거나 감출 버튼의 초점을 숫자로 옮긴다(그냥 두면 Qt 가 창의 다음 버튼인 [종료]로 넘긴다)."""
         if b.hasFocus():
             self.num.setFocus()

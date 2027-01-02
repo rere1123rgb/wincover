@@ -384,7 +384,7 @@ class PresetDialog(QDialog):
 
 # ------------------------------------------------------------------ 창가리기 창의 이름과 아이콘
 class OwnPreview(QWidget):
-    """밖에서 보이는 우리 모습: 제목 표시줄, 작업 표시줄 단추, 트레이(켜졌을 때와 꺼졌을 때)."""
+    """밖에서 보이는 우리 모습: 제목 표시줄, 작업 표시줄 버튼, 트레이(켜졌을 때와 꺼졌을 때)."""
     PARTS = ("제목 표시줄", "작업 표시줄", "트레이")
 
     def __init__(self):
@@ -434,7 +434,7 @@ class OwnPreview(QWidget):
         p.setPen(theme.c("text"))
         t = QRectF(r.left() + px(35), r.top(), r.width() - px(35) - px(1 + 25 * len(some)), r.height())
         p.drawText(t, Qt.AlignVCenter | Qt.AlignLeft, QFontMetrics(f).elidedText(name, Qt.ElideRight, int(t.width())))
-        r = rects[1]                                # 작업 표시줄: 가운데가 우리 단추
+        r = rects[1]                                # 작업 표시줄: 가운데가 우리 버튼
         p.setPen(Qt.NoPen)
         for i in (-1, 0, 1):
             c = r.center().x() + i * px(32)
@@ -715,8 +715,8 @@ class SettingsWindow(QWidget, OnScreen):
         self.btn_pass = button("바꾸기…", on_click=lambda: self._set_password(True))
         self.r_pass = b.add(Row("비밀번호 바꾸기", self.btn_pass))
         p.add(label("트레이 메뉴나 플로팅 버튼으로 가림을 풀 때도 물어봐요. 단축키와 마우스 옆 버튼은 묻지 않아요.\n"
-                    "작업 관리자로 끝내는 것은 막지 못해요.\n\n"
-                    "비밀번호를 잊었다면 작업 관리자에서 창가리기를 끝내고 아래 파일을 지우세요. 모든 설정이 처음 상태로 돌아가요.\n"
+                    "작업 관리자로 강제 종료하는 것은 막지 못해요.\n\n"
+                    "비밀번호를 잊었다면 작업 관리자에서 창가리기를 종료하고 아래 파일을 지우세요. 모든 설정이 처음 상태로 돌아가요.\n"
                     "%LOCALAPPDATA%\\WinCover\\settings.json", "note", wrap=True))
 
     def _set_password(self, on):
@@ -760,7 +760,7 @@ class SettingsWindow(QWidget, OnScreen):
         b = p.box("자리 비움")
         self.idle_n = QSpinBox()
         self.idle_n.setRange(1, 60)
-        self.idle_n.setAccessibleName("자리 비움으로 볼 시간")
+        self.idle_n.setAccessibleName("대기 시간")
         self.idle_unit = QComboBox()
         self.idle_unit.addItem("초", 1)
         self.idle_unit.addItem("분", 60)
@@ -770,7 +770,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.sw_idle.toggled.connect(lambda on: core.set_value("idle_cover_sec", self._idle_last if on else 0))
         self._idle_last = 60
         b.add(Row("자리 비움 시 가리기", self.sw_idle, note="마우스와 키보드를 쓰지 않으면 아래 방법으로 가려요. 다시 쓰면 원래대로 돌아와요."))
-        self.r_idle = b.add(Row("자리 비움으로 볼 시간", self.idle_n, self.idle_unit, sub=True))
+        self.r_idle = b.add(Row("대기 시간", self.idle_n, self.idle_unit, sub=True))
         self.r_idle_mode = b.add(self._ways("idle_mode", IDLE_MODES))
         b = p.box("화면 잠금")
         b.add(Row("화면 잠금 후에도 가려 두기", self._switch("lock_cover"),
@@ -869,7 +869,7 @@ class SettingsWindow(QWidget, OnScreen):
         self.press_do, self.r_press = {}, {}
         self._press_row(b, "float_do", "플로팅 버튼")
         self.float_look = QComboBox()
-        for key, text in (("circle", "원"), ("dot", "작은 점"), ("ring", "고리"), ("bar", "막대"), ("icon", "아이콘"), ("file", "이미지 파일")):
+        for key, text in (("circle", "원"), ("dot", "작은 점"), ("ring", "링"), ("bar", "막대"), ("icon", "아이콘"), ("file", "이미지 파일")):
             self.float_look.addItem(text, key)
         self.float_look.setAccessibleName("플로팅 버튼 디자인")
         self.float_look.activated.connect(self._set_float_look)

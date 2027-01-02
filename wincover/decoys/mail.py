@@ -23,7 +23,7 @@ def _md(d):
 
 
 def _button(p, x, cy, label, code=None, primary=False, h=32):
-    """도구 단추 하나. 너비를 돌려준다."""
+    """도구 버튼 하나. 너비를 돌려준다."""
     w = p.width(label, 12.5) + (42 if code else 24)
     if primary:
         p.box(x, cy - h / 2, w, h, BLUE, r=4)

@@ -401,7 +401,7 @@ def _folder_linux(s):
 
 
 def _keys(s, x0, y0, x1, y1, cols, rows, gap, colors, radius):
-    """단추판. colors(칸, 줄) = 그 단추의 색."""
+    """버튼판. colors(칸, 줄) = 그 버튼의 색."""
     a, b, c, d = s.at(x0), s.at(y0), s.at(x1), s.at(y1)
     g = max(1, round(s.n * gap))
     w, h = max(1, (c - a - (cols - 1) * g) // cols), max(1, (d - b - (rows - 1) * g) // rows)

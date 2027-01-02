@@ -270,7 +270,7 @@ GUARD_REST = 3.0  # 작업 표시줄 위라도 이만큼 가만히 있고 미리
 MIRROR_WAIT = 0.25  # Mirror 의 첫 그림을 이만큼 기다린다
 PLAIN = {"cover_mode": "blur", "strength": 0, "gray": False}     # 아무 효과도 없이 그대로
 TASKBARS = ("Shell_TrayWnd", "Shell_SecondaryTrayWnd")
-# 작업 표시줄 미리보기, Alt+Tab, 작업 보기, 화면 나누기에서 창 고르기(Windows 판마다 다르다)
+# 작업 표시줄 미리보기, Alt+Tab, 작업 보기, 화면 나누기에서 창 고르기(Windows 버전마다 다르다)
 SHELL_VIEWS = ("TaskListThumbnailWnd", "XamlExplorerHostIslandWindow", "Xaml_WindowedPopupClass", "MultitaskingViewFrame",
                "TaskSwitcherWnd", "TaskSwitcherOverlayWnd", "Windows.UI.Core.CoreWindow")
 GUARD_TIMER = 3
@@ -1499,7 +1499,7 @@ class Overlay:
         self.in_use = None        # 쓰는 동안에는 보이기(None = 설정의 '사용 중에는 보기'를 따름)
         self.spot = None          # 마우스 주변만 보기(None = 설정을 따름)
         self.boss = True          # 보스 키로 창을 숨길 때 함께 숨길 창인가
-        self.hid = False          # 목록의 눈 단추로 숨겨 둔 창. 켜고 끈 것과 효과는 그대로다. 창이 닫히면 풀린다
+        self.hid = False          # 목록의 눈 버튼으로 숨겨 둔 창. 켜고 끈 것과 효과는 그대로다. 창이 닫히면 풀린다
         self.folded = 0           # 숨길 수 없어서 대신 최소화한 창: 되돌릴 때 쓸 ShowWindow 값
         self.own_title = None     # 이 창만의 '작업 표시줄 제목' {"mode": off/clear/custom, "text": 글, "icon": 아이콘}(없거나 mode 가 빈칸이면 설정을 따름)
         self.icon_bad = False     # 아이콘을 바꾸지 못하는 창인가
@@ -1942,7 +1942,7 @@ class Engine:
         self._stage("toasts", self._restore_leftover_toasts)
         self._stage("veils", self._restore_leftover_veils)
         try:
-            os.remove(os.path.join(DATA_DIR, "capture_hidden.json"))    # 예전 판이 쓰던 파일
+            os.remove(os.path.join(DATA_DIR, "capture_hidden.json"))    # 예전 버전이 쓰던 파일
         except OSError:
             pass
         try:   # 잠금(Win+L)·해제 알림 받기
@@ -2665,7 +2665,7 @@ class Engine:
 
     # ---- 창 숨기기: 목록에 있는 창을 켜고 끈 것과 효과에 상관없이 숨긴다. 켜고 끈 값은 바꾸지 않으므로, 풀면 누르기 전으로 돌아간다
     def _gone(self, o):
-        """효과와 상관없이 숨겨 둔 창인가: 보스 키("boss"), 목록의 눈 단추("hid"). 대화상자는 띄운 창을 따른다."""
+        """효과와 상관없이 숨겨 둔 창인가: 보스 키("boss"), 목록의 눈 버튼("hid"). 대화상자는 띄운 창을 따른다."""
         p = self.overlays.get(o.parent) if o.parent else o
         if o.kind != "window" or p is None:
             return ""
@@ -4227,7 +4227,7 @@ class Engine:
         return WDA_NONE if self.remote_now() else WDA_EXCLUDEFROMCAPTURE
 
     def _sync_own_hook(self):
-        """'창가리기 창 숨기기'를 쓰면, 우리 프로그램이 띄우는 Windows 의 창(파일 고르기, 오른쪽 단추 메뉴)이 뜨는 것을 듣고 캡처에서 뺀다.
+        """'창가리기 창 숨기기'를 쓰면, 우리 프로그램이 띄우는 Windows 의 창(파일 고르기, 오른쪽 버튼 메뉴)이 뜨는 것을 듣고 캡처에서 뺀다.
         Qt 로 만든 창은 GUI 가 스스로 한다."""
         want = bool(self.cfg.get("hide_own_windows", False)) and not self.remote_now()
         if want == bool(self._own_hook):
@@ -4558,7 +4558,7 @@ class Engine:
         return max((r for _n, r, _p in list_monitors()), key=shared, default=tuple(rect))
 
     def _handle_part(self, o, hwnd):
-        """마우스 아래가 무엇인가: 잡을 곳(adjust.part_at) 또는 "done"([완료] 단추)."""
+        """마우스 아래가 무엇인가: 잡을 곳(adjust.part_at) 또는 "done"([완료] 버튼)."""
         pt = wt.POINT()
         user32.GetCursorPos(ctypes.byref(pt))
         if o.bar and hwnd == o.bar[0]:
@@ -4611,7 +4611,7 @@ class Engine:
                 elif msg == WM_LBUTTONUP:
                     self._set_adjust(o, False)
             return 0
-        if msg in (0x204, 0xA4):                # 오른쪽 단추를 누름: 뗄 때 메뉴를 띄운다
+        if msg in (0x204, 0xA4):                # 오른쪽 버튼을 누름: 뗄 때 메뉴를 띄운다
             return 0
         if msg in (WM_RBUTTONUP, 0x7B):
             if not o.special:
@@ -4827,7 +4827,7 @@ class Engine:
                             self._own_shown(None, 0, m, 0, 0, 0, 0)
                         m = user32.FindWindowExW(None, m, "#32768", None)
                     return 0
-                if msg == 0x204:            # 오른쪽 단추를 누름: 뗄 때 메뉴를 띄운다
+                if msg == 0x204:            # 오른쪽 버튼을 누름: 뗄 때 메뉴를 띄운다
                     return 0
                 if msg in (WM_RBUTTONUP, 0x7B):   # 0x7B = WM_CONTEXTMENU
                     if not o.special and not o.full_monitor:
@@ -4973,7 +4973,7 @@ class Engine:
                 elif op == "restore":
                     i = self._restore(cmd[1])
                     changed |= i is not None
-                    if i in self.overlays and cmd[1]["kind"] == "window" and "auto" not in cmd[1]:     # 까닭을 적지 않던 판이 적은 것
+                    if i in self.overlays and cmd[1]["kind"] == "window" and "auto" not in cmd[1]:     # 까닭을 적지 않던 버전이 적은 것
                         self.overlays[i].auto = self._rule_of(i)
                 elif op == "swap":
                     self._swap(*cmd[1:])
@@ -6568,7 +6568,7 @@ class Engine:
     @staticmethod
     def _draw_shot(dst, img, buttons):
         """다른 창의 모습이나 화면 그림: 왼쪽 위에 맞춰 원래 크기로(모자라면 덮을 만큼만 키운다). 오른쪽이 잘리면
-        창 단추(buttons = 폭, 높이)는 오른쪽 위로 옮겨 그린다."""
+        창 버튼(buttons = 폭, 높이)는 오른쪽 위로 옮겨 그린다."""
         w, h, iw, ih = dst.width(), dst.height(), img.width(), img.height()
         k = max(1.0, w / max(1, iw), h / max(1, ih))
         p = QPainter(dst)

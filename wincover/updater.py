@@ -81,7 +81,7 @@ def _parse_package(j):
 
 
 def parse_manifest(text):
-    """판 정보 json 글자 -> Manifest. 형식이 틀리면 None."""
+    """버전 정보 json 글자 -> Manifest. 형식이 틀리면 None."""
     try:
         j = json.loads(text)
     except (ValueError, TypeError):
@@ -228,7 +228,7 @@ class Updater:
                         if res is None:
                             res = self._open(pkg.url, self.io_timeout, got)
                             if res.status not in (200, 206):
-                                raise UpdateError("파일을 받지 못했어요 (%d)" % res.status)
+                                raise UpdateError("파일을 다운로드하지 못했어요 (%d)" % res.status)
                             if got and res.status != 206:       # 이어 보내 주지 않는 서버면 처음부터
                                 out.seek(0)
                                 out.truncate()
@@ -255,9 +255,9 @@ class Updater:
                         raise UpdateError("인터넷 연결이 끊겼어요")
                     time.sleep(0.5)
             if got != pkg.size:
-                raise UpdateError("받은 파일이 잘못됐어요")
+                raise UpdateError("다운로드한 파일이 잘못됐어요")
             if file_sha256(part) != pkg.sha256:
-                raise UpdateError("받은 파일이 손상됐어요")
+                raise UpdateError("다운로드한 파일이 손상됐어요")
             os.replace(part, dest)
             return dest
         finally:
@@ -279,7 +279,7 @@ class Updater:
             raise UpdateError(BLOCKED if getattr(e, "winerror", 0) in VIRUS else installer.explain(e, stage))
         pkg = os.path.join(stage, "WinCover")
         if not (os.path.isfile(os.path.join(pkg, installer.EXE_NAME)) and os.path.isdir(os.path.join(pkg, installer.LIB))):
-            raise UpdateError("받은 파일이 잘못됐어요")
+            raise UpdateError("다운로드한 파일이 잘못됐어요")
         return pkg
 
     def launch_installer(self, zip_path, exe=None, pid=None, timeout=180):

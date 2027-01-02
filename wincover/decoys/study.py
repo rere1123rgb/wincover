@@ -85,7 +85,7 @@ def _card(p, x, y, w, h):
 
 
 def _lessons(v, x, y, w, bottom):
-    """강의 목차와 이전·다음 단추, 남는 곳에는 수료 조건."""
+    """강의 목차와 이전·다음 버튼, 남는 곳에는 수료 조건."""
     p = v.p
     rows = min(len(LESSONS), int((bottom - y - 52 - 54) // 50))
     if rows < 1:

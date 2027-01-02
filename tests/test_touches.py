@@ -37,7 +37,7 @@ class Base(unittest.TestCase):
 
 class ToastTest(Base):
     def test_out_of_the_way(self):
-        """목록 아래쪽에만 떠서 효과, 아래 단추, 위 단추를 가리지 않는다. [되돌리기]만 클릭을 받는다."""
+        """목록 아래쪽에만 떠서 효과, 아래 버튼, 위 버튼을 가리지 않는다. [되돌리기]만 클릭을 받는다."""
         self.win.show()
         for n in (0, 1, 4):
             self.rows(n)

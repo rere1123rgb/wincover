@@ -44,7 +44,7 @@ RECOLORS = (("invert", "색 뒤집기", ""),
             ("paper", "흰 종이 문서처럼", ""),
             ("tint", "주변 색에 맞추기", "창 둘레와 비슷한 색으로 맞춰서 눈에 덜 띄게 해요."))
 SAMPLE_KO = ("창가리기 시험 글입니다. 가까이서는 이 글씨의 윤곽이 읽히고, 두세 걸음 떨어지면 "
-             "읽히지 않고 회색 판으로 보이는 정도를 찾아 보세요.")
+             "읽히지 않고 회색으로만 보이는 정도를 찾아보세요.")
 SAMPLE_EN = ("The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor "
              "jugs. 0123456789 Meeting notes, budget, schedule.")
 
@@ -68,7 +68,7 @@ def pil_to_pixmap(im, dpr):
 def render_sample(width_px, dpr):
     """한글·영어 시험 문단을 사용자의 보통 글꼴 크기로 그린 PIL 이미지(물리 픽셀, 흰 바탕). 높이는 글에 맞춘다."""
     font = QFont(QApplication.font())
-    ps = font.pointSizeF() / theme.scale()      # 다른 프로그램의 글자는 화면 비율을 따르지 않는다
+    ps = font.pointSizeF() / theme.scale()      # 다른 프로그램의 글자는 화면 배율을 따르지 않는다
     if ps <= 0:
         ps = 9.0
     # 글꼴 크기(pt)는 물리 픽셀 기준으로 그려야 화면에서 읽는 크기와 같다

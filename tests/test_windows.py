@@ -311,7 +311,7 @@ class WindowsTest(unittest.TestCase):
         self.eng.rows[7] = window(7, "메모", own_title=None)
         self.cfg["title_mask"] = "clear"
         d = StyleDialog(self.core, 7, self.win)
-        self.assertEqual((d.title_cb.currentData(), d.title_cb.currentText(), d.title_ed.isEnabled()), ("", "설정대로 (지우기)", False))
+        self.assertEqual((d.title_cb.currentData(), d.title_cb.currentText(), d.title_ed.isEnabled()), ("", "공통 설정 (지우기)", False))
         d.title_cb.setCurrentIndex(d.title_cb.findData("custom"))
         d.title_cb.activated.emit(d.title_cb.currentIndex())
         self.assertTrue(d.title_ed.isEnabled())
@@ -328,7 +328,7 @@ class WindowsTest(unittest.TestCase):
         self.cfg["icon_mask"] = "folder"
         d = StyleDialog(self.core, 7, self.win)
         ch, pick = d.icon_ch, lambda key: (d.icon_ch.box.setCurrentIndex(d.icon_ch.box.findData(key)), d.icon_ch.box.activated.emit(d.icon_ch.box.findData(key)))
-        self.assertEqual((ch.box.currentData(), ch.box.currentText(), ch.pic.isHidden()), ("follow", "설정대로 (바꾸기)", True))
+        self.assertEqual((ch.box.currentData(), ch.box.currentText(), ch.pic.isHidden()), ("follow", "공통 설정 (바꾸기)", True))
         for key, want in (("", ""), ("none", "none"), ("pick", "memo")):
             pick(key)
             self.assertEqual(self.eng.rows[7]["own_title"], {"mode": "", "text": "", "icon": want})
@@ -362,7 +362,7 @@ class WindowsTest(unittest.TestCase):
         self.assertEqual(config.fit("mode_strength", {"blur": 20.0, "near": 300, "solid": 5, "x": 1, "mosaic": "a"}), {"blur": 20, "near": 100})
 
     def test_eye_and_counts(self):
-        """목록의 눈 단추로 창 하나를 바로 숨긴다. 맨 위에는 가리는 것과 숨기는 것을 따로 센다."""
+        """목록의 눈 버튼으로 창 하나를 바로 숨긴다. 맨 위에는 가리는 것과 숨기는 것을 따로 센다."""
         self.eng.rows = {7: window(7, "메모"), 8: window(8, "그림", enabled=False), -1: panel(-1, "영역 1", (0, 0, 300, 200))}
         self.core.changed.emit()
         title = lambda: self.win.hero.title.text()          # noqa: E731
@@ -385,7 +385,7 @@ class WindowsTest(unittest.TestCase):
         self.eng.vanished = False
         self.core.set_value("cover_mode", "hide")
         self.assertEqual(self.core.counts(), (1, 1))        # 영역은 숨길 수 없다
-        # 효과가 '창 숨기기'면 눈 단추와 스위치는 같은 것이다. 개별 설정으로 벗어난 창은 가리는 중이다
+        # 효과가 '창 숨기기'면 눈 버튼과 스위치는 같은 것이다. 개별 설정으로 벗어난 창은 가리는 중이다
         self.assertEqual((row(7).btn_eye.toolTip(), row(8).btn_eye.toolTip()), ("창 다시 보기", "창 숨기기"))
         for want in (False, True):
             row(7).btn_eye.click()
@@ -398,7 +398,7 @@ class WindowsTest(unittest.TestCase):
         row(7).cb.click()
         self.eng.rows[7]["hid"] = True
         self.core.changed.emit()
-        row(7).cb.click()                                   # 끄면 눈 단추로 숨긴 것도 함께 풀린다
+        row(7).cb.click()                                   # 끄면 눈 버튼으로 숨긴 것도 함께 풀린다
         self.assertIn(("hide", 7, False), self.eng.posts[-2:])
         self.eng.rows[7]["hid"] = False
         row(7).cb.click()
@@ -466,7 +466,7 @@ class WindowsTest(unittest.TestCase):
         both.reject()
 
     def test_hidden_windows(self):
-        """창 숨기기: 창에만 쓴다. 클릭은 늘 뒤로 가니 그 단추가 없고, 영역은 흐림으로 가린다고 알린다."""
+        """창 숨기기: 창에만 쓴다. 클릭은 늘 뒤로 가니 그 버튼이 없고, 영역은 흐림으로 가린다고 알린다."""
         from wincover import engine as eng
         self.eng.rows = {7: window(7, "메모"), -1: panel(-1, "영역 1", (0, 0, 300, 200))}
         self.core.set_value("cover_mode", "hide")
@@ -584,7 +584,7 @@ class WindowsTest(unittest.TestCase):
         self.assertEqual(d.chosen, {"decoy_image": "word", "decoy_exe": "", "decoy_title": "", "decoy_name": "주간 보고"})
 
     def _pick_decoys(self, bar, value, last):
-        """효과 줄에서 위장 화면을 열고 누를 때마다 그때의 설정(value())을 적는다. last = 마지막에 누르는 단추의 이름."""
+        """효과 줄에서 위장 화면을 열고 누를 때마다 그때의 설정(value())을 적는다. last = 마지막에 누르는 버튼의 이름."""
         seen = []
 
         def use(d):

@@ -975,7 +975,7 @@ def _tool(p, kind, cx, cy, c=TEXT):
         line((5, 11), (9, 11))
 
 
-# 묶음: (이름, 큰 단추, 작은 단추 열 수, 작은 단추)
+# 묶음: (이름, 큰 버튼, 작은 버튼 열 수, 작은 버튼)
 RIBBON = (("그리기", (("line", "선"), ("poly", "폴리선"), ("circle", "원"), ("arc", "호")), 2, ("rect", "hatch")),
           ("수정", (), 4, ("move", "turn", "trim", "copy", "mirror", "offset", "rect", "block")),
           ("주석", (("text", "문자"), ("dim", "치수")), 1, ("leader", "table")),

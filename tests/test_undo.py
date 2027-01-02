@@ -311,7 +311,7 @@ class UndoTest(unittest.TestCase):
             d = StyleDialog(self.core, 7)
             self.assertEqual(sorted(d.rows), ["boss", "in_use", "locked", "spot"])
             for cb, setting in d.choices.values():
-                self.assertEqual((cb.currentIndex(), cb.itemText(0)), (0, "설정대로 (켜짐)" if setting == "click_through" else "설정대로 (꺼짐)"))
+                self.assertEqual((cb.currentIndex(), cb.itemText(0)), (0, "공통 설정 (켜짐)" if setting == "click_through" else "공통 설정 (꺼짐)"))
                 cb.setCurrentIndex(1)
                 cb.activated.emit(1)
             self.assertIs(self.eng.rows[7]["spot"], True)

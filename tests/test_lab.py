@@ -17,7 +17,7 @@ from test_undo import FakeEngine, panel                             # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 OLD = {"hybrid": True, "autosize": True, "near_scale": 2.5, "blobs": True, "darkband": True, "recolor": "off",
-       "tint_color": ""}                                            # 옛 판이 저장하던 값
+       "tint_color": ""}                                            # 옛 버전이 저장하던 값
 
 
 class LabEngine(FakeEngine):

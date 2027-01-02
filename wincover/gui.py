@@ -874,12 +874,12 @@ class Core(QObject):
         return bool(self.engine.vanished) and t["kind"] == "window" and not t.get("special") and t.get("boss", True)
 
     def gone(self, t):
-        """지금 숨어 있는 창인가: 눈 단추, 보스 키, 켜 둔 '창 숨기기' 효과."""
+        """지금 숨어 있는 창인가: 눈 버튼, 보스 키, 켜 둔 '창 숨기기' 효과."""
         return t["kind"] == "window" and not t.get("closed") and bool(
             t.get("hid") or self.boss_hid(t) or t["enabled"] and self.hidden(t))
 
     def set_gone(self, tid, on):
-        """목록의 눈 단추. 효과가 '창 숨기기'인 창은 켜고 끄는 것이 곧 숨기고 보이는 것이라 스위치와 함께 바뀐다.
+        """목록의 눈 버튼. 효과가 '창 숨기기'인 창은 켜고 끄는 것이 곧 숨기고 보이는 것이라 스위치와 함께 바뀐다.
         다른 효과인 창은 켜고 끈 것과 효과를 그대로 두고 숨기기만 한다."""
         t = self.target(tid)
         if t is None:
@@ -1381,7 +1381,7 @@ class Core(QObject):
         """대상 목록을 순서와 상관없이 비교하기 위한 값."""
         out = []
         for t in tg:
-            skip = ("capture_only", "many", *(("trace",) if t.get("title") else ()))        # capture_only = 옛 판의 값
+            skip = ("capture_only", "many", *(("trace",) if t.get("title") else ()))        # capture_only = 옛 버전의 값
             d = {k: v for k, v in t.items() if v is not None and v != {} and k not in skip}
             if t.get("kind") == "monitor":      # 해상도나 번호만 바뀐 것은 같은 모니터다
                 d = {k: v for k, v in d.items() if k not in ("rect", "monitor_dev")} | {"monitor_id": monitor_key(t)}
@@ -1533,7 +1533,7 @@ class Core(QObject):
 
     @staticmethod
     def _clean_preset(raw):
-        """저장 파일을 손으로 고쳤거나 옛 판의 값이어도 안전한 값만 남긴다."""
+        """저장 파일을 손으로 고쳤거나 옛 버전의 값이어도 안전한 값만 남긴다."""
         return copy.deepcopy(config.fit_all(raw, config.PRESET_KEYS))
 
     def _match_windows(self, targets):
@@ -1862,7 +1862,7 @@ class Core(QObject):
         if stops and not isinstance(result, Exception):
             threading.Thread(target=installer.call_off, args=(result, sys.executable), daemon=True, name="wincover-call-off").start()
             return
-        # 설치가 안 되거나 새 버전이 안 켜져 되돌아오면 켤 때마다 다시 하지 않게 적어 둔다([업데이트] 단추로는 언제든 된다)
+        # 설치가 안 되거나 새 버전이 안 켜져 되돌아오면 켤 때마다 다시 하지 않게 적어 둔다([업데이트] 버튼으로는 언제든 된다)
         if self.manifest and (self._auto_run or not stops):
             self.cfg["update_skip"] = self.manifest.version
         self._flush()
@@ -1978,7 +1978,7 @@ class _Checks(QCheckBox):
 def ask(parent, title, text, info, yes, check="", icon=QMessageBox.Question, danger=False, careful=False, checked=False):
     """[yes]와 [취소]를 묻는다. (yes 를 눌렀는가, 체크 상자를 켰는가)를 돌려준다.
     check 가 [(글, 켜 둘지)] 이면 체크 상자 여러 개이고, 그 차례대로 켰는가의 목록을 돌려준다.
-    danger = 빨간 단추(지우기·초기화). danger 나 careful 이면 엔터를 쳐도 취소."""
+    danger = 빨간 버튼(지우기·초기화). danger 나 careful 이면 엔터를 쳐도 취소."""
     box = QMessageBox(parent)
     box.setIcon(icon)
     box.setWindowTitle(title)
@@ -2019,7 +2019,7 @@ def _widen(box):
             put(broken(text, fm, most))
         w = max([w] + [fm.horizontalAdvance(t) + px(10) for t in q.text().split("\n")])
     box.setStyleSheet("QLabel#qt_msgbox_label, QLabel#qt_msgbox_informativelabel { min-width: %dpx; }" % min(w, most + px(10)))
-    box.widen = _widen          # 화면 비율이 바뀌면 다시 부른다(scale.Scaler)
+    box.widen = _widen          # 화면 배율이 바뀌면 다시 부른다(scale.Scaler)
 
 
 def tell(parent, text, info="", icon=QMessageBox.Information):
@@ -2134,7 +2134,7 @@ class UpdateDialog(QDialog):
         self.bar.setTextVisible(False)
         self.btn1 = button("", "primary")
         self.btn2 = button("")
-        self.btn_page = button("직접 내려받기", "link", tip="브라우저에서 배포 페이지를 열어요", on_click=lambda: QDesktopServices.openUrl(QUrl(core.updater.page())))
+        self.btn_page = button("직접 다운로드", "link", tip="브라우저에서 배포 페이지를 열어요", on_click=lambda: QDesktopServices.openUrl(QUrl(core.updater.page())))
         self.btn_page.hide()
         row = QHBoxLayout()
         row.addWidget(self.btn_page)
@@ -2235,7 +2235,7 @@ class UpdateDialog(QDialog):
             return
         self.core.manifest = self._res.manifest
         self._mode = "downloading"
-        self.title.setText("새 버전 받는 중…")
+        self.title.setText("새 버전 다운로드 중…")
         self.body.setText(self.RESTARTS)
         self.bar.setVisible(True)
         self.bar.setRange(0, 100)
@@ -2393,7 +2393,7 @@ class HotkeyEdit(QKeySequenceEdit):
 # ------------------------------------------------------------------ 줄 바꿈되는 배치(이름표용)
 class FlowLayout(QLayout):
     def __init__(self, parent=None, hspace=6, vspace=6):
-        """hspace, vspace = 화면 비율 100% 때의 간격."""
+        """hspace, vspace = 화면 배율 100% 때의 간격."""
         super().__init__(parent)
         self._items = []
         self._h, self._v = hspace, vspace
@@ -3079,7 +3079,7 @@ def _pill(text, tip):
 
 
 class LinkTag(QLabel):
-    """누르면 on_click 을 부르는 표시. 옆에 같은 일을 하는 단추가 있어 키보드로는 가지 않는다."""
+    """누르면 on_click 을 부르는 표시. 옆에 같은 일을 하는 버튼이 있어 키보드로는 가지 않는다."""
 
     def __init__(self, on_click):
         super().__init__()
@@ -3246,7 +3246,7 @@ class TargetRow(QFrame):
         if self.is_window and not self.closed and not self.special:
             self.btn_eye = icon_button("eye", "", lambda: core.set_gone(self.tid, not self._gone))
             btns.insertWidget(0, self.btn_eye)
-        self._gone = self._eye = None   # 숨어 있는가, 눈 단추가 보여 주는 것(〃, 보스 키 때문인가)
+        self._gone = self._eye = None   # 숨어 있는가, 눈 버튼이 보여 주는 것(〃, 보스 키 때문인가)
         self.btn_style.setVisible(self.special != "panic")      # 보스 키는 단축키로만 다룬다
         self.btn_remove.setVisible(not self.special)
         self.cb.setVisible(not self.special)
@@ -3429,7 +3429,7 @@ class MainWindow(QWidget, OnScreen):
         self.fit_to(px(560), px(680))
 
     def _toast_area(self):
-        """알림을 띄울 자리: 목록의 아래쪽. 효과와 단추들을 가리지 않는다."""
+        """알림을 띄울 자리: 목록의 아래쪽. 효과와 버튼들을 가리지 않는다."""
         w = self.empty if self.empty.isVisibleTo(self) else self.scroll
         return QRect(w.mapTo(self, QPoint(0, 0)), w.size())
 
@@ -3766,7 +3766,7 @@ class MainWindow(QWidget, OnScreen):
         self.fit_width(self.width())
         self._fit_height()
         if self.toast.isVisible():
-            QTimer.singleShot(0, self.toast.place)      # 단추 줄이 새 자리로 간 뒤에
+            QTimer.singleShot(0, self.toast.place)      # 버튼 줄이 새 자리로 간 뒤에
 
     # ---- 다른 창 열기
     def _open(self, attr, make):

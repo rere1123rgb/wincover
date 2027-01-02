@@ -68,8 +68,8 @@ class PasswordDialog(QDialog):
         lay.addWidget(self.first)
         self.again = None
         if not stored:
-            lay.addWidget(label("한 번 더 입력"))
-            self.again = _field("한 번 더 입력")
+            lay.addWidget(label("비밀번호 확인"))
+            self.again = _field("비밀번호 확인")
             lay.addWidget(self.again)
         self.warn = label(" ", "warn")          # 글이 나와도 창 크기가 그대로이게
         lay.addWidget(self.warn)
@@ -95,7 +95,7 @@ class PasswordDialog(QDialog):
             if self.first.text() == self.again.text():
                 self.accept()
                 return
-            self.warn.setText("두 비밀번호가 달라요")
+            self.warn.setText("비밀번호가 일치하지 않아요")
             self.again.selectAll()
             self.again.setFocus()
         elif fits(self.first.text(), self.stored):

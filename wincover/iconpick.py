@@ -62,8 +62,8 @@ class IconDialog(QDialog):
 
 
 class IconChoice(QWidget):
-    """'작업 표시줄 아이콘'을 고르는 칸: 그대로 / 지우기 / 바꾸기. follow = '설정대로'도 있다.
-    값: None(설정대로), ""(그대로), 아이콘 이름표(none = 지우기)나 파일 이름."""
+    """'작업 표시줄 아이콘'을 고르는 칸: 그대로 / 지우기 / 바꾸기. follow = '공통 설정'도 있다.
+    값: None(공통 설정), ""(그대로), 아이콘 이름표(none = 지우기)나 파일 이름."""
     changed = Signal(object)
 
     def __init__(self, follow=False):
@@ -90,7 +90,7 @@ class IconChoice(QWidget):
         return {"": "그대로", "none": "지우기"}.get(value, "바꾸기")
 
     def show_value(self, value, common=""):
-        """common = '설정대로'일 때의 값."""
+        """common = '공통 설정'일 때의 값."""
         self.value = value
         key = "follow" if value is None else value if value in ("", "none") else "pick"
         if key == "pick":
@@ -98,7 +98,7 @@ class IconChoice(QWidget):
             self.pic.setIcon(disguise.icon_of(value))
         i = self.box.findData("follow")
         if i >= 0:
-            self.box.setItemText(i, "설정대로 (%s)" % self.name_of(common))
+            self.box.setItemText(i, "공통 설정 (%s)" % self.name_of(common))
         i = self.box.findData(key)
         if i != self.box.currentIndex():
             set_quietly(self.box, self.box.setCurrentIndex, i)

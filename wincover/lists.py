@@ -10,7 +10,7 @@ from .theme import px
 
 class _Bar(QTabBar):
     def minimumSizeHint(self):
-        """Qt 는 넘기는 단추 자리를 늘 남겨서, 탭이 하나면 옆이 빈다."""
+        """Qt 는 넘기는 버튼 자리를 늘 남겨서, 탭이 하나면 옆이 빈다."""
         s = super().minimumSizeHint()
         s.setWidth(min(s.width(), self.sizeHint().width()))
         return s

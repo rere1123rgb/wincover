@@ -75,13 +75,13 @@ DEFAULTS = {
     "vanish_hotkey": "Ctrl+Alt+Shift+H",     # 보스 키(창 숨기기)
     "vanish_active": False,     # 〃 지금 쓰는 창도 함께
     "vanish_mute": False,       # 〃 PC 전체의 소리도 끄기
-    "hide_mute": True,          # 숨긴 창(효과, 눈 단추, 보스 키)의 프로그램 소리 끄기
+    "hide_mute": True,          # 숨긴 창(효과, 눈 버튼, 보스 키)의 프로그램 소리 끄기
     "hide_tray": True,          # 〃 트레이 아이콘 숨기기
     "hide_notify": True,        # 〃 알림 숨기기(그동안 Windows 알림은 모두)
     "float_button": False,      # 플로팅 버튼
     "float_do": "vanish",       # 그것이 하는 일(mouse_do 와 같음)
     "float_at": [],             # 그 자리 [모니터 이름, 가로 0~1, 세로 0~1]. 빈칸 = 처음 자리
-    "float_look": "circle",     # 그 모양: circle(원) / dot(작은 점) / ring(고리) / bar(막대) / icon(아이콘) / file(고른 파일)
+    "float_look": "circle",     # 그 모양: circle(원) / dot(작은 점) / ring(링) / bar(막대) / icon(아이콘) / file(고른 파일)
     "float_icon": "memo",       # 아이콘일 때: iconset.KINDS
     "float_file": "",           # 고른 파일의 그림을 복사해 둔 것의 이름(own_icon_file 과 같은 폴더)
     "float_clear": 60,          # 투명도 0~90(마우스를 올리면 또렷해진다)
@@ -149,7 +149,7 @@ DEFAULTS = {
     "auto_apps": [],            # 이 앱의 창은 뜨면 자동으로 가림(실행 파일 이름, 소문자)
     "update_no_popup": False,   # 켤 때 업데이트 알림 띄우지 않기
     "update_auto": False,       # 자동으로 업데이트하기
-    "update_skip": 0,           # [다음에]를 누른 판(그 판은 다시 묻지 않음)
+    "update_skip": 0,           # [다음에]를 누른 버전(그 버전은 다시 묻지 않음)
     "tray_hint_shown": False,
     "ui_scale": 100,            # 창가리기 창들의 글자·크기 비율(%)
 }
@@ -308,7 +308,7 @@ def _window_ok(p):
     p = dict(_row_ok(p), who=who, id=_num(p.get("id")) or 0)
     if "trace" in p:
         p["trace"] = trace
-    if "auto" in p:             # 없으면 이것을 적지 않던 판의 것(engine 의 restore)
+    if "auto" in p:             # 없으면 이것을 적지 않던 버전의 것(engine 의 restore)
         why = p["auto"]
         ok = isinstance(why, list) and len(why) == 2 and why[0] in ("auto_apps", "title_keywords") and isinstance(why[1], str)
         p["auto"] = why if ok else None
@@ -436,7 +436,7 @@ def fit_all(raw, keys=DEFAULTS):
 
 
 def _renew(cfg, raw):
-    """예전 판이 저장한 것(raw)을 지금의 뜻에 맞춘다."""
+    """예전 버전이 저장한 것(raw)을 지금의 뜻에 맞춘다."""
     if "mouse_do" not in raw:           # '방송·회의 중에만'은 자동 가리기를 켰을 때만 듣는 설정이었다
         key = "notify_only_sharing"
         cfg[key] = cfg["share_auto"] and raw.get(key) is not False

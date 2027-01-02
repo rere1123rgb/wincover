@@ -31,7 +31,7 @@ class FileTest(unittest.TestCase):
 
     def test_added_once(self):
         self.assertEqual(self.load(None)["presets"], config.START_PRESETS)
-        self.assertEqual(list(self.load({"strength": 3, "presets": {}})["presets"]), NAMES)         # 예전 판의 설정
+        self.assertEqual(list(self.load({"strength": 3, "presets": {}})["presets"]), NAMES)         # 예전 버전의 설정
         cfg = self.load({"presets": {"내 것": {"strength": 3}, NAMES[1]: {"strength": 9}}})
         self.assertEqual(list(cfg["presets"]), [NAMES[0]] + NAMES[2:] + ["내 것", NAMES[1]])
         self.assertEqual(cfg["presets"][NAMES[1]], {"strength": 9})                                  # 같은 이름이면 쓰던 것이 남는다

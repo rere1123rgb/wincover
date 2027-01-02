@@ -12,7 +12,7 @@ RECOLORS = ("invert", "swap", "paper", "tint")
 
 
 def values(raw):
-    """저장된 실험실 값(cfg["lab"]). 없거나 쓸 수 없는 것(옛 판의 값, 손으로 고친 값)은 처음 값으로."""
+    """저장된 실험실 값(cfg["lab"]). 없거나 쓸 수 없는 것(옛 버전의 값, 손으로 고친 값)은 처음 값으로."""
     out = dict(DEFAULTS)
     for k, v in (raw if isinstance(raw, dict) else {}).items():
         if isinstance(DEFAULTS.get(k), int):

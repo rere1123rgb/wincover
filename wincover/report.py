@@ -85,12 +85,12 @@ def text(cfg, screens, covers, gpu):
             n[1] += bool(c["enabled"])
     lines = ["창가리기 %s%s" % ("%s (%d)" % (_version.NAME, _version.BUILD) if _version.NAME else "개발용", " (관리자 권한)" if win.is_admin() else ""),
              "Windows %s (%d.%d.%d)" % (11 if v.build >= 22000 else v.major, v.major, v.minor, v.build),
-             "그래픽: %s / 하드웨어 가속 %s" % (", ".join(graphics()) or "모름", gpu),
+             "그래픽: %s / 하드웨어 가속 %s" % (", ".join(graphics()) or "알 수 없음", gpu),
              "화면: " + ", ".join("%dx%d %d%%" % (w, h, round(s * 100)) for w, h, s in screens),
              "가릴 대상: " + (", ".join("%s %d개(켜짐 %d)" % (k, a, b) for k, (a, b) in kinds.items()) or "없음"),
              "바꾼 설정: " + (", ".join(settings(cfg)) or "없음")]
-    for name, path in (("기록", config.LOG_PATH), ("업데이트 기록", os.path.join(config.UPDATE_DIR, "update.log")),
-                       ("설치 기록", os.path.join(config.UPDATE_DIR, "install.log"))):
+    for name, path in (("로그", config.LOG_PATH), ("업데이트 로그", os.path.join(config.UPDATE_DIR, "update.log")),
+                       ("설치 로그", os.path.join(config.UPDATE_DIR, "install.log"))):
         t = _tail(path)
         if t:
             lines += ["", "[%s]" % name, t]

@@ -904,7 +904,7 @@ def _question(p, x, w, text):
 
 
 def _reply(p, x, w, rows, mark, done, cursor):
-    """답 하나: 왼쪽 표식, 줄들, 다 썼으면 단추들."""
+    """답 하나: 왼쪽 표식, 줄들, 다 썼으면 버튼들."""
     off = 42 if mark else 0
     total = sum(r[0] for r in rows) + (44 if done else 12)
 

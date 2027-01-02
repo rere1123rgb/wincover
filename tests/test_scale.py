@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""화면 비율(− 100% +): 고르기·저장, 모든 창이 따라오는가, 보던 것이 남는가, 되풀이해도 쌓이는 것이 없는가."""
+"""화면 배율(− 100% +): 고르기·저장, 모든 창이 따라오는가, 보던 것이 남는가, 되풀이해도 쌓이는 것이 없는가."""
 import copy
 import io
 import json
@@ -260,8 +260,8 @@ class ControlTest(Case):
             self.assertEqual(put.call_count, 1)
 
     def test_click_after_typing(self):
-        """치고 나서 엔터 대신 다른 곳을 누른다: 누른 단추가 눌리고, 빈 곳을 눌러도 숫자가 적용된다."""
-        top = self.win.windowHandle()                       # 창에 보내야 초점과 눌린 단추를 Qt 가 진짜처럼 안다
+        """치고 나서 엔터 대신 다른 곳을 누른다: 누른 버튼이 눌리고, 빈 곳을 눌러도 숫자가 적용된다."""
+        top = self.win.windowHandle()                       # 창에 보내야 초점과 눌린 버튼을 Qt 가 진짜처럼 안다
 
         def press(b):
             at = b.mapTo(self.win, b.rect().center())
@@ -282,7 +282,7 @@ class ControlTest(Case):
         self.assertEqual(self.now(), (120, 120, "120%"))
 
     def test_keyboard_stays_in_the_box(self):
-        """스페이스로 [+]나 [−]를 끝까지 눌러도 초점이 [종료]로 넘어가지 않는다(좁아서 단추가 사라질 때도)."""
+        """스페이스로 [+]나 [−]를 끝까지 눌러도 초점이 [종료]로 넘어가지 않는다(좁아서 버튼이 사라질 때도)."""
         with mock.patch.object(self.core, "ask_quit") as leave:
             for area, first in ((QRect(0, 0, 3000, 2000), 200), (QRect(0, 0, 640, 480), 150)):
                 self.area = area
@@ -313,7 +313,7 @@ class ControlTest(Case):
         b = self.box.more
         at = QPointF(b.mapToGlobal(b.rect().center()))
         with mock.patch.object(scale.QCursor, "pos", lambda: at.toPoint()):
-            for _ in range(4):                              # 단추를 거듭 눌러도 마우스 아래에 있다
+            for _ in range(4):                              # 버튼을 거듭 눌러도 마우스 아래에 있다
                 b.click()
                 self.wait()
                 self.assertTrue(QRect(b.mapToGlobal(QPoint(0, 0)), b.size()).contains(at.toPoint()), self.cfg["ui_scale"])
@@ -699,7 +699,7 @@ class StateTest(Case):
             self.area = QRect(0, 0, 3000, 2000)
 
     def test_scrolls_when_it_does_not_fit(self):
-        """작은 화면에서 300%: 창 전체가 스크롤되고, 되돌릴 단추가 있는 맨 아랫줄은 늘 보인다."""
+        """작은 화면에서 300%: 창 전체가 스크롤되고, 되돌릴 버튼이 있는 맨 아랫줄은 늘 보인다."""
         self.area = QRect(0, 0, 1366, 728)
         self.win.move(40, 30)
         pump()

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""창가리기 화면 부품 중 작은 것들: 스위치, 도움말(?), 설정 줄, 왼쪽 메뉴 단추, 알림 막대.
+"""창가리기 화면 부품 중 작은 것들: 스위치, 도움말(?), 설정 줄, 왼쪽 메뉴 버튼, 알림 막대.
 
 색·크기는 theme 에서만 가져온다. gui.py·widgets.py 는 불러오지 않는다(순환 방지).
 """
@@ -94,14 +94,14 @@ def button(text, name="", icon="", tip="", on_click=None, icon_color="text"):
 
 
 def icon_button(icon, tip, on_click=None):
-    """글자 없는 단추. 이름은 도움말로 보인다."""
+    """글자 없는 버튼. 이름은 도움말로 보인다."""
     b = button("", "icon", icon, tip, on_click, "muted")
     b.setFixedSize(px(30), px(30))
     return b
 
 
 class ClearEdit(QLineEdit):
-    """[×]로 비우는 입력칸. icon = 왼쪽에 보일 그림. (Qt 가 넣어 주는 것들은 16px 로 고정이라 화면 비율을 따르지 않는다)"""
+    """[×]로 비우는 입력칸. icon = 왼쪽에 보일 그림. (Qt 가 넣어 주는 것들은 16px 로 고정이라 화면 배율을 따르지 않는다)"""
 
     def __init__(self, text="", icon=""):
         super().__init__(text)
@@ -388,7 +388,7 @@ class BellMark(QWidget):
 
 
 class Row(QWidget):
-    """설정 한 줄: 왼쪽에 이름(+ ?)과 한 줄 설명, 오른쪽에 스위치·단추. Box 안에 쌓는다.
+    """설정 한 줄: 왼쪽에 이름(+ ?)과 한 줄 설명, 오른쪽에 스위치·버튼. Box 안에 쌓는다.
     sub = 바로 윗줄에 딸린 줄(들여쓴다)."""
 
     def __init__(self, title, *controls, note="", help="", sub=False):
@@ -685,10 +685,10 @@ class NavButton(QAbstractButton):
         p.drawText(QRectF(px(42), 0, self.width() - px(46), self.height()), Qt.AlignVCenter | Qt.AlignLeft, self.text())
 
 
-# ------------------------------------------------------------------ 누르면 창이 열리는 것이 섞인 단추들
+# ------------------------------------------------------------------ 누르면 창이 열리는 것이 섞인 버튼들
 class TileKeys:
-    """나란히 놓인 단추에 섞어 쓰는 것: 방향키로는 옮겨 다니기만 하고 스페이스나 엔터로 누른다.
-    (Qt 는 하나를 고르는 단추면 방향키로 옮기면서 누르기까지 해서, 지나가기만 해도 창이 열린다)"""
+    """나란히 놓인 버튼에 섞어 쓰는 것: 방향키로는 옮겨 다니기만 하고 스페이스나 엔터로 누른다.
+    (Qt 는 하나를 고르는 버튼이면 방향키로 옮기면서 누르기까지 해서, 지나가기만 해도 창이 열린다)"""
     opens = False                   # 이미 고른 것을 눌러도 창이 열린다
 
     def keyPressEvent(self, ev):
@@ -705,13 +705,13 @@ class TileKeys:
                 ev.ignore()
         elif ev.key() in (Qt.Key_Return, Qt.Key_Enter) and (self.opens or not self.isChecked()):
             self.click()
-        else:                       # 이미 고른 것에서 친 엔터는 창의 기본 단추로 간다
+        else:                       # 이미 고른 것에서 친 엔터는 창의 기본 버튼으로 간다
             super().keyPressEvent(ev)
 
 
 # ------------------------------------------------------------------ 적용 화면(내 화면·공유 화면) 고르기
 class ScopeCard(TileKeys, QAbstractButton):
-    """작은 화면 두 개로 어느 쪽이 가려지는지 보여 주는 단추. mine·shared = 그 화면에서 가리는가."""
+    """작은 화면 두 개로 어느 쪽이 가려지는지 보여 주는 버튼. mine·shared = 그 화면에서 가리는가."""
 
     def __init__(self, title, mine, shared):
         super().__init__()
@@ -802,7 +802,7 @@ class ToastBar(QFrame):
         self.text = QLabel(self)
         self.text.setTextFormat(Qt.PlainText)
         self.undo = button("되돌리기", "toastUndo", on_click=lambda: (self.hide(), on_undo()))
-        self.undo.setParent(parent)             # 이 알림 안에 두면 단추도 클릭을 받지 못한다
+        self.undo.setParent(parent)             # 이 알림 안에 두면 버튼도 클릭을 받지 못한다
         self.undo.hide()
         self.hide()
         self._t = QTimer(self, singleShot=True, interval=self.MS)

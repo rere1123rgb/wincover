@@ -108,7 +108,7 @@ def main(argv=None):
         pass
     app = QApplication([sys.argv[0]] + argv)
     app.setEffectEnabled(Qt.UI_AnimateTooltip, False)       # 도움말이 펼쳐지는 동안 작은 창처럼 번쩍이지 않게
-    # Qt 기본 문구(단축키 칸 "Press shortcut", 확인 창 단추 등)를 한국어로
+    # Qt 기본 문구(단축키 칸 "Press shortcut", 확인 창 버튼 등)를 한국어로
     try:
         from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
         tr = QTranslator(app)

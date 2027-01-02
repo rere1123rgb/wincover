@@ -15,7 +15,7 @@ BLUE_ICON = "#2b7cd3"
 
 
 def _office_title(v, kind, title):
-    """제목 줄(48u): 아이콘, 자동 저장, 빠른 실행, 문서 이름, 검색, 계정, 창 단추."""
+    """제목 줄(48u): 아이콘, 자동 저장, 빠른 실행, 문서 이름, 검색, 계정, 창 버튼."""
     p, W = v.p, v.W
     right = W - caption_buttons(v, 48, "#404040")
     if W >= 560:
@@ -130,7 +130,7 @@ def _clipboard(p, x, y):
 
 
 def _big(label, draw_icon, arrow=True, color=INK, two=None):
-    """큰 단추 하나짜리 묶음의 그리기 함수."""
+    """큰 버튼 하나짜리 묶음의 그리기 함수."""
     def f(p, x, y, w):
         draw_icon(p, x + w / 2, y)
         p.text(x, y + 48, label, 12, color, w=w, align="c")
@@ -175,9 +175,9 @@ def _editor(p, cx, y):
 
 
 def _ribbon(v, y, groups, gallery=None):
-    """리본(97u). 좁으면 오른쪽 묶음부터 단추 하나로 접고, 그래도 넘치면 빼고 화살표를 둔다.
+    """리본(97u). 좁으면 오른쪽 묶음부터 버튼 하나로 접고, 그래도 넘치면 빼고 화살표를 둔다.
 
-    groups = [(이름, 너비, 그리기(p,x,y,w), 접었을 때 아이콘)], 아이콘이 None 이면 원래 단추 하나짜리.
+    groups = [(이름, 너비, 그리기(p,x,y,w), 접었을 때 아이콘)], 아이콘이 None 이면 원래 버튼 하나짜리.
     gallery = (자리 번호, 그리기) 남는 폭을 채우는 스타일 모음.
     """
     p, W = v.p, v.W
@@ -220,7 +220,7 @@ def _ribbon(v, y, groups, gallery=None):
 
 
 def _status_right(v, y, views, active):
-    """상태 표시줄 오른쪽: 보기 단추와 확대 막대. 남은 오른쪽 끝을 돌려준다."""
+    """상태 표시줄 오른쪽: 보기 버튼과 확대 막대. 남은 오른쪽 끝을 돌려준다."""
     p, W = v.p, v.W
     cy = y + 11
     if W < 330:

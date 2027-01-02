@@ -326,7 +326,7 @@ class ProgramPickerDialog(QDialog):
 
 
 class PictureTile(QAbstractButton):
-    """그림 아래에 이름이 있는, 하나를 고르는 단추."""
+    """그림 아래에 이름이 있는, 하나를 고르는 버튼."""
     TALL, SHORT = 70, 32            # 그림이 있을 때와 이름만 보일 때의 높이
     WIDE, LEAST = 66, 48
 
@@ -687,7 +687,7 @@ class SliderValue(QLineEdit):
 
 
 class FormLabel(QWidget):
-    """입력칸 왼쪽의 이름. width = 줄을 세울 너비(화면 비율 100% 때의 값, 0 = 글 길이만큼)."""
+    """입력칸 왼쪽의 이름. width = 줄을 세울 너비(화면 배율 100% 때의 값, 0 = 글 길이만큼)."""
 
     def __init__(self, text, width=0, help=""):
         super().__init__()
@@ -754,8 +754,8 @@ class SliderRow(QWidget):
         self.val.setText(str(int(v)))
 
 
-# ------------------------------------------------------------------ 효과 고르기: 효과를 입힌 그림 단추
-_W, _H = 228, 150           # 견본 그림 크기(단추보다 크게 그려서 줄인다)
+# ------------------------------------------------------------------ 효과 고르기: 효과를 입힌 그림 버튼
+_W, _H = 228, 150           # 견본 그림 크기(버튼보다 크게 그려서 줄인다)
 _base = None
 _covers = {}
 
@@ -859,7 +859,7 @@ def effect_sample(mode, v):
 
 
 class EffectTile(PictureTile):
-    """가림 효과 하나를 견본 그림으로 보여 주는 단추."""
+    """가림 효과 하나를 견본 그림으로 보여 주는 버튼."""
 
     # 이 효과의 그림에 영향을 주는 값
     USES = {"blur": ("strength", "gray", "two_tone"), "mosaic": ("strength", "gray", "two_tone"), "near": ("strength", "two_tone", "dim"),
@@ -880,7 +880,7 @@ class EffectTile(PictureTile):
 
 
 def paint_swatch(b, color, text=None):
-    """단추를 그 색으로 칠하고 색 이름(또는 text)을 적는다."""
+    """버튼을 그 색으로 칠하고 색 이름(또는 text)을 적는다."""
     c = QColor(color)
     if not c.isValid():
         c = QColor("#505a64")
@@ -998,7 +998,7 @@ class RecentImages(QWidget):
 
 
 class EffectBar(QWidget):
-    """효과 그림 단추들 + 고른 효과의 주된 값 한 줄(강도 / 색 / 이미지 / 위장 화면). 메인 창과 효과 창이 함께 쓴다."""
+    """효과 그림 버튼들 + 고른 효과의 주된 값 한 줄(강도 / 색 / 이미지 / 위장 화면). 메인 창과 효과 창이 함께 쓴다."""
     edited = Signal(str, object)
 
     def __init__(self, parent=None, width=0):
@@ -1379,7 +1379,7 @@ class RegionDialog(QDialog):
 
 
 # ------------------------------------------------------------------ 대상 하나의 설정 창 / 기본 효과 창
-OWN = (None, True, False)           # 설정대로·켜기·끄기 칸의 차례
+OWN = (None, True, False)           # 공통 설정·켜기·끄기 칸의 차례
 IN_USE_NOTE = "이 창을 쓰는 동안 보여요.\n끄면 입력 중에도 가려 둬요."
 
 
@@ -1439,7 +1439,7 @@ class StyleDialog(QDialog):
             self.sw_own = Switch(small=True)
             self.sw_own.setChecked(bool(self._ov))
             self.sw_own.toggled.connect(self._own_toggled)
-            self.r_own = body.add(Row("개별 설정 쓰기", self.sw_own,
+            self.r_own = body.add(Row("개별 설정 사용", self.sw_own,
                                       note="켜짐: 메인 화면에서 가림 효과를 바꿔도 이 항목은 바뀌지 않아요.\n꺼짐: 메인 화면에서 정한 가림 효과를 따라가요."))
         self.ed_box = QFrame()
         el = QVBoxLayout(self.ed_box)
@@ -1651,14 +1651,14 @@ class StyleDialog(QDialog):
                     if whole:
                         b.selectAll()
         for key, (cb, setting) in self.choices.items():
-            cb.setItemText(0, "설정대로 (%s)" % ("켜짐" if cfg[setting] else "꺼짐"))
+            cb.setItemText(0, "공통 설정 (%s)" % ("켜짐" if cfg[setting] else "꺼짐"))
             i = OWN.index(t.get(key))
             if i != cb.currentIndex():
                 set_quietly(cb, cb.setCurrentIndex, i)
         if self.title_cb is not None:
             now = t.get("own_title") or {"mode": "", "text": self.title_ed.text()}
             self.icon_ch.show_value(now.get("icon"), cfg["icon_mask"])
-            self.title_cb.setItemText(0, "설정대로 (%s)" % dict(TITLE_MODES)[cfg["title_mask"]])
+            self.title_cb.setItemText(0, "공통 설정 (%s)" % dict(TITLE_MODES)[cfg["title_mask"]])
             i = self.title_cb.findData(now["mode"])
             if i != self.title_cb.currentIndex():
                 set_quietly(self.title_cb, self.title_cb.setCurrentIndex, i)
